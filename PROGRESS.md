@@ -1,6 +1,19 @@
 # Solana runner scanner — progress (resume from here)
 
-## >>> RESUME HERE <<<
+## >>> RESUME HERE <<<  (updated 15 Oct 2026 08:35 EDT)
+**Stage 1 (data foundation) is BUILT, reviewed and merged to master (6550644 + 538f379).** Spec:
+docs/superpowers/specs/2026-10-15-solana-runner-tracker-design.md; plan + ledger (every ruling, review fixes, 12 deferred
+minors): docs/superpowers/plans/2026-10-15-stage1-*.md. 86 tests: `python tests/run_all.py`.
+**Running now (Task 10 side by side, started 15 Oct 08:26 EDT):** the tracker (`start_tracker.ps1` / `stop_tracker.ps1`,
+data + log in data/v1/, pid data/v1/tracker.pid) AND the spike recorder with its trade capture PAUSED (spike/pause_trades
+exists -- keep it until switchover, so both don't share pump.fun's ~20 req/min).
+Session jobs: 4338f085 hourly :47 health check (both programs, no questions); 3bbdc979 one-shot 15 Oct 14:43 mid-check
+(`python tests/compare_with_spike.py`); f76d88af one-shot 16 Oct 10:53 final check + switchover (stop spike, stop
+tracker, `python -m tracker.importer data`, start tracker, update WATCHDOG.md + AFTER-RESTART.md). Session jobs die with
+the session -- if gone, do these by hand.
+**Next after switchover:** stage 2 (clues + lab) needs its own plan (writing-plans) from spec section 14.2.
+
+### Earlier (overnight spike)
 Owner, 14 Oct 2026 ~21:20 EDT: "scan solana coins ... a coin tracking bot that scans coins and tries to predict future
 runners. You can take as long as you want, even months." Then: "ill be going to sleep so ask questions at 7am".
 
