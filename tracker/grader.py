@@ -6,7 +6,8 @@ launch) and 5-minute candles at 24.5 h for the rest of the day. Candles are (ts_
 import random
 import time
 
-from tracker.config import GRADE1M_AGE_H, GRADE5M_AGE_H, HORIZON_H, MOMENTS_MIN, PUMP_CANDLES, RUNNER_MULT
+from tracker.config import (GRADE1M_AGE_H, GRADE5M_AGE_H, GRADE_GIVE_UP_H, GRADE_RETRY_S, HORIZON_H, MOMENTS_MIN,
+                            PUMP_CANDLES, RUNNER_MULT)
 
 AUDIT_MAX_AGE_H = 72
 
@@ -21,8 +22,9 @@ def parse_candles(rows):
 
 
 def grade(moment_min, created, c1m, c5m, horizon_s=HORIZON_H * 3600):
+    """Owner's rule: runner = 10x within 24 h after the ALERT, from the price a minute after it."""
     t_alert = created + 60 * moment_min
-    t_buy, end = t_alert + 60, created + horizon_s
+    t_buy, end = t_alert + 60, t_alert + horizon_s
     base, coarse = (c1m, 0) if c1m else (c5m, 1)
     if not any(c[0] <= t_alert for c in base):
         return None                                   # never traded by the decision moment: not alertable
@@ -49,7 +51,9 @@ def _fetch(store, http, coin, interval):
     if status != 200 or not isinstance(rows, list):
         return None
     candles = [list(c) for c in parse_candles(rows)]
-    store.append("candles", {"mint": coin["mint"], "interval": interval, "fetched": time.time(), "candles": candles})
+    if store.disk_ok():                                # low disk: still grade, just don't keep the raw candles
+        store.append("candles", {"mint": coin["mint"], "interval": interval, "fetched": time.time(),
+                                 "candles": candles})
     return candles
 
 
@@ -57,9 +61,6 @@ def grade1m_job(store, http, mint):
     c = store.coin(mint)
     if c is None or not is_candidate(c):
         _finish(store, mint, "grade1m", 3)
-        return
-    if not store.disk_ok():
-        _finish(store, mint, "grade1m", 4)
         return
     candles = _fetch(store, http, c, "1m")
     if candles is None:
@@ -78,19 +79,35 @@ def _write_grades(store, coin, c1m, c5m, audit):
     store.update_coin(coin["mint"], graded=1)
 
 
+def truncated(created, c1m, c5m):
+    """pump.fun returns only the latest 1,000 candles: if the 5-min series no longer reaches back to where the
+    1-min series ends (or to launch, without 1-min data), part of the coin's history is missing."""
+    if len(c5m) < 1000:
+        return False
+    reach = c1m[-1][0] + 60 if c1m else created + 300
+    return c5m[0][0] > reach
+
+
 def grade5m_job(store, http, mint):
     c = store.coin(mint)
     if c is None or not is_candidate(c):
         _finish(store, mint, "grade5m", 3)             # not a candidate = counted as "did not run"
+        store.drop_candles1m(mint)
         return
-    if not store.disk_ok():
-        _finish(store, mint, "grade5m", 4)
-        return
+    now = store.clock()
     c5m = _fetch(store, http, c, "5m")
     if c5m is None:
-        _finish(store, mint, "grade5m", 4)
+        if now < c["created"] + GRADE_GIVE_UP_H * 3600:
+            store.reschedule(mint, "grade5m", GRADE5M_AGE_H * 60, now + GRADE_RETRY_S)
+        else:
+            _finish(store, mint, "grade5m", 4)
+            store.drop_candles1m(mint)
         return
-    _write_grades(store, c, store.get_candles1m(mint) or [], c5m, audit=0)
+    c1m = store.get_candles1m(mint) or []
+    if truncated(c["created"], c1m, c5m):
+        store.update_coin(mint, graded=2)              # 2 = history incomplete: unknown, NOT "did not run"
+    else:
+        _write_grades(store, c, c1m, c5m, audit=0)
     store.drop_candles1m(mint)
     _finish(store, mint, "grade5m", 2)
 

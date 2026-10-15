@@ -29,7 +29,9 @@ INSTANT_SOL = 80                  # creator bought (almost) the whole 85-SOL cur
 INSTANT_MIGRATE_S = 5
 
 GRADE1M_AGE_H, GRADE1M_DEADLINE_H = 15, 16.5   # the API only returns the latest 1,000 one-minute candles
-GRADE5M_AGE_H = 24.5
+GRADE5M_AGE_H = 25.5             # 24 h after the latest (60-min) alert + margin
+GRADE_RETRY_S = 1200             # a failed 24 h candle fetch is retried 20 min later...
+GRADE_GIVE_UP_H = 80             # ...until here (5-min candles reach back ~83 h)
 MOMENTS_MIN = [2, 5, 10, 15, 30, 60]
 RUNNER_MULT = 10
 HORIZON_H = 24
@@ -37,4 +39,4 @@ HORIZON_H = 24
 FLUSH_S = 20
 MIN_FREE_GB = 5
 AUDIT_EVERY_DAYS, AUDIT_N = 7, 200
-PRIO = {"grade1m": 0, "trades": 1, "grade5m": 2, "audit": 3}
+PRIO = {"grade1m": 0, "grade5m": 0, "trades": 1, "audit": 3}   # grading must never starve behind trades

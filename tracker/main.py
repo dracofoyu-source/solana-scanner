@@ -13,7 +13,7 @@ from pathlib import Path
 from tracker.config import (AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_PER_MIN, FLUSH_S, PRIO, PUMP_BURST,
                             PUMP_PER_MIN)
 from tracker.feed import Feed
-from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job
+from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job, is_candidate
 from tracker.http import Http
 from tracker.jobs import Job, JobQueue, Worker
 from tracker.limiter import TokenBucket
@@ -61,6 +61,13 @@ class Tracker:
         for kind in PUMP_KINDS:
             for r in self.store.take_due(kind, now, 200):
                 m, age = r["mint"], r["age_min"]
+                if kind != "trades":
+                    coin = self.store.coin(m)
+                    if coin is None or not is_candidate(coin):   # no download needed: settle it right here
+                        self.store.finish(m, kind, age, 3)
+                        if kind == "grade5m":
+                            self.store.drop_candles1m(m)
+                        continue
                 if kind == "trades":
                     fn = functools.partial(trade_job, self.store, self.http, m, age)
                 elif kind == "grade1m":
@@ -101,9 +108,11 @@ class Tracker:
     def status_line(self):
         pump = self.http.stats.get(PUMP_HOST, {}) if isinstance(self.http, Http) else {}
         free = self.store.disk_free_gb()
+        n, oldest = self.store.backlog(("grade1m", "grade5m"), self.clock())
+        grades = f"grade_backlog={n}" + (f" (oldest {(self.clock() - oldest) / 60:.0f} min)" if n else "")
         line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} pump={dict(pump)} "
                 f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
-                f"free_gb={free:.1f}")
+                f"{grades} free_gb={free:.1f}")
         return line + ("" if self.store.disk_ok() else " LOW DISK -- trades/candles paused")
 
     def run_forever(self):

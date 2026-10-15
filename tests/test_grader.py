@@ -119,4 +119,68 @@ def test_audit_mints_and_job():
     s.close()
 
 
+
+def test_window_is_24h_after_alert():
+    # owner's rule: 10x within 24 h after the ALERT (not after launch)
+    c1m = flat(range(0, 3661, 60))
+    c5m = flat(range(0, 89701, 300))
+    c5m[-1] = [89700, 1.0, 11.0, 1.0, 1.0]           # 24 h 55 min after launch = 23 h 55 min after a 60-min alert
+    assert grade(60, 0, c1m, c5m)["runner"] == 1
+    assert grade(2, 0, c1m, c5m)["runner"] == 0      # for a 2-min alert that's past 24 h
+
+
+class FailHttp:
+    def __init__(self): self.calls = 0
+    def get_json(self, url, params=None, timeout=20):
+        self.calls += 1
+        return 0, None
+
+
+def mk_at(now, **coin):
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    s = Store(pathlib.Path(d.name), clock=lambda: now, **({"disk_free_gb": coin.pop("disk")} if "disk" in coin else {}))
+    s.add_coin({"mint": "m", "created": 0.0, **coin})
+    s.schedule("m", "grade5m", 25.5 * 60, 25.5 * 3600)
+    s.take_due("grade5m", now, 10)
+    return d, s
+
+
+def test_grade5m_failure_retries_later():
+    now = 25.6 * 3600
+    d, s = mk_at(now, trades_saved=1)
+    s.put_candles1m("m", flat(range(0, 3601, 60)))
+    grade5m_job(s, FailHttp(), "m")
+    state, due = s.db.execute("SELECT state, due FROM checkpoints").fetchone()
+    assert state == 0 and abs(due - (now + 1200)) < 1
+    assert s.get_candles1m("m") is not None and s.coin("m")["graded"] == 0
+    s.close()
+
+
+def test_grade5m_gives_up_after_80h():
+    d, s = mk_at(81 * 3600.0, trades_saved=1)
+    s.put_candles1m("m", flat(range(0, 3601, 60)))
+    grade5m_job(s, FailHttp(), "m")
+    assert s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 4
+    assert s.get_candles1m("m") is None
+    s.close()
+
+
+def test_grade5m_truncated_marks_incomplete():
+    d, s = mk_at(90 * 3600.0, trades_saved=1)       # no 1m cache, and 5m candles no longer reach launch
+    grade5m_job(s, CandleHttp(range(4 * 3600, 4 * 3600 + 1000 * 300, 300)), "m")
+    assert s.coin("m")["graded"] == 2               # 2 = incomplete history: unknown, NOT "not a runner"
+    assert s.db.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0
+    s.close()
+
+
+def test_grade5m_low_disk_still_grades():
+    d, s = mk_at(25.6 * 3600, trades_saved=1, disk=lambda: 1.0)
+    s.put_candles1m("m", flat(range(0, 3601, 60)))
+    grade5m_job(s, CandleHttp(range(0, 86401, 300)), "m")
+    assert s.db.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 6
+    s.flush()
+    assert not list((pathlib.Path(d.name) / "candles").glob("*.gz"))   # raw candles skipped when disk is low
+    s.close()
+
+
 if __name__ == "__main__": run(globals())

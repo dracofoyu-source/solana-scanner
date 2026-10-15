@@ -47,12 +47,12 @@ def test_sleep_backlog_drops_expired_trade_jobs():
     added, passes = 0, 0
     while (n := t.schedule_pump(now)):       # at most 200 per kind per pass (one pass every 2 s live)
         added += n; passes += 1
-    assert added == 100 * 6 + 100 and passes == 3   # 6 trade checkpoints + 1 grade1m each; grade5m not due yet
+    assert added == 100 * 6 and passes == 3          # 6 trade checkpoints each; non-candidate grade1m settled directly
     ran = drain(t)
-    assert ran == 100 and t.queue.dropped["trades"] == 600
+    assert ran == 0 and t.queue.dropped["trades"] == 600
     st = dict(t.store.db.execute("SELECT kind, GROUP_CONCAT(DISTINCT state) FROM checkpoints "
                                  "WHERE kind IN ('trades','grade1m') GROUP BY kind").fetchall())
-    assert st == {"trades": "4", "grade1m": "3"}  # grade1m ran (non-candidates are skipped = 3)
+    assert st == {"trades": "4", "grade1m": "3"}  # grade1m settled without a download (non-candidates = 3)
     assert t.http.calls == 0
     t.store.close()
 
@@ -105,6 +105,39 @@ def test_trades_younger_age_first_then_newest():
     while (job := t.queue.get(0)) is not None:
         order.append(job.fn.args[2])
     assert order == ["C", "B", "D", "A"]
+    t.store.close()
+
+
+
+def test_grades_not_starved_by_trades():
+    now = 200000.0
+    d, t = mk(now)
+    t.store.add_coin({"mint": "g", "created": now - 26 * 3600, "trades_saved": 3})
+    t.store.schedule("g", "grade5m", 25.5 * 60, now - 1800)
+    for i in range(50):
+        t.store.add_coin({"mint": f"t{i}", "created": now - 120})
+        t.store.schedule(f"t{i}", "trades", 2, now - 10, deadline=now + 300)
+    t.schedule_pump(now)
+    assert t.queue.get(0).kind == "grade5m"
+    t.store.close()
+
+
+def test_non_candidate_grades_finished_without_queue():
+    now = 200000.0
+    d, t = mk(now)
+    t.store.add_coin({"mint": "q", "created": now - 26 * 3600})
+    t.store.schedule("q", "grade5m", 25.5 * 60, now - 1800)
+    t.store.schedule("q", "grade1m", 15 * 60, now - 10, deadline=now + 600)
+    assert t.schedule_pump(now) == 0 and t.queue.qsize() == 0
+    assert {r[0] for r in t.store.db.execute("SELECT state FROM checkpoints")} == {3}
+    t.store.close()
+
+
+def test_status_shows_grade_backlog():
+    now = 200000.0
+    d, t = mk(now)
+    t.store.schedule("x", "grade5m", 25.5 * 60, now - 7200)
+    assert "grade_backlog=1 (oldest 120 min)" in t.status_line()
     t.store.close()
 
 

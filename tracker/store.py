@@ -116,6 +116,18 @@ class Store:
             self.db.execute("UPDATE checkpoints SET state=3 WHERE mint=? AND kind=? AND age_min>? AND state=0",
                             (mint, kind, after_age))
 
+    def reschedule(self, mint, kind, age_min, due):
+        with self.lock:
+            self.db.execute("UPDATE checkpoints SET state=0, due=? WHERE mint=? AND kind=? AND age_min=?",
+                            (due, mint, kind, age_min))
+
+    def backlog(self, kinds, now):
+        """(count, oldest due) of checkpoints of these kinds that are due but not finished."""
+        with self.lock:
+            return self.db.execute(
+                f"SELECT COUNT(*), MIN(due) FROM checkpoints WHERE kind IN ({','.join('?' * len(kinds))}) "
+                "AND state IN (0,1) AND due<=?", (*kinds, now)).fetchone()
+
     def requeue_queued(self):
         with self.lock:
             return self.db.execute("UPDATE checkpoints SET state=0 WHERE state=1").rowcount
