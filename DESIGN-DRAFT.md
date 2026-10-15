@@ -62,6 +62,11 @@ coin will go up is not the same as profit, and that models often collapse on new
 - Month 2+: keep recording; re-learn monthly on new data (always tested on later weeks); "proven" only if the forward
   alerts pass. If nothing passes, you get that answer in plain words rather than a bot that pretends.
 
+## Found in tonight's data
+- About 3 in 4 "graduations" of coins we saw launch were **instant**: the creator bought the whole curve (85 SOL) in
+  the launch transaction itself, mostly with copycat brand names. The scanner treats these as their own category so
+  they don't distort the numbers.
+
 ## Limits to know
 - Disk: target ~60-100 MB a day (2-3 GB a month); C: has ~15 GB free and there is no other drive. The recorder stops
   saving trades below 5 GB free.

@@ -35,12 +35,19 @@ spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from th
 - Disk: C: had 15 GB free (94% used). Recorder writes gzip; stops trade capture below 5 GB free.
 - SOL ~ $104 on 14 Oct.
 
+## Findings from the recorded data
+- 22:25: 24 of 32 graduations of coins we saw launch happened AT AGE 0 s: the creator buys the whole curve
+  (initialBuy 793.1M tokens, solAmount 85.005 SOL, marketCapSol 410.9) in the create tx -> instant migration to
+  pump-amm. Mostly brand-copycat names (TikTok US, DeepSeek, Google Gemini, SpaceX). Treat as a separate category
+  ("instant-graduation launch"): exclude from organic graduation rates; grade separately. Organic ones took 13 s-33 min.
+
 ## Overnight checklist
 1. [x] Probe data sources (above).
 2. [x] Spike recorder running + committed (f67d9c9). 21:55 restarted with fuller DexScreener batches (was ~5 coins
        a call, ~14 calls/min; now waits <= 20 s to fill 30) -- NEXT CHECK: confirm rows/call ~20-30 and calls/min ~3.
        Restart re-snapshots checkpoints <= 2 min overdue -> analysis must dedupe dex rows by (mint, cp), keep first.
        Measured 21:35-21:54: dex ~14 MB/day, events ~8 MB/day (gz).
+       22:25 confirmed: 26.6 coins/call, ~3.3 calls/min. Launch rate varies 12-30/min (~17-40k/day).
 3. [x] Research what's publicly known -> research/notes.md (speed = best public clue; predictable != profitable;
        out-of-sample collapse 0.86 -> 0.46; label from full history; ~1 in 20 alerts must 10x to break even).
 4. [ ] Base-rate check: `python spike/base_rate.py 400 3` after ~01:30 EDT and `python spike/base_rate.py 600 6`
