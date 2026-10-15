@@ -44,3 +44,5 @@ FLUSH_S = 20
 MIN_FREE_GB = 5
 AUDIT_EVERY_DAYS, AUDIT_N = 7, 200
 PRIO = {"grade1m": 0, "grade5m": 0, "trades": 1, "audit": 3}   # grading must never starve behind trades
+API_PORT = 8790                   # read-only local service for the browser extension (127.0.0.1 only)
+API_RETRY_S = 60                  # if the port is taken, try again this often (the tracker keeps recording)
