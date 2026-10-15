@@ -44,6 +44,8 @@ DEAD_TXNS_H1 = 5              # at 60 min, fewer trades than this in the last ho
 FLUSH_S = 20                  # buffered gzip writes: at most this many seconds of data lost on a crash
 PUMP_GAP_S = 3.0              # <= 20 calls/min: pump.fun's Cloudflare edge blocks for 60 s after ~25 fast calls
 MIN_FREE_GB = 5.0             # stop writing trades below this much free disk
+TRADE_Q_MAX = 15              # busy coins arrive faster than 20 calls/min can fetch -> skip (and count) the extras
+PAUSE_FILE = "pause_trades"   # while spike/pause_trades exists, trade capture waits (base_rate.py borrows pump.fun)
 
 _lock = threading.Lock()
 _sched = []                   # heap of (due_ts, mint, created_ts, checkpoint_min)
@@ -51,7 +53,7 @@ _trade_q = queue.Queue()
 _dead = set()
 _buf = {}                     # path -> list of lines waiting for the next gzip flush
 _stats = {"created": 0, "migrated": 0, "dex_calls": 0, "dex_rows": 0, "dex_err": 0,
-          "trade_coins": 0, "trade_calls": 0, "trade_err": 0, "ws_reconnects": 0}
+          "trade_coins": 0, "trade_skipped_q": 0, "trade_calls": 0, "trade_err": 0, "ws_reconnects": 0}
 
 
 def log(msg):
@@ -204,7 +206,10 @@ def dex_loop():
                 h1 = sum((x.get("tx") or {}).get("h1", {}).get(k, 0) or 0
                          for x in row["pairs"] for k in ("buys", "sells"))
                 if h1 >= TRADES_MIN_TXNS_H1:
-                    _trade_q.put((mint, created))
+                    if _trade_q.qsize() < TRADE_Q_MAX:
+                        _trade_q.put((mint, created))
+                    else:
+                        _stats["trade_skipped_q"] += 1
                 if h1 < DEAD_TXNS_H1:
                     _dead.add(mint)
         time.sleep(DEX_GAP_S)
@@ -226,6 +231,8 @@ def trades_loop():
     recent = []                   # call times, to learn pump.fun's real limit from the 429s
     while True:
         mint, created = _trade_q.get()
+        while os.path.exists(os.path.join(ROOT, "spike", PAUSE_FILE)):
+            time.sleep(5)
         if shutil.disk_usage(DATA).free / 1e9 < MIN_FREE_GB:
             log("disk below 5 GB free -- skipping trade capture")
             continue

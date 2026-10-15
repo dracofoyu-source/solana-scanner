@@ -70,14 +70,27 @@ def main():
     min_age_h = float(sys.argv[2]) if len(sys.argv) > 2 else 3
     creates, migrated = load_events()
     now = time.time()
-    pool = [d for d in creates.values() if now - d["ts"] >= min_age_h * 3600]
+    old = [d for d in creates.values() if now - d["ts"] >= min_age_h * 3600]
+    pool = [d for d in old if (d.get("solAmount") or 0) < 80]     # creator bought the whole curve = instant grad
+    print(f"left out {len(old) - len(pool)} instant-graduation launches (creator bought the whole curve)")
     random.seed(7)
     sample = random.sample(pool, min(n, len(pool)))
     print(f"{len(creates)} coins recorded, {len(pool)} at least {min_age_h} h old, sampling {len(sample)}; "
           f"{len(migrated & set(creates))} of the recorded coins graduated so far")
     s = requests.Session()
+    pause = os.path.join(ROOT, "spike", "pause_trades")   # the recorder's trade capture waits while this exists
+    open(pause, "w").close()
+    try:
+        run(s, sample, now)
+    finally:
+        os.remove(pause)
+
+
+def run(s, sample, now):
     res = {t: [] for t in MOMENTS}
     ages, fails = [], 0
+    out = open(os.path.join(ROOT, "data", f"base_rate_{time.strftime('%Y%m%d_%H%M')}.csv"), "w")
+    out.write("mint,created,moment_min,entry_sol,max_high_sol,secs_to_10x\n")
     for i, d in enumerate(sample):
         try:
             rows = candles(s, d["mint"], d["ts"])
@@ -90,7 +103,9 @@ def main():
             o = outcome(rows, d["ts"], t)
             if o:
                 res[t].append(o)
-        time.sleep(4.0)                              # shares pump.fun with the recorder (<= 20/min)
+                out.write(f"{d['mint']},{d['ts']:.0f},{t},{o[0]:.6g},{o[1]:.6g},{'' if o[2] is None else round(o[2])}\n")
+        time.sleep(3.0)                              # <= 20/min (the recorder's trade capture is paused meanwhile)
+    out.close()
     print(f"downloaded {len(ages)} (fails {fails}); median coin age {statistics.median(ages):.1f} h")
     print("moment  alertable  " + "  ".join(f"{m:>3}x" for m in MULTS) + "   median time to 10x")
     for t in MOMENTS:

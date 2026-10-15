@@ -49,6 +49,11 @@ spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from th
   from young ages (e.g. 2/5/15/30/60 min, stop at the last trade already saved) -- needed for live alerts anyway.
   Restarted 22:57 (trade queue lost; fine for a spike).
 
+- 23:25: no 429s at 20/min. Trades now ~58 B each (gz). Busy coins (>= 50 trades in their first hour) arrive
+  ~2.8/min but ~1.7/min can be fetched -> queue capped at 15, extras skipped + counted (trade_skipped_q).
+  base_rate.py creates spike/pause_trades while it runs (recorder's trade capture waits), 3 s gap, leaves out
+  instant-graduation launches (solAmount >= 80), writes data/base_rate_<time>.csv. Restarted 23:26.
+
 ## Overnight checklist
 1. [x] Probe data sources (above).
 2. [x] Spike recorder running + committed (f67d9c9). 21:55 restarted with fuller DexScreener batches (was ~5 coins
