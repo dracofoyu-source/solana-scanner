@@ -11,6 +11,15 @@ Session jobs: 4338f085 hourly :47 health check (both programs, no questions); 3b
 (`python tests/compare_with_spike.py`); f76d88af one-shot 16 Oct 10:53 final check + switchover (stop spike, stop
 tracker, `python -m tracker.importer data`, start tracker, update WATCHDOG.md + AFTER-RESTART.md). Session jobs die with
 the session -- if gone, do these by hand.
+**Task 10 mid-check (15 Oct 14:43, 6.2 h):** launches 8,254 vs 8,251 (0.04%, PASS), graduations 259 = 259 (PASS),
+19.3 pump.fun calls/min, 4 x 429, 2 real errors (PumpPortal blips, auto-reconnected). BUT trade fetches dropped:
+2 min 39%, 5 min 89%, 10-60 min 99-100% -> only ~2 min of trades for most busy coins.
+**Owner decision (15 Oct ~14:50): option A** -- fetch each busy coin's FULL history once at 10 min (6.2% of coins pass
+the 30-trades/5-min gate at 10 min; all 11 overnight runners did; ~7.5 pages each -> ~10-12 calls/min), a 60-min top-up
+for coins still trading, and a deterministic 1-in-5 sample of "early fakes" (busy earlier, quiet at 10 min); each fetch
+tagged with its reason. Build carefully (worktree, TDD, review), then restart the tracker. Live 2-5 min data for alerts
+= the paid shortlist feed later (stage 3).
+
 **Next after switchover:** stage 2 (clues + lab) needs its own plan (writing-plans) from spec section 14.2.
 
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
