@@ -63,7 +63,14 @@ spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from th
        22:25 confirmed: 26.6 coins/call, ~3.3 calls/min. Launch rate varies 12-30/min (~17-40k/day).
 3. [x] Research what's publicly known -> research/notes.md (speed = best public clue; predictable != profitable;
        out-of-sample collapse 0.86 -> 0.46; label from full history; ~1 in 20 alerts must 10x to break even).
-4. [ ] Base-rate check: `python spike/base_rate.py 400 3` after ~01:30 EDT and `python spike/base_rate.py 600 6`
+4. [~] Base-rate check. RUN 1 (01:25, 399 random organic coins >= 3 h old, candles): 215 ever traded; 10x from any
+       alert moment 2-60 min: 0 of 215; 2x: 1.4% (2 min) -> random sampling wastes calls on dead coins.
+       DEX SCAN (01:50, spike/dex_scan.py, no network, lower bound because snapshots miss short spikes; many coins
+       < 24 h old): 10x after a 3-min alert 6 of 2,322 (0.26%, ~1 in 400); after a 10-min alert 1 of 2,275 (0.04%).
+       Organic graduations 58 of 3,169 (1.8%). Output saved in data/dex_scan_0150.txt.
+       NEXT (~05:30): `python spike/base_rate.py candidates 3` = candles only for candidates (graduated, busy, or
+       snapshot-seen >= 2x; 512 of 3,236 at 01:50) and divide hits by ALL organic coins -> exact-ish base rate.
+       Old plan for reference: Base-rate check: `python spike/base_rate.py 400 3` after ~01:30 EDT and `python spike/base_rate.py 600 6`
        after ~05:30 (script tested 21:45 on young coins; works). Also: after 22:40 confirm data/trades/ got rows
        (first coins hit 60 min ~22:37), note file sizes per hour -> MB/day; note graduations among recorded coins
        (4 of the first 178 graduated within minutes = probably insta-bundled launches; check).

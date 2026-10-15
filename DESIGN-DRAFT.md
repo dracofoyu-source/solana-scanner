@@ -63,6 +63,11 @@ coin will go up is not the same as profit, and that models often collapse on new
   alerts pass. If nothing passes, you get that answer in plain words rather than a bot that pretends.
 
 ## Found in tonight's data
+- **How rare is a runner?** Of ~2,300 ordinary coins recorded tonight, about **1 in 400** went 10x after the
+  3-minute mark, and only **1 in 2,300** after the 10-minute mark (first numbers; a more exact count runs ~05:30).
+  So: catching coins early matters enormously, and to break even (about 1 in 20 alerts a runner) the scanner must be
+  roughly **20 times better than picking at random**. That's a high bar — the test will tell us honestly.
+- With ~20,000-40,000 coins a day, a few days give ~100 runners to learn from; weeks give enough to test properly.
 - About 3 in 4 "graduations" of coins we saw launch were **instant**: the creator bought the whole curve (85 SOL) in
   the launch transaction itself, mostly with copycat brand names. The scanner treats these as their own category so
   they don't distort the numbers.

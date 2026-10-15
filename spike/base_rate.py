@@ -5,7 +5,7 @@ so SOL's own price moves don't count) and, for each decision moment T (coin age 
 price = close of the candle one minute after T (an alert at T, bought ~a minute later), then the highest high after
 that within the coin's history so far (<= 24 h). Prints the share of coins that reached 2x/3x/5x/10x.
 
-Usage: python spike/base_rate.py [sample_size] [min_age_hours]
+Usage: python spike/base_rate.py [sample_size | candidates] [min_age_hours]
 """
 import gzip
 import json
@@ -65,16 +65,50 @@ def outcome(rows, created, t_min, horizon_s=24 * 3600):
     return entry, hi, t10
 
 
+def candidate_mints(creates, migrated):
+    """Coins that could possibly have run: graduated, busy at 60 min (trades captured), or seen >= 2x at any later
+    DexScreener snapshot vs. any earlier one. Everything else is assumed not to have run (run 1: 0 of 215 random)."""
+    cands = set(migrated)
+    tfolder = os.path.join(ROOT, "data", "trades")
+    for name in os.listdir(tfolder):
+        for line in gzip.open(os.path.join(tfolder, name), "rt", encoding="utf-8"):
+            cands.add(json.loads(line)["mint"])
+    mcs = {}
+    dfolder = os.path.join(ROOT, "data", "dex")
+    for name in sorted(os.listdir(dfolder)):
+        for line in gzip.open(os.path.join(dfolder, name), "rt", encoding="utf-8"):
+            d = json.loads(line)
+            mc = max((p.get("mc") or p.get("fdv") or 0 for p in d["pairs"]), default=0)
+            if mc:
+                mcs.setdefault(d["mint"], []).append((d["cp"], mc))
+    for m, xs in mcs.items():
+        xs.sort()
+        lo = xs[0][1]
+        for _, mc in xs[1:]:
+            if mc >= 2 * lo:
+                cands.add(m)
+                break
+            lo = min(lo, mc)
+    return cands & set(creates)
+
+
 def main():
-    n = int(sys.argv[1]) if len(sys.argv) > 1 else 400
+    sys.stdout.reconfigure(encoding="utf-8")
+    mode = sys.argv[1] if len(sys.argv) > 1 else "400"
     min_age_h = float(sys.argv[2]) if len(sys.argv) > 2 else 3
     creates, migrated = load_events()
     now = time.time()
     old = [d for d in creates.values() if now - d["ts"] >= min_age_h * 3600]
     pool = [d for d in old if (d.get("solAmount") or 0) < 80]     # creator bought the whole curve = instant grad
     print(f"left out {len(old) - len(pool)} instant-graduation launches (creator bought the whole curve)")
-    random.seed(7)
-    sample = random.sample(pool, min(n, len(pool)))
+    if mode == "candidates":
+        cands = candidate_mints(creates, migrated)
+        sample = [d for d in pool if d["mint"] in cands]
+        print(f"candidate mode: {len(sample)} candidates among {len(pool)} organic coins; the other "
+              f"{len(pool) - len(sample)} count as 'did not run' -> divide hits by {len(pool)} for the base rate")
+    else:
+        random.seed(7)
+        sample = random.sample(pool, min(int(mode), len(pool)))
     print(f"{len(creates)} coins recorded, {len(pool)} at least {min_age_h} h old, sampling {len(sample)}; "
           f"{len(migrated & set(creates))} of the recorded coins graduated so far")
     s = requests.Session()
