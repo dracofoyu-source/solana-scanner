@@ -4,7 +4,7 @@ import json
 import tempfile
 from tests._t import run
 from tracker.store import Store
-from tracker.trades import fetch_new_trades, gate, program_code, save_trades, slot_key, trade_job
+from tracker.trades import fetch_new_trades, fetch_reason, gate, in_sample, program_code, save_trades, slot_key, trade_job
 
 
 def tr(slot, wallet="W", side="buy", ts=1792030000):
@@ -39,7 +39,7 @@ def test_gate_cases():
     assert gate(coin(last_m5=3)) is False
     assert gate(coin(migrated=5.0)) is True
     assert gate(coin(migrated=5.0, instant=1)) is False
-    assert gate(coin(trade_fetches=1, last_m5=1)) is True
+    assert gate(coin(trade_fetches=1, last_m5=1)) is False         # no "tracked" re-fetch any more
     assert gate(coin(last_m5=None)) is False
 
 
@@ -87,9 +87,9 @@ def test_save_trades_updates_coin():
 def test_trade_job_low_disk():
     d, s = mk(disk_free_gb=lambda: 4.0)
     s.update_coin("m", last_m5=50)
-    s.schedule("m", "trades", 2, 1.0)
+    s.schedule("m", "trades", 10, 1.0)
     h = PagedHttp([])
-    trade_job(s, h, "m", 2)
+    trade_job(s, h, "m", 10)
     assert h.calls == []
     assert s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 4
     s.append("events", {"still": "ok"}); s.flush()
@@ -100,8 +100,8 @@ def test_trade_job_low_disk():
 def test_trade_job_gate_skips_quiet_coin():
     d, s = mk()
     s.update_coin("m", last_m5=2)
-    s.schedule("m", "trades", 5, 1.0)
-    trade_job(s, PagedHttp([]), "m", 5)
+    s.schedule("m", "trades", 10, 1.0)
+    trade_job(s, PagedHttp([]), "m", 10)
     assert s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 3
     s.close()
 
@@ -115,13 +115,13 @@ def test_trade_job_error_midway_saves_nothing():
             if self.n == 1:
                 return 200, {"trades": [tr(s) for s in range(10, 5, -1)], "pagination": {"nextCursor": "c1", "hasMore": True}}
             return 0, None
-    d, s = mk()
+    d, s = mk(clock=lambda: 5000.0)
     s.update_coin("m", last_m5=50, last_slot=2)
-    s.schedule("m", "trades", 5, 1.0)
-    trade_job(s, HalfBad(), "m", 5)
+    s.schedule("m", "trades", 10, 1.0, deadline=6000.0)
+    trade_job(s, HalfBad(), "m", 10)
     c = s.coin("m")
-    assert c["last_slot"] == 2 and c["trades_saved"] == 0      # nothing lost: the next fetch starts from slot 2
-    assert s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 4
+    assert c["last_slot"] == 2 and c["trades_saved"] == 0      # nothing lost: the retry starts from slot 2
+    assert tuple(s.db.execute("SELECT state, due FROM checkpoints").fetchone()) == (0, 5060.0)   # retried in 60 s
     s.close()
 
 
@@ -147,6 +147,45 @@ def test_program_codes():
 
 def test_gate_threshold_is_30():
     assert gate(coin(last_m5=29)) is False and gate(coin(last_m5=30)) is True
+
+
+
+def test_fetch_reason_at_10_min():
+    inside = next(f"s{i}" for i in range(1000) if in_sample(f"s{i}"))
+    outside = next(f"s{i}" for i in range(1000) if not in_sample(f"s{i}"))
+    assert fetch_reason(coin(mint="x", last_m5=40), 10) == "busy"
+    assert fetch_reason(coin(mint="x", migrated=5.0), 10) == "graduated"
+    assert fetch_reason(coin(mint="x", last_m5=400, instant=1, migrated=1.0), 10) is None   # copycat instant coins
+    assert fetch_reason(coin(mint=inside, peak_m5=60, last_m5=4), 10) == "sample"      # busy earlier, quiet now
+    assert fetch_reason(coin(mint=outside, peak_m5=60, last_m5=4), 10) is None
+    assert fetch_reason(coin(mint=inside, peak_m5=12, last_m5=4), 10) is None          # never busy: not a fake start
+    assert fetch_reason(coin(mint="x", last_m5=3), 10) is None
+
+
+def test_fetch_reason_at_60_min():
+    inside = next(f"s{i}" for i in range(1000) if in_sample(f"s{i}"))
+    assert fetch_reason(coin(mint="x", last_m5=40, trade_fetches=1), 60) == "busy"     # still busy: top-up
+    assert fetch_reason(coin(mint="x", migrated=5.0, last_m5=3), 60) == "graduated"
+    assert fetch_reason(coin(mint="x", migrated=5.0, last_m5=0), 60) is None           # graduated but dead
+    assert fetch_reason(coin(mint="x", trade_fetches=1, last_m5=5), 60) is None        # quieter: no top-up
+    assert fetch_reason(coin(mint=inside, peak_m5=60, last_m5=4), 60) is None          # sample only at 10 min
+
+
+def test_sample_is_about_one_in_ten_and_stable():
+    share = sum(in_sample(f"mint{i}") for i in range(5000)) / 5000
+    assert 0.08 < share < 0.12
+    assert in_sample("mint7") == in_sample("mint7")
+
+
+def test_trade_job_tags_reason():
+    d, s = mk(clock=lambda: 1792030000.0)
+    s.update_coin("m", last_m5=50)
+    s.schedule("m", "trades", 10, 1.0)
+    trade_job(s, PagedHttp([([tr(3), tr(2)], False)]), "m", 10)
+    s.flush()
+    row = json.loads(gzip.open(next((pathlib.Path(d.name) / "trades").glob("*.gz")), "rt").readline())
+    assert row["why"] == "busy" and row["age"] == 10
+    s.close()
 
 
 if __name__ == "__main__": run(globals())

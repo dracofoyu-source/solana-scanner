@@ -44,9 +44,10 @@ def test_parse_migrate_and_ack():
 def test_schedule_coin_counts_and_deadlines():
     d, s = mk()
     schedule_coin(s, {"mint": "m", "created": 1000.0})
-    assert (count(s, "dex"), count(s, "trades"), count(s, "grade1m"), count(s, "grade5m")) == (12, 6, 1, 1)
-    due, dl = s.db.execute("SELECT due, deadline FROM checkpoints WHERE kind='trades' AND age_min=2").fetchone()
-    assert (due, dl) == (1160.0, 1460.0)
+    assert (count(s, "dex"), count(s, "trades"), count(s, "grade1m"), count(s, "grade5m")) == (12, 2, 1, 1)
+    due, dl = s.db.execute("SELECT due, deadline FROM checkpoints WHERE kind='trades' AND age_min=10").fetchone()
+    assert (due, dl) == (1640.0, 2540.0)               # one full grab at 10 min (+40 s), 15 min to get it done
+    assert [r[0] for r in s.db.execute("SELECT age_min FROM checkpoints WHERE kind='trades' ORDER BY age_min")] == [10, 60]
     assert s.db.execute("SELECT deadline FROM checkpoints WHERE kind='grade1m'").fetchone()[0] == 1000 + 16.5 * 3600
     s.close()
 
@@ -62,7 +63,7 @@ def test_duplicate_create_schedules_once():
     d, s = mk()
     f = Feed(s, log=lambda *a: None)
     f.handle(CREATE, 1000.0); f.handle(CREATE, 1001.0)
-    assert count(s) == 20 and f.stats["created"] == 1
+    assert count(s) == 16 and f.stats["created"] == 1
     f.handle(MIGRATE, 1002.0)
     assert f.stats["migrated"] == 1
     s.close()

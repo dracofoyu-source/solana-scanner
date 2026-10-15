@@ -61,10 +61,25 @@ offline lab scripts. Pieces (each a module with one job, testable on its own):
 | `extension/` | Chrome/Edge Manifest V3 extension | api |
 | Candle card | Small owner-only card in Candle's `dashboard.py` (bot repo), filled from the tracker API | api |
 
-**Trade-saver gate** (keeps pump.fun <= 20/min): a coin gets trade fetches at age A only if its newest DexScreener
-snapshot shows >= 10 trades in the last 5 min, or it graduated organically, or it is already being tracked and had
-trades since the last fetch. Younger coins first. Thresholds are settings; the lab measures how many runners the gate
-would have missed (target: < 10% of runners missed; widen if more).
+**Changed 15 Oct (owner, after the side-by-side mid-check and a review):** fetching at 2/5/10/15/30/60 min overloaded
+pump.fun's budget (39-100% of fetches expired). Now:
+- **10 min, one full grab** (the coin's whole history from launch, newest-first pages, 40-page cap) for coins with
+  >= 30 trades in the last 5 min, organic graduates, and a fixed **1-in-10 sample of "early fakes"** (`peak_m5`, the
+  busiest 5-min count seen in any snapshot, reached 30 but the coin is quiet at 10 min).
+- **60 min top-up** only for coins still busy (>= 30 trades/5 min) or organic graduates still trading.
+- **Copycat instant-graduation coins are never trade-fetched** (still recorded and graded from candles).
+- A failed grab is retried a minute later until its deadline. Each saved fetch records why (busy/graduated/sample).
+- Budget (replay of 6,960 coins at 21.7 launches/min): ~19.7 pump.fun calls/min incl. grading; under load the
+  60-min top-ups drop first (grading always runs first).
+- Known limits: coins with > 4,000 trades by 10 min keep only their newest 4,000 (row `complete:false` -> the lab
+  treats their launch-second clues as missing). Live 2-5 min data for alerts comes from the paid shortlist feed (stage 3).
+- Grading caveat (section 8): early fakes outside the sample are never trade-saved, so unless they graduate or show
+  2x in snapshots they are not graded; the lab treats them as **unlabeled** (not "did not run") and uses the graded
+  sample to stand for them.
+
+**Trade-saver gate** (keeps pump.fun <= 20/min): see the 15 Oct change above (gate = 30 trades in the last 5 min,
+set from the overnight runners). Thresholds are settings; the lab measures how many runners the gate would have
+missed (target: < 10% of runners missed; widen if more).
 
 **Instant-graduation launches** (create with `solAmount >= 80` or migration within 5 s of creation): recorded and
 graded, flagged `instant=1`, excluded from organic base rates; the model may treat them as their own category.

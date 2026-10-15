@@ -47,9 +47,9 @@ def test_sleep_backlog_drops_expired_trade_jobs():
     added, passes = 0, 0
     while (n := t.schedule_pump(now)):       # at most 200 per kind per pass (one pass every 2 s live)
         added += n; passes += 1
-    assert added == 100 * 6 and passes == 3          # 6 trade checkpoints each; non-candidate grade1m settled directly
+    assert added == 100 * 2 and passes == 1          # 2 trade checkpoints each; non-candidate grade1m settled directly
     ran = drain(t)
-    assert ran == 0 and t.queue.dropped["trades"] == 600
+    assert ran == 0 and t.queue.dropped["trades"] == 200
     st = dict(t.store.db.execute("SELECT kind, GROUP_CONCAT(DISTINCT state) FROM checkpoints "
                                  "WHERE kind IN ('trades','grade1m') GROUP BY kind").fetchall())
     assert st == {"trades": "4", "grade1m": "3"}  # grade1m settled without a download (non-candidates = 3)
@@ -171,6 +171,17 @@ def test_dead_thread_is_revived():
     t.check_threads()
     assert t.worker is not old and t.worker.is_alive() and t.revived["worker"] == 1
     t.worker.stop.set(); t.worker.join(5)
+    t.store.close()
+
+
+
+def test_on_start_skips_old_schedule_ages():
+    d, t = mk(5000.0)
+    for a in (2, 5, 10, 15, 30, 60):
+        t.store.schedule("m", "trades", a, 100.0 + a)
+    t.on_start(5000.0)
+    left = [r[0] for r in t.store.db.execute("SELECT age_min FROM checkpoints WHERE state=0 ORDER BY age_min")]
+    assert left == [10, 60]
     t.store.close()
 
 

@@ -1,7 +1,7 @@
 """Tracker state (SQLite, restart-safe) + bulky raw data (buffered gzip JSONL day files).
 
 One connection shared by all threads, every method under one lock. Checkpoint states:
-0 pending, 1 queued, 2 done, 3 skipped, 4 dropped.
+0 pending, 1 queued, 2 done, 3 skipped, 4 dropped, 5 retired (an age no longer in the schedule).
 """
 import gzip
 import json
@@ -15,19 +15,18 @@ from pathlib import Path
 
 from tracker.config import INSTANT_MIGRATE_S, MIN_FREE_GB
 
-COIN_COLS = ("mint", "created", "creator", "name", "symbol", "uri", "initial_buy", "sol_amount", "mc_sol", "instant",
-             "migrated", "dead", "last_m5", "last_h1", "last_snap", "snap_lo_mc", "x2_seen", "last_slot",
-             "trade_fetches", "trades_saved", "graded", "source")
+COIN_TYPES = {"mint": "TEXT PRIMARY KEY", "created": "REAL", "creator": "TEXT", "name": "TEXT", "symbol": "TEXT",
+              "uri": "TEXT", "initial_buy": "REAL", "sol_amount": "REAL", "mc_sol": "REAL", "instant": "INTEGER DEFAULT 0",
+              "migrated": "REAL", "dead": "INTEGER DEFAULT 0", "last_m5": "INTEGER", "last_h1": "INTEGER",
+              "last_snap": "REAL", "snap_lo_mc": "REAL", "x2_seen": "INTEGER DEFAULT 0", "last_slot": "INTEGER",
+              "trade_fetches": "INTEGER DEFAULT 0", "trades_saved": "INTEGER DEFAULT 0", "graded": "INTEGER DEFAULT 0",
+              "source": "TEXT DEFAULT 'live'", "peak_m5": "INTEGER"}
+COIN_COLS = tuple(COIN_TYPES)
 GRADE_COLS = ("alertable", "entry", "peak", "runner", "mins_to_10x", "dip", "p24", "coarse", "graduated", "instant",
               "audit")
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS coins(
-  mint TEXT PRIMARY KEY, created REAL, creator TEXT, name TEXT, symbol TEXT, uri TEXT, initial_buy REAL,
-  sol_amount REAL, mc_sol REAL, instant INTEGER DEFAULT 0, migrated REAL, dead INTEGER DEFAULT 0, last_m5 INTEGER,
-  last_h1 INTEGER, last_snap REAL, snap_lo_mc REAL, x2_seen INTEGER DEFAULT 0, last_slot INTEGER,
-  trade_fetches INTEGER DEFAULT 0, trades_saved INTEGER DEFAULT 0, graded INTEGER DEFAULT 0, source TEXT DEFAULT 'live');
-CREATE INDEX IF NOT EXISTS coins_created ON coins(created);
+CREATE TABLE IF NOT EXISTS coins(mint TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS checkpoints(
   mint TEXT, kind TEXT, age_min REAL, due REAL, deadline REAL, state INTEGER DEFAULT 0,
   PRIMARY KEY(mint, kind, age_min));
@@ -55,6 +54,13 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(coins)")}
+        for col, typ in COIN_TYPES.items():               # new columns are added to an existing database in place
+            if col not in have:
+                self.db.execute(f"ALTER TABLE coins ADD COLUMN {col} {typ}")
+                if col == "peak_m5" and "last_m5" in have:  # best guess so far, so young coins keep their early peak
+                    self.db.execute("UPDATE coins SET peak_m5=last_m5")
+        self.db.execute("CREATE INDEX IF NOT EXISTS coins_created ON coins(created)")
         self.buf = {}
 
     def _many(self, sql, rows):
@@ -141,6 +147,12 @@ class Store:
             return self.db.execute(
                 f"SELECT COUNT(*), MIN(due) FROM checkpoints WHERE kind IN ({','.join('?' * len(kinds))}) "
                 "AND state IN (0,1) AND due<=?", (*kinds, now)).fetchone()
+
+    def skip_obsolete(self, kind, ages):
+        """After a schedule change: unfinished checkpoints at ages no longer used are retired (state 5)."""
+        with self.lock:
+            return self.db.execute(f"UPDATE checkpoints SET state=5 WHERE kind=? AND state IN (0,1) AND age_min NOT IN "
+                                   f"({','.join('?' * len(ages))})", (kind, *ages)).rowcount
 
     def requeue_queued(self):
         with self.lock:
