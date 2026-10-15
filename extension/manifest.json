@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Runner Tracker (local, watch-only)",
+  "version": "0.1.0",
+  "description": "Shows what your local Solana runner tracker knows about the pump.fun or GMGN coin page you're on. Watch-only: it never trades.",
+  "host_permissions": ["http://127.0.0.1:8790/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://pump.fun/*", "https://www.pump.fun/*", "https://gmgn.ai/*", "https://www.gmgn.ai/*"],
+      "js": ["mint.js", "format.js", "content.js"],
+      "css": ["box.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": { "default_title": "Runner Tracker", "default_popup": "popup.html" }
+}
