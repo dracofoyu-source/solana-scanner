@@ -26,7 +26,9 @@ spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from th
 - pump.fun `swap-api.pump.fun/v2/coins/{mint}/candles?interval=1m&limit<=1000&currency=USD|SOL&createdTs=<ms>` — free
   1-min OHLCV (returns the latest `limit` candles). `/v2/coins/{mint}/trades?limit=100&cursor=0&minSolAmount=0` — free,
   newest first, `pagination.nextCursor`/`hasMore`; each trade has wallet, side, SOL, tokens, price, program, tx.
-  Rate limit header: 1,000 requests/min per IP. We use <= 60/min. History stays available -> features can be rebuilt
+  Rate limit header says 1,000/min, BUT a Cloudflare edge rule returns 429 (HTML, Retry-After 60) after ~25 fast calls
+  (22:55 test: ~48 calls in 25 s incl. the recorder). Recorder now <= 20/min (3 s gap) and logs calls-in-last-60-s
+  at each 429 -> learn the real limit from recorder.out. Total pump.fun budget for ALL our scripts: assume ~20-30/min. History stays available -> features can be rebuilt
   later from trades (only the mint list must be caught live).
 - pump.fun `frontend-api-v3 /coins?...` list is behind a Cloudflare bot check (403) — do NOT bypass.
 - DexScreener `tokens/v1/solana/{<=30 mints}` indexes pump.fun curve pairs from minute 1 (dexId "pumpfun").
@@ -40,6 +42,12 @@ spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from th
   (initialBuy 793.1M tokens, solAmount 85.005 SOL, marketCapSol 410.9) in the create tx -> instant migration to
   pump-amm. Mostly brand-copycat names (TikTok US, DeepSeek, Google Gemini, SpaceX). Treat as a separate category
   ("instant-graduation launch"): exclude from organic graduation rates; grade separately. Organic ones took 13 s-33 min.
+
+- 22:55: trade capture works (23 coins, 22k trades) but was ~130 B/trade gz (~200 MB/day) -> dropped tx signature,
+  program shortened (c=curve, a=PumpSwap), max 40 pages. Pages come NEWEST first, so a capped busy coin loses its
+  EARLIEST trades (one wash-traded coin: 5,600 trades in its first 14 min). Real design: fetch trades incrementally
+  from young ages (e.g. 2/5/15/30/60 min, stop at the last trade already saved) -- needed for live alerts anyway.
+  Restarted 22:57 (trade queue lost; fine for a spike).
 
 ## Overnight checklist
 1. [x] Probe data sources (above).

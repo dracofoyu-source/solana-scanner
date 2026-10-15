@@ -37,12 +37,12 @@ TRADES_URL = "https://swap-api.pump.fun/v2/coins/{mint}/trades"
 CHECKPOINTS_MIN = [1, 3, 5, 10, 15, 30, 60, 120, 240, 480, 1440]
 TRADES_AT_MIN = 60            # fetch the first hour of trades at this age...
 TRADES_MIN_TXNS_H1 = 50       # ...only if DexScreener shows at least this many trades in the last hour
-TRADES_MAX_PAGES = 60         # 100 trades a page -> at most 6,000 trades per coin
+TRADES_MAX_PAGES = 40         # 100 trades a page -> at most 4,000 trades per coin (newest first!)
 DEX_GAP_S = 4.0               # <= 15 calls/min (~40k launches/day x ~8 snapshots / 30 per call ~ 7.5/min)
 BATCH_WAIT_S = 20             # a snapshot may wait up to this long so requests carry ~30 coins, not ~5
 DEAD_TXNS_H1 = 5              # at 60 min, fewer trades than this in the last hour = dead: no later snapshots
 FLUSH_S = 20                  # buffered gzip writes: at most this many seconds of data lost on a crash
-PUMP_GAP_S = 1.0              # <= 60 calls/min
+PUMP_GAP_S = 3.0              # <= 20 calls/min: pump.fun's Cloudflare edge blocks for 60 s after ~25 fast calls
 MIN_FREE_GB = 5.0             # stop writing trades below this much free disk
 
 _lock = threading.Lock()
@@ -216,12 +216,14 @@ def iso_to_ts(s):
 
 
 def compact_trade(t):
+    prog = {"pump": "c", "pump-amm": "a"}.get(t.get("program"), t.get("program"))   # c = curve, a = PumpSwap
     return [int(iso_to_ts(t["timestamp"])), t.get("userAddress"), "b" if t.get("type") == "buy" else "s",
-            t.get("amountSol"), t.get("baseAmount"), t.get("priceSol"), t.get("program"), t.get("tx")]
+            t.get("amountSol"), t.get("baseAmount"), t.get("priceSol"), prog]
 
 
 def trades_loop():
     s = requests.Session()
+    recent = []                   # call times, to learn pump.fun's real limit from the 429s
     while True:
         mint, created = _trade_q.get()
         if shutil.disk_usage(DATA).free / 1e9 < MIN_FREE_GB:
@@ -233,11 +235,14 @@ def trades_loop():
                 r = s.get(TRADES_URL.format(mint=mint),
                           params={"limit": 100, "cursor": cursor, "minSolAmount": 0}, timeout=20)
                 _stats["trade_calls"] += 1
-                pages += 1
+                now = time.time()
+                recent = [x for x in recent if x > now - 60] + [now]
                 if r.status_code == 429:
-                    log("pump.fun 429 -- backing off 60s")
-                    time.sleep(60)
+                    wait = int(r.headers.get("Retry-After") or 60) + 2
+                    log(f"pump.fun 429 after {len(recent)} calls in the last 60 s -- waiting {wait}s")
+                    time.sleep(wait)
                     continue
+                pages += 1
                 d = r.json()
             except Exception as e:  # noqa: BLE001
                 _stats["trade_err"] += 1

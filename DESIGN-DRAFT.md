@@ -67,6 +67,11 @@ coin will go up is not the same as profit, and that models often collapse on new
   the launch transaction itself, mostly with copycat brand names. The scanner treats these as their own category so
   they don't distort the numbers.
 
+- pump.fun's free data is **slower to fetch than advertised**: after ~25 quick requests it blocks us for a minute, so
+  all our scripts together get roughly 20-30 requests a minute. Enough to research tens of thousands of coins a day
+  (mostly in summary form), but tight for live alerts on every busy coin -- this is what the $3-4 live trade stream
+  would fix. Busy coins' trades must be saved from their first minutes, not all at once after an hour.
+
 ## Limits to know
 - Disk: target ~60-100 MB a day (2-3 GB a month); C: has ~15 GB free and there is no other drive. The recorder stops
   saving trades below 5 GB free.

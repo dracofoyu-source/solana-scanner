@@ -41,8 +41,8 @@ def candles(session, mint, created_ts):
     r = session.get(CANDLES.format(mint=mint), timeout=20,
                     params={"interval": "1m", "limit": 1000, "currency": "SOL",
                             "createdTs": int((created_ts - 120) * 1000)})
-    if r.status_code == 429:
-        time.sleep(60)
+    if r.status_code == 429:                         # pump.fun's edge: obey Retry-After
+        time.sleep(int(r.headers.get("Retry-After") or 60) + 2)
         return candles(session, mint, created_ts)
     r.raise_for_status()
     rows = [(c["timestamp"] / 1000, float(c["close"]), float(c["high"])) for c in r.json()]
@@ -90,7 +90,7 @@ def main():
             o = outcome(rows, d["ts"], t)
             if o:
                 res[t].append(o)
-        time.sleep(1.0)
+        time.sleep(4.0)                              # shares pump.fun with the recorder (<= 20/min)
     print(f"downloaded {len(ages)} (fails {fails}); median coin age {statistics.median(ages):.1f} h")
     print("moment  alertable  " + "  ".join(f"{m:>3}x" for m in MULTS) + "   median time to 10x")
     for t in MOMENTS:
