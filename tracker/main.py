@@ -11,7 +11,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from tracker.config import (AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_PER_MIN, FLUSH_S, PRIO, PUMP_BURST,
+from tracker.api import ApiThread
+from tracker.config import (API_PORT, AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_PER_MIN, FLUSH_S, PRIO, PUMP_BURST,
                             PUMP_PER_MIN, TRADE_AGES_MIN)
 from tracker.feed import Feed
 from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job, is_candidate
@@ -31,7 +32,8 @@ def log(msg):
 
 
 class Tracker:
-    def __init__(self, data_dir=DATA_DIR, clock=time.time, http=None, start_threads=True, disk_free_gb=None):
+    def __init__(self, data_dir=DATA_DIR, clock=time.time, http=None, start_threads=True, disk_free_gb=None,
+                 api_port=API_PORT):
         self.dir = Path(data_dir)
         self.clock = clock
         self.store = Store(self.dir, clock=clock, disk_free_gb=disk_free_gb)
@@ -43,6 +45,8 @@ class Tracker:
         self.feed = Feed(self.store, log=log)
         self.snapshotter = Snapshotter(self.store, self.dex_http, log=log)
         self.worker = Worker(self.queue, log=log)
+        self.api_port = api_port
+        self.api = ApiThread(self.dir / "tracker.db", api_port, log=log)
         self.seq = itertools.count()
         self.start_threads = start_threads
         self.started = set()
@@ -122,6 +126,10 @@ class Tracker:
     # ---------------------------------------------------------------- threads
     def _new_thread(self, name):
         old = getattr(self, name)
+        if name == "api":
+            new = ApiThread(self.dir / "tracker.db", self.api_port, log=log)
+            new.stats = old.stats
+            return new
         if name == "worker":
             new = Worker(self.queue, log=log)
             new.done, new.crashed = old.done, old.crashed       # keep the counters across the restart
@@ -149,6 +157,7 @@ class Tracker:
         n, oldest = self.store.backlog(("grade1m", "grade5m"), self.clock())
         grades = f"grade_backlog={n}" + (f" (oldest {(self.clock() - oldest) / 60:.0f} min)" if n else "")
         revived = f" revived={dict(self.revived)}" if self.revived else ""
+        revived += f" api={'up' if self.api.stats['up'] else 'down'}"
         line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} pump={dict(pump)}{revived} "
                 f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
                 f"{grades} free_gb={free:.1f}")
@@ -173,9 +182,9 @@ class Tracker:
         except Exception as e:  # noqa: BLE001 -- keep running; the next pass retries
             log(f"main loop error {type(e).__name__}: {str(e)[:200]}")
         if (self.dir / "STOP").exists():
-            for t in (self.feed, self.snapshotter, self.worker):    # stop writers first, then flush + close
+            for t in (self.feed, self.snapshotter, self.worker, self.api):  # stop writers first, then flush + close
                 t.stop.set()
-            for t in (self.snapshotter, self.worker):
+            for t in (self.snapshotter, self.worker, self.api):
                 if t.is_alive():
                     t.join(timeout=10)
             self.check_stop()
@@ -189,7 +198,7 @@ class Tracker:
         log(f"tracker start pid={os.getpid()} data={self.dir} requeued={requeued} retired={self.retired}")
         (self.dir / "tracker.pid").write_text(str(os.getpid()))
         if self.start_threads:
-            for name in ("feed", "snapshotter", "worker"):
+            for name in ("feed", "snapshotter", "worker", "api"):
                 self.start_thread(name)
         while not self.tick(self.clock()):
             time.sleep(2)

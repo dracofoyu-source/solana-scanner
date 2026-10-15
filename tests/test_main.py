@@ -1,6 +1,10 @@
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import gzip
+import json
+import socket
 import tempfile
+import time
+import urllib.request
 from tests._t import run
 from tracker.feed import schedule_coin
 from tracker.main import Tracker
@@ -15,6 +19,7 @@ class NoHttp:
 
 def mk(now, **kw):
     d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    kw.setdefault("api_port", 0)
     t = Tracker(data_dir=pathlib.Path(d.name), clock=lambda: now, http=NoHttp(), start_threads=False, **kw)
     return d, t
 
@@ -182,6 +187,48 @@ def test_on_start_skips_old_schedule_ages():
     t.on_start(5000.0)
     left = [r[0] for r in t.store.db.execute("SELECT age_min FROM checkpoints WHERE state=0 ORDER BY age_min")]
     assert left == [10, 60]
+    t.store.close()
+
+
+
+def wait_for(cond, secs=5):
+    end = time.time() + secs
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_api_thread_serves_status():
+    d, t = mk(1000.0)
+    t.start_thread("api")
+    assert wait_for(lambda: t.api.stats["up"])
+    with urllib.request.urlopen(f"http://127.0.0.1:{t.api.port}/api/status", timeout=5) as r:
+        assert r.status == 200 and json.loads(r.read())["running"] is True
+    t.api.stop.set(); t.api.join(5)
+    assert not t.api.is_alive() and t.api.stats["up"] is False
+    t.store.close()
+
+
+def test_port_taken_tracker_keeps_running():
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0)); blocker.listen(1)
+    port = blocker.getsockname()[1]
+    d, t = mk(1000.0, api_port=port)
+    t.start_thread("api")
+    assert wait_for(lambda: t.api.stats["bind_failures"] >= 1)
+    assert t.api.is_alive() and t.api.stats["up"] is False           # waiting to retry, not crashed
+    assert t.tick(1002.0) is False                                    # the tracker carries on
+    assert "api=down" in t.status_line()
+    t.api.stop.set(); t.api.join(5)
+    blocker.close()
+    t.store.close()
+
+
+def test_status_line_shows_api():
+    d, t = mk(1000.0)
+    assert "api=down" in t.status_line()
     t.store.close()
 
 

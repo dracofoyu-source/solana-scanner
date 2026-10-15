@@ -6,13 +6,28 @@ The database is opened read-only per request; with WAL, the tracker's writes nev
 """
 import json
 import re
+import socket
 import sqlite3
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from tracker.config import API_RETRY_S
+
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+
+class _Server(ThreadingHTTPServer):
+    # http.server sets SO_REUSEADDR, which on Windows lets a second program bind a port already in use.
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):          # Windows: refuse to share the port
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def _ro(db_path):
@@ -92,4 +107,38 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None):
         def log_message(self, *args):       # keep the tracker's log clean
             pass
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return _Server((host, port), Handler)
+
+
+class ApiThread(threading.Thread):
+    """Runs the service; if the port is taken it logs once and retries every API_RETRY_S (the tracker carries on)."""
+
+    def __init__(self, db_path, port, log=print, retry_s=API_RETRY_S):
+        super().__init__(daemon=True, name="api")
+        self.db_path, self.port_wanted, self.log, self.retry_s = db_path, port, log, retry_s
+        self.stop = threading.Event()
+        self.stats = {"requests": 0, "bind_failures": 0, "up": False}
+        self.port = None
+
+    def run(self):
+        failing = False
+        while not self.stop.is_set():
+            try:
+                server = make_server(self.db_path, self.port_wanted, stats=self.stats)
+            except OSError as e:
+                self.stats["bind_failures"] += 1
+                if not failing:
+                    self.log(f"api: can't use 127.0.0.1:{self.port_wanted} ({e}); retrying every {self.retry_s}s")
+                failing = True
+                self.stop.wait(self.retry_s)
+                continue
+            self.port = server.server_address[1]
+            self.stats["up"] = True
+            self.log(f"api listening on 127.0.0.1:{self.port}")
+            serving = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
+            serving.start()
+            self.stop.wait()
+            server.shutdown()
+            server.server_close()
+            self.stats["up"] = False
+            return
