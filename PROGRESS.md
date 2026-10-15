@@ -9,6 +9,12 @@ runners. You can take as long as you want, even months." Then: "ill be going to 
   The alert log itself is the forward test (each alert frozen at send time, graded later).
 - Runner = **10x within 24 h after the alert**, measured from a price a buyer could really get a bit after the alert.
 
+**Owner's 7 AM answers (15 Oct ~06:30):** (1) keep the recorder running, ~2-3 GB/month OK; (2) free data now; the paid
+PumpPortal feed later ONLY for shortlisted coins (it is metered: 0.01 SOL per 10,000 trades after a 0.02 SOL minimum;
+all busy coins would be ~2 SOL/day ~ $200/day, a ~50-coin shortlist ~ $1.50/day); (3) alerts = a card on the Candle
+dashboard (ship via the usual Candle steps, see memory candle-dashboard-redesign); (4) alerts/day = "whatever passes
+the bar" (no fixed count).
+
 **Process (brainstorming skill, architectural path):** questions → approaches → design → written spec → owner review →
 writing-plans. NOTHING beyond the spike recorder is built until the owner approves the design + spec.
 Owner is new to coding: plain-language choices, no TODO(human) code asks. Questions wait until 7 AM.
@@ -82,5 +88,7 @@ spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from th
 5. [x] Draft design + 7 AM questions -> DESIGN-DRAFT.md (update its numbers with step 4 results).
 Session jobs (15 Oct 06:00): one-shot 5f8dca26 at 07:02 asks the 7 AM questions; aac21480 hourly at :47 = recorder
 health only (no questions). The old half-hourly auto-continue ce170b05 was deleted.
-6. [ ] 7 AM: tell the owner what ran overnight (recorder = spike, easy to stop/delete), ask the questions one at a
+6. [x] Questions asked + answered (~06:30). NEXT: present the design in sections -> approval -> written spec
+       (docs/superpowers/specs/) -> owner review -> writing-plans.
+   Old note: 7 AM: tell the owner what ran overnight (recorder = spike, easy to stop/delete), ask the questions one at a
        time, present the design.
