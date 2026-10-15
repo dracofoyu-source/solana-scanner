@@ -43,6 +43,11 @@ INCIDENT 16:36-16:41: the first restart stalled ~5 min in a DB upgrade (per-coin
 stopped, fixed test-first (one GROUP BY pass, 0.37 s on a live-DB copy), restarted. The spike covered the launches.
 LESSON: before restarting onto new code, time `Store()` on a backup copy of the live tracker.db.
 
+**Early spike import 15 Oct 19:11 (owner OK):** imported a snapshot of the spike's files (copied + verified first) so
+their 1-minute grading window (16.5 h) isn't missed: 7,421 spike-only coins, 66,808 snapshots, 1,254 trade rows;
+656 of 1,431 grading candidates still get 1-min grades, the rest 5-min. Tomorrow's switchover import continues from
+the saved per-file line counts (nothing doubled). Tracker down ~1 min.
+
 **Next after switchover:** stage 2 (clues + lab) needs its own plan (writing-plans) from spec section 14.2.
 
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
