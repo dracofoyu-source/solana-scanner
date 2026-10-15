@@ -25,6 +25,7 @@ class JobQueue:
         self.heap = []
         self.cv = threading.Condition()
         self.dropped = collections.Counter()
+        self.drop_errors = 0
 
     def put(self, job):
         with self.cv:
@@ -40,14 +41,20 @@ class JobQueue:
                     job = heapq.heappop(self.heap)
                     if job.deadline is not None and job.deadline < self.clock():
                         self.dropped[job.kind] += 1
-                        if job.on_drop:
-                            job.on_drop()
+                        self._drop(job)
                         continue
                     return job
                 left = end - time.monotonic()
                 if left <= 0:
                     return None
                 self.cv.wait(left)
+
+    def _drop(self, job):
+        try:
+            if job.on_drop:
+                job.on_drop()
+        except Exception:  # noqa: BLE001 -- bookkeeping must never take the worker down
+            self.drop_errors += 1
 
     def qsize(self):
         with self.cv:
@@ -64,7 +71,11 @@ class Worker(threading.Thread):
 
     def run(self):
         while not self.stop.is_set():
-            job = self.queue.get(1.0)
+            try:
+                job = self.queue.get(1.0)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"job queue error {type(e).__name__}: {str(e)[:200]}")
+                continue
             if job is None:
                 continue
             try:
@@ -76,5 +87,4 @@ class Worker(threading.Thread):
                 self.log(f"job {job.kind} {args} error {type(e).__name__}: {str(e)[:200]} "
                          f"at {where.filename.rsplit(chr(92), 1)[-1]}:{where.lineno}")
                 self.crashed[job.kind] += 1
-                if job.on_drop:
-                    job.on_drop()                 # don't leave its checkpoint "queued" forever
+                self.queue._drop(job)             # don't leave its checkpoint "queued" forever

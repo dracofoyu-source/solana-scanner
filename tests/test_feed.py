@@ -68,4 +68,17 @@ def test_duplicate_create_schedules_once():
     s.close()
 
 
+
+def test_reconnect_after_silence_records_gap():
+    d, s = mk()
+    f = Feed(s, log=lambda *a: None)
+    f.on_connected(50.0)                               # first connect: nothing to compare with
+    f.handle(CREATE, 100.0)
+    f.on_connected(700.0)                              # silent from 100 to 700 (PC asleep / feed stalled)
+    f.handle({**CREATE, "mint": "other"}, 705.0)
+    f.on_connected(710.0)                              # a quick reconnect: no gap
+    assert [tuple(g) for g in s.db.execute("SELECT start, end, reason FROM gaps")] == [(100.0, 700.0, "feed")]
+    s.close()
+
+
 if __name__ == "__main__": run(globals())

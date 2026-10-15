@@ -3,6 +3,7 @@
 Start: start_tracker.ps1 (or `python -m tracker.main`). Stop: stop_tracker.ps1 (creates data/v1/STOP).
 Watch-only: no wallet, no keys, never trades.
 """
+import collections
 import functools
 import itertools
 import os
@@ -44,6 +45,12 @@ class Tracker:
         self.worker = Worker(self.queue, log=log)
         self.seq = itertools.count()
         self.start_threads = start_threads
+        self.started = set()
+        self.revived = collections.Counter()
+        now = clock()
+        self.last_tick = None
+        self.last_flush = self.last_hb = self.last_status = now
+        self.last_prune = 0.0                               # prune once right after start, then daily
 
     # ---------------------------------------------------------------- scheduling
     @staticmethod
@@ -89,6 +96,9 @@ class Tracker:
 
     # ---------------------------------------------------------------- lifecycle
     def on_start(self, now):
+        stale = self.dir / "STOP"
+        if stale.exists():                                  # left over from an earlier stop: don't exit at once
+            stale.unlink()
         n = self.store.requeue_queued()
         hb = self.store.meta_get("heartbeat")
         if hb is not None and now - float(hb) > 120:
@@ -103,49 +113,83 @@ class Tracker:
         self.store.flush()
         self.store.close()
         stop.unlink()
+        pid = self.dir / "tracker.pid"
+        if pid.exists():                                    # a stale pid could later point at another program
+            pid.unlink()
         return True
+
+    # ---------------------------------------------------------------- threads
+    def _new_thread(self, name):
+        old = getattr(self, name)
+        if name == "worker":
+            new = Worker(self.queue, log=log)
+            new.done, new.crashed = old.done, old.crashed       # keep the counters across the restart
+            return new
+        new = Feed(self.store, log=log) if name == "feed" else Snapshotter(self.store, self.dex_http, log=log)
+        new.stats = old.stats
+        return new
+
+    def start_thread(self, name):
+        getattr(self, name).start()
+        self.started.add(name)
+
+    def check_threads(self):
+        """A thread that died (an unexpected error) is replaced, so recording never silently stops."""
+        for name in sorted(self.started):
+            if not getattr(self, name).is_alive():
+                setattr(self, name, self._new_thread(name))
+                getattr(self, name).start()
+                self.revived[name] += 1
+                log(f"thread {name} had stopped -- restarted ({self.revived[name]} so far)")
 
     def status_line(self):
         pump = self.http.stats.get(PUMP_HOST, {}) if isinstance(self.http, Http) else {}
         free = self.store.disk_free_gb()
         n, oldest = self.store.backlog(("grade1m", "grade5m"), self.clock())
         grades = f"grade_backlog={n}" + (f" (oldest {(self.clock() - oldest) / 60:.0f} min)" if n else "")
-        line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} pump={dict(pump)} "
+        revived = f" revived={dict(self.revived)}" if self.revived else ""
+        line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} pump={dict(pump)}{revived} "
                 f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
                 f"{grades} free_gb={free:.1f}")
         return line + ("" if self.store.disk_ok() else " LOW DISK -- trades/candles paused")
 
+    def tick(self, now):
+        """One pass of the main loop. Returns True when a STOP file asked the tracker to exit."""
+        if self.last_tick is not None and now - self.last_tick > 120:
+            self.store.add_gap(self.last_tick, now, "sleep")    # the PC slept: the process was frozen, not restarted
+        self.last_tick = now
+        try:
+            self.schedule_pump(now)
+            if now - self.last_flush >= FLUSH_S:
+                self.store.flush(); self.last_flush = now
+            if now - self.last_hb >= 60:
+                self.store.meta_set("heartbeat", now); self.last_hb = now
+            if now - self.last_status >= 600:
+                log(self.status_line()); self.last_status = now
+            if now - self.last_prune >= 86400:
+                self.store.prune(now - 2 * 86400); self.last_prune = now
+            self.check_threads()
+        except Exception as e:  # noqa: BLE001 -- keep running; the next pass retries
+            log(f"main loop error {type(e).__name__}: {str(e)[:200]}")
+        if (self.dir / "STOP").exists():
+            for t in (self.feed, self.snapshotter, self.worker):    # stop writers first, then flush + close
+                t.stop.set()
+            for t in (self.snapshotter, self.worker):
+                if t.is_alive():
+                    t.join(timeout=10)
+            self.check_stop()
+            log("tracker stopped (STOP file)")
+            return True
+        return False
+
     def run_forever(self):
-        (self.dir / "tracker.pid").write_text(str(os.getpid()))
         now = self.clock()
         log(f"tracker start pid={os.getpid()} data={self.dir} requeued={self.on_start(now)}")
+        (self.dir / "tracker.pid").write_text(str(os.getpid()))
         if self.start_threads:
-            for t in (self.feed, self.snapshotter, self.worker):
-                t.start()
-        last_flush = last_hb = last_status = last_prune = now
-        while True:
-            now = self.clock()
-            try:
-                self.schedule_pump(now)
-                if now - last_flush >= FLUSH_S:
-                    self.store.flush(); last_flush = now
-                if now - last_hb >= 60:
-                    self.store.meta_set("heartbeat", now); last_hb = now
-                if now - last_status >= 600:
-                    log(self.status_line()); last_status = now
-                if now - last_prune >= 86400:
-                    self.store.prune(now - 2 * 86400); last_prune = now
-            except Exception as e:  # noqa: BLE001 -- keep running; the next loop retries
-                log(f"main loop error {type(e).__name__}: {str(e)[:200]}")
-            if (self.dir / "STOP").exists():
-                for t in (self.feed, self.snapshotter, self.worker):    # stop writers first, then flush + close
-                    t.stop.set()
-                for t in (self.snapshotter, self.worker):
-                    if t.is_alive():
-                        t.join(timeout=10)
-                self.check_stop()
-                log("tracker stopped (STOP file)")
-                return
+            for name in ("feed", "snapshotter", "worker"):
+                self.start_thread(name)
+        while not self.tick(self.clock()):
             time.sleep(2)
 
 

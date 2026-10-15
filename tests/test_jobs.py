@@ -44,4 +44,21 @@ def test_worker_crash_drops_checkpoint_and_names_the_coin():
     assert any("OverflowError" in l and "MINT123" in l for l in logs)
 
 
+
+def test_on_drop_error_does_not_kill_worker():
+    ran = []
+    def bad_drop(): raise RuntimeError("db closed")
+    q = JobQueue(clock=lambda: 101.0)
+    q.put(Job(1, 0, 1, kind="trades", fn=lambda: None, deadline=100.0, on_drop=bad_drop))   # expired
+    q.put(Job(2, 0, 2, kind="grade5m", fn=lambda: ran.append(1)))
+    w = Worker(q, log=lambda *a: None)
+    w.start()
+    for _ in range(50):
+        if ran: break
+        time.sleep(0.05)
+    alive = w.is_alive()
+    w.stop.set(); w.join(2)
+    assert ran == [1] and alive
+
+
 if __name__ == "__main__": run(globals())

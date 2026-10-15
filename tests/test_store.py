@@ -1,6 +1,7 @@
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import gzip
 import json
+import sqlite3
 import tempfile
 from datetime import datetime, timezone
 from tests._t import run
@@ -112,6 +113,33 @@ def test_grade_and_prune():
     s.schedule("m", "dex", 2, 10.0)                   # still pending: never pruned
     assert s.prune(100.0) == 1
     assert s.peek_due("dex", 100.0) == (1, 10.0)
+    s.close()
+
+
+
+class FlakyDb:
+    """Wraps a sqlite3 connection; the first executemany fails like a locked database."""
+    def __init__(self, db): self._db, self.fail = db, 1
+    def __getattr__(self, name): return getattr(self._db, name)
+    def executemany(self, *a):
+        if self.fail:
+            self.fail = 0
+            raise sqlite3.OperationalError("database is locked")
+        return self._db.executemany(*a)
+
+
+def test_take_due_recovers_after_failed_transaction():
+    d, s = mk()
+    s.schedule("m", "dex", 1, 10.0)
+    s.db = FlakyDb(s.db)
+    try:
+        s.take_due("dex", 50.0, 10)
+        raise AssertionError("expected the simulated lock error")
+    except sqlite3.OperationalError:
+        pass
+    assert len(s.take_due("dex", 50.0, 10)) == 1          # not "cannot start a transaction within a transaction"
+    assert s.wallet_ids(["A"]) == [1]
+    s.db = s.db._db
     s.close()
 
 

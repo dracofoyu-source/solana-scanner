@@ -61,9 +61,11 @@ def test_stop_file_flushes():
     now = 1792030000.0
     d, t = mk(now)
     t.store.append("events", {"x": 1})
+    (pathlib.Path(d.name) / "tracker.pid").write_text("123")
     (pathlib.Path(d.name) / "STOP").write_text("")
     assert t.check_stop() is True
     assert not (pathlib.Path(d.name) / "STOP").exists()
+    assert not (pathlib.Path(d.name) / "tracker.pid").exists()     # a stale pid can't point at another program
     f = next((pathlib.Path(d.name) / "events").glob("*.jsonl.gz"))
     assert gzip.open(f, "rt").read().strip() == '{"x":1}'
 
@@ -138,6 +140,37 @@ def test_status_shows_grade_backlog():
     d, t = mk(now)
     t.store.schedule("x", "grade5m", 25.5 * 60, now - 7200)
     assert "grade_backlog=1 (oldest 120 min)" in t.status_line()
+    t.store.close()
+
+
+
+def test_restart_removes_stale_stop():
+    d, t = mk(5000.0)
+    (pathlib.Path(d.name) / "STOP").write_text("")
+    t.on_start(5000.0)
+    assert not (pathlib.Path(d.name) / "STOP").exists()
+    t.store.close()
+
+
+def test_sleep_jump_records_gap():
+    d, t = mk(1000.0)
+    assert t.tick(1000.0) is False
+    t.tick(1002.0)
+    t.tick(1602.0)                                    # the PC slept ~10 minutes: the process was frozen, not restarted
+    gaps = [tuple(g) for g in t.store.db.execute("SELECT start, end, reason FROM gaps")]
+    assert gaps == [(1002.0, 1602.0, "sleep")]
+    t.store.close()
+
+
+def test_dead_thread_is_revived():
+    d, t = mk(1000.0)
+    t.start_thread("worker")
+    old = t.worker
+    old.stop.set(); old.join(5)
+    assert not old.is_alive()
+    t.check_threads()
+    assert t.worker is not old and t.worker.is_alive() and t.revived["worker"] == 1
+    t.worker.stop.set(); t.worker.join(5)
     t.store.close()
 
 

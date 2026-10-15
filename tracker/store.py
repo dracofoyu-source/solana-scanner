@@ -57,6 +57,16 @@ class Store:
         self.db.executescript(SCHEMA)
         self.buf = {}
 
+    def _many(self, sql, rows):
+        """executemany in one transaction; a failure rolls back so the connection isn't left mid-transaction."""
+        self.db.execute("BEGIN")
+        try:
+            self.db.executemany(sql, rows)
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+
     # ------------------------------------------------------------------ coins
     def add_coin(self, row):
         cols = [c for c in COIN_COLS if c in row]
@@ -94,10 +104,8 @@ class Store:
             rows = [dict(r) for r in self.db.execute(
                 "SELECT mint, kind, age_min, due, deadline FROM checkpoints WHERE kind=? AND state=0 AND due<=? "
                 "ORDER BY due LIMIT ?", (kind, now, limit))]
-            self.db.execute("BEGIN")
-            self.db.executemany("UPDATE checkpoints SET state=1 WHERE mint=? AND kind=? AND age_min=?",
-                                [(r["mint"], r["kind"], r["age_min"]) for r in rows])
-            self.db.execute("COMMIT")
+            self._many("UPDATE checkpoints SET state=1 WHERE mint=? AND kind=? AND age_min=?",
+                       [(r["mint"], r["kind"], r["age_min"]) for r in rows])
             return rows
 
     def peek_due(self, kind, now):
@@ -141,9 +149,7 @@ class Store:
         uniq = list(dict.fromkeys(addrs))
         ids = {}
         with self.lock:
-            self.db.execute("BEGIN")
-            self.db.executemany("INSERT OR IGNORE INTO wallets(addr) VALUES(?)", [(a,) for a in uniq])
-            self.db.execute("COMMIT")
+            self._many("INSERT OR IGNORE INTO wallets(addr) VALUES(?)", [(a,) for a in uniq])
             for i in range(0, len(uniq), 500):
                 chunk = uniq[i:i + 500]
                 for wid, addr in self.db.execute(
