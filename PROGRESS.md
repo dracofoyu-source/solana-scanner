@@ -80,5 +80,7 @@ spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from th
        (first coins hit 60 min ~22:37), note file sizes per hour -> MB/day; note graduations among recorded coins
        (4 of the first 178 graduated within minutes = probably insta-bundled launches; check).
 5. [x] Draft design + 7 AM questions -> DESIGN-DRAFT.md (update its numbers with step 4 results).
+Session jobs (15 Oct 06:00): one-shot 5f8dca26 at 07:02 asks the 7 AM questions; aac21480 hourly at :47 = recorder
+health only (no questions). The old half-hourly auto-continue ce170b05 was deleted.
 6. [ ] 7 AM: tell the owner what ran overnight (recorder = spike, easy to stop/delete), ask the questions one at a
        time, present the design.
