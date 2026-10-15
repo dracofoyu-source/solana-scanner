@@ -27,6 +27,15 @@ old-schedule checkpoints (state 5) and requeued 7,308. Replay estimate ~19.7 pum
 The 16 Oct final check compares launches/graduations (unaffected) and should report the NEW schedule's drop rates
 for fetches due after 15:46 separately from the old schedule's.
 
+**Early browser extension LIVE since 15 Oct 16:41 EDT (owner OK):** read-only API inside the tracker on
+127.0.0.1:8790 (GET /api/status, /api/coin/<mint>; Host must be 127.0.0.1/localhost -> else 403; DB opened read-only)
++ `extension/` (Chrome/Edge MV3, loaded unpacked by the owner -- steps in extension/README.md) showing what the
+tracker knows on pump.fun and GMGN coin pages + a status pop-up. Info only: no predictions, no trading. Spec addendum,
+plan and ledger (rulings, review fixes, deferred minors): docs/superpowers/{specs,plans}/2026-10-15-early-extension*.
+INCIDENT 16:36-16:41: the first restart stalled ~5 min in a DB upgrade (per-coin subquery over 227k checkpoint rows);
+stopped, fixed test-first (one GROUP BY pass, 0.37 s on a live-DB copy), restarted. The spike covered the launches.
+LESSON: before restarting onto new code, time `Store()` on a backup copy of the live tracker.db.
+
 **Next after switchover:** stage 2 (clues + lab) needs its own plan (writing-plans) from spec section 14.2.
 
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
