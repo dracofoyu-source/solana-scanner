@@ -33,6 +33,12 @@ for fetches due after 15:46 separately from the old schedule's.
 tracker knows on pump.fun and GMGN coin pages + a status pop-up. Info only: no predictions, no trading. Spec addendum,
 plan and ledger (rulings, review fixes, deferred minors): docs/superpowers/{specs,plans}/2026-10-15-early-extension*.
 Owner installed it (Chrome, unpacked) and confirmed ~18:00 15 Oct: "it works, i see the box".
+Extension 0.3 LIVE 15 Oct 18:54 (owner: design A "Candle card" + "show actual current running coins CA"): Candle-style
+card in a shadow root; pop-up "Running now" = biggest 1-hour rise (>= +20%, MC >= $10K, 1 h vol >= $2K) among the 60
+busiest of today's coins (20 slots for coins seen busy in the last 30 min), fresh DexScreener prices (<= 2 calls,
+cached 60 s, single-try, failures remembered 60 s, stale <= 10 min), full CA + Copy CA (says "Copy failed" on failure),
+pump.fun/GMGN links, 5-min change, labelled "Already moving -- not a prediction". /api/running needs header
+X-Runner-Tracker: 1. Owner must click Reload on the extension once.
 INCIDENT 16:36-16:41: the first restart stalled ~5 min in a DB upgrade (per-coin subquery over 227k checkpoint rows);
 stopped, fixed test-first (one GROUP BY pass, 0.37 s on a live-DB copy), restarted. The spike covered the launches.
 LESSON: before restarting onto new code, time `Store()` on a backup copy of the live tracker.db.
