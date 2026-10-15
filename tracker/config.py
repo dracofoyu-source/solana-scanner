@@ -7,7 +7,7 @@ DATA_DIR = Path(os.environ.get("TRACKER_DATA") or ROOT / "data" / "v1")
 DB_PATH = DATA_DIR / "tracker.db"
 
 # Politeness budgets (shared IP with Candle's bot). pump.fun's edge blocks for 60 s after ~25 fast calls.
-PUMP_PER_MIN, PUMP_BURST = 20, 3
+PUMP_PER_MIN, PUMP_BURST = 20, 1      # strict 3 s spacing: bursts of 3 drew a 429 on 15 Oct
 DEX_PER_MIN, DEX_BURST = 15, 2
 
 WS_URL = "wss://pumpportal.fun/api/data"
@@ -21,7 +21,7 @@ DEAD_AT_MIN, DEAD_H1_TXNS = 60, 5  # at 60 min, < 5 trades in the last hour = de
 
 TRADE_AGES_MIN = [2, 5, 10, 15, 30, 60]
 TRADE_DELAY_S = 40                # trade fetch runs after that age's snapshot has had time to land
-TRADE_GATE_M5_TXNS = 10
+TRADE_GATE_M5_TXNS = 30           # 15 Oct data: all 11 runners had >= 35 trades/5 min at age 3 min
 TRADE_MAX_PAGES = 40              # 100 trades a page, newest first
 TRADE_DEADLINE_S = {2: 300, 5: 300, 10: 300, 15: 300, 30: 900, 60: 900}
 

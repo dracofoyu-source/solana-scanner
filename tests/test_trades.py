@@ -4,11 +4,11 @@ import json
 import tempfile
 from tests._t import run
 from tracker.store import Store
-from tracker.trades import fetch_new_trades, gate, save_trades, trade_job
+from tracker.trades import fetch_new_trades, gate, program_code, save_trades, slot_key, trade_job
 
 
 def tr(slot, wallet="W", side="buy", ts=1792030000):
-    return {"slotIndexId": f"{slot:022d}", "timestamp": f"2026-10-15T01:{slot % 60:02d}:00.000Z", "userAddress": wallet,
+    return {"slotIndexId": f"{slot:018d}0000", "timestamp": f"2026-10-15T01:{slot % 60:02d}:00.000Z", "userAddress": wallet,
             "type": side, "amountSol": "0.5", "baseAmount": "1000.0", "priceSol": "0.0000000280", "program": "pump"}
 
 
@@ -35,7 +35,7 @@ def mk(**kw):
 
 
 def test_gate_cases():
-    assert gate(coin(last_m5=12)) is True
+    assert gate(coin(last_m5=40)) is True
     assert gate(coin(last_m5=3)) is False
     assert gate(coin(migrated=5.0)) is True
     assert gate(coin(migrated=5.0, instant=1)) is False
@@ -46,7 +46,7 @@ def test_gate_cases():
 def test_fetch_stops_at_last_slot():
     h = PagedHttp([([tr(s) for s in range(10, 5, -1)], True), ([tr(s) for s in range(5, 0, -1)], True)])
     trades, complete, pages = fetch_new_trades(h, "m", 3)
-    assert [int(t["slotIndexId"]) for t in trades] == [4, 5, 6, 7, 8, 9, 10]
+    assert [slot_key(t["slotIndexId"]) for t in trades] == [4, 5, 6, 7, 8, 9, 10]
     assert complete is True and pages == 2
     assert h.calls[0]["cursor"] == "0" and h.calls[1]["cursor"] == "cur1"
 
@@ -123,6 +123,30 @@ def test_trade_job_error_midway_saves_nothing():
     assert c["last_slot"] == 2 and c["trades_saved"] == 0      # nothing lost: the next fetch starts from slot 2
     assert s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 4
     s.close()
+
+
+
+def test_slot_key_handles_both_id_formats():
+    assert slot_key("0004572166510008620000") == 457216651000862            # 22 digits
+    assert slot_key("00045695242800069100030304") == 456952428000691        # 26 digits: too big for SQLite as a whole
+    assert slot_key("00045695242800069100030304") < slot_key("0004572166510008620000")
+
+
+def test_save_trades_with_26_digit_ids():
+    d, s = mk()
+    t = {**tr(1), "slotIndexId": "00045695242800069100030304"}
+    assert save_trades(s, "m", 2, [t], True, 1, 1792030000.0) == 1        # no OverflowError
+    assert s.coin("m")["last_slot"] == 456952428000691
+    s.close()
+
+
+def test_program_codes():
+    assert [program_code(p) for p in ("pump", "pump_amm", "pump-amm", "other")] == ["c", "a", "a", "other"]
+
+
+
+def test_gate_threshold_is_30():
+    assert gate(coin(last_m5=29)) is False and gate(coin(last_m5=30)) is True
 
 
 if __name__ == "__main__": run(globals())

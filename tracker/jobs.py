@@ -1,8 +1,9 @@
-"""Priority queue of pump.fun jobs (grading before trades before backfill) + the single worker that runs them."""
+"""Priority queue of pump.fun jobs (1-minute grading, then trades, then 5-minute grading, then audits) + the single worker that runs them."""
 import collections
 import heapq
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -10,7 +11,7 @@ from typing import Callable, Optional
 @dataclass(order=True)
 class Job:
     priority: int
-    due: float
+    order: float          # smaller runs first within a priority (grades: due time; trades: see Tracker._order)
     seq: int
     kind: str = field(compare=False)
     fn: Callable[[], None] = field(compare=False)
@@ -59,6 +60,7 @@ class Worker(threading.Thread):
         self.queue, self.log = queue, log
         self.stop = threading.Event()
         self.done = collections.Counter()
+        self.crashed = collections.Counter()
 
     def run(self):
         while not self.stop.is_set():
@@ -69,4 +71,10 @@ class Worker(threading.Thread):
                 job.fn()
                 self.done[job.kind] += 1
             except Exception as e:  # noqa: BLE001 -- one bad coin must not stop the worker
-                self.log(f"job {job.kind} error {type(e).__name__}: {str(e)[:200]}")
+                where = traceback.extract_tb(e.__traceback__)[-1]
+                args = [a for a in getattr(job.fn, "args", ()) if isinstance(a, (str, int, float))]
+                self.log(f"job {job.kind} {args} error {type(e).__name__}: {str(e)[:200]} "
+                         f"at {where.filename.rsplit(chr(92), 1)[-1]}:{where.lineno}")
+                self.crashed[job.kind] += 1
+                if job.on_drop:
+                    job.on_drop()                 # don't leave its checkpoint "queued" forever

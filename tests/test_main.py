@@ -1,0 +1,111 @@
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import gzip
+import tempfile
+from tests._t import run
+from tracker.feed import schedule_coin
+from tracker.main import Tracker
+
+
+class NoHttp:
+    def __init__(self): self.calls = 0
+    def get_json(self, url, params=None, timeout=20):
+        self.calls += 1
+        return 0, None
+
+
+def mk(now, **kw):
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    t = Tracker(data_dir=pathlib.Path(d.name), clock=lambda: now, http=NoHttp(), start_threads=False, **kw)
+    return d, t
+
+
+def drain(t):
+    n = 0
+    while (job := t.queue.get(0)) is not None:
+        job.fn(); n += 1
+    return n
+
+
+def test_restart_requeues_and_records_gap():
+    now = 10000.0
+    d, t = mk(now)
+    t.store.schedule("m", "dex", 1, 5.0); t.store.take_due("dex", now, 10)        # left "queued" by a crash
+    t.store.meta_set("heartbeat", now - 600)
+    t.on_start(now)
+    assert t.store.peek_due("dex", now) == (1, 5.0)
+    gaps = t.store.db.execute("SELECT start, end, reason FROM gaps").fetchall()
+    assert [tuple(g) for g in gaps] == [(now - 600, now, "down")]
+    t.store.close()
+
+
+def test_sleep_backlog_drops_expired_trade_jobs():
+    now = 100000.0
+    d, t = mk(now)
+    for i in range(100):
+        c = {"mint": f"c{i}", "created": now - 15.5 * 3600}
+        t.store.add_coin(c); schedule_coin(t.store, c)
+    added, passes = 0, 0
+    while (n := t.schedule_pump(now)):       # at most 200 per kind per pass (one pass every 2 s live)
+        added += n; passes += 1
+    assert added == 100 * 6 + 100 and passes == 3   # 6 trade checkpoints + 1 grade1m each; grade5m not due yet
+    ran = drain(t)
+    assert ran == 100 and t.queue.dropped["trades"] == 600
+    st = dict(t.store.db.execute("SELECT kind, GROUP_CONCAT(DISTINCT state) FROM checkpoints "
+                                 "WHERE kind IN ('trades','grade1m') GROUP BY kind").fetchall())
+    assert st == {"trades": "4", "grade1m": "3"}  # grade1m ran (non-candidates are skipped = 3)
+    assert t.http.calls == 0
+    t.store.close()
+
+
+def test_stop_file_flushes():
+    now = 1792030000.0
+    d, t = mk(now)
+    t.store.append("events", {"x": 1})
+    (pathlib.Path(d.name) / "STOP").write_text("")
+    assert t.check_stop() is True
+    assert not (pathlib.Path(d.name) / "STOP").exists()
+    f = next((pathlib.Path(d.name) / "events").glob("*.jsonl.gz"))
+    assert gzip.open(f, "rt").read().strip() == '{"x":1}'
+
+
+def test_no_stop_file():
+    d, t = mk(1000.0)
+    assert t.check_stop() is False
+    t.store.close()
+
+
+def test_status_line_low_disk():
+    d, t = mk(1000.0, disk_free_gb=lambda: 4.0)
+    assert "LOW DISK" in t.status_line()
+    t.store.close()
+    d2, t2 = mk(1000.0, disk_free_gb=lambda: 50.0)
+    assert "LOW DISK" not in t2.status_line()
+    t2.store.close()
+
+
+def test_audit_starts_clock_then_runs_weekly():
+    now = 1000000.0
+    d, t = mk(now)
+    t.schedule_pump(now)
+    assert float(t.store.meta_get("last_audit")) == now      # first start: just starts the 7-day clock
+    t.store.add_coin({"mint": "old", "created": now + 7 * 86400 - 30 * 3600})
+    assert t.schedule_pump(now + 7 * 86400) == 1             # one audit job for the one eligible coin
+    t.store.close()
+
+
+
+def test_trades_younger_age_first_then_newest():
+    now = 10000.0
+    d, t = mk(now)
+    for mint, age, due in (("A", 30, 100.0), ("B", 2, 50.0), ("C", 2, 90.0), ("D", 5, 95.0)):
+        t.store.add_coin({"mint": mint, "created": 0.0})
+        t.store.schedule(mint, "trades", age, due, deadline=now + 600)
+    t.schedule_pump(now)
+    order = []
+    while (job := t.queue.get(0)) is not None:
+        order.append(job.fn.args[2])
+    assert order == ["C", "B", "D", "A"]
+    t.store.close()
+
+
+if __name__ == "__main__": run(globals())

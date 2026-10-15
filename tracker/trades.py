@@ -4,7 +4,19 @@ from datetime import datetime
 
 from tracker.config import PUMP_TRADES, TRADE_GATE_M5_TXNS, TRADE_MAX_PAGES
 
-PROGRAM = {"pump": "c", "pump-amm": "a"}       # c = bonding curve, a = PumpSwap after graduation
+PROGRAM = {"pump": "c", "pump_amm": "a", "pump-amm": "a"}     # c = bonding curve, a = PumpSwap after graduation
+
+
+def program_code(p):
+    return PROGRAM.get(p, p)
+
+
+def slot_key(slot_index_id):
+    """Order key of a trade: Solana slot (12 digits) + position in the block (6 digits).
+
+    pump.fun's slotIndexId is usually 22 digits but sometimes 26; the whole number can overflow SQLite's 64-bit
+    integers, while the first 18 digits always fit and sort trades the same way in both formats."""
+    return int((slot_index_id or "0")[:18])
 
 
 def gate(coin):
@@ -25,7 +37,7 @@ def fetch_new_trades(http, mint, last_slot, max_pages=TRADE_MAX_PAGES):
             return out[::-1], False, pages
         page = d.get("trades") or []
         for t in page:
-            if last_slot is not None and int(t.get("slotIndexId") or 0) <= last_slot:
+            if last_slot is not None and slot_key(t.get("slotIndexId")) <= last_slot:
                 return out[::-1], True, pages
             out.append(t)
         pg = d.get("pagination") or {}
@@ -45,7 +57,7 @@ def save_trades(store, mint, age_min, trades, complete, pages, now):
     ids = store.wallet_ids([t.get("userAddress") or "" for t in trades])
     rows = [[_ts(t["timestamp"]), wid, "b" if t.get("type") == "buy" else "s", float(t.get("amountSol") or 0),
              float(t.get("baseAmount") or 0), float(t.get("priceSol") or 0),
-             PROGRAM.get(t.get("program"), t.get("program")), int(t.get("slotIndexId") or 0)]
+             program_code(t.get("program")), slot_key(t.get("slotIndexId"))]
             for t, wid in zip(trades, ids)]
     store.append("trades", {"mint": mint, "age": age_min, "fetched": now, "pages": pages, "complete": complete,
                             "new": rows}, now)

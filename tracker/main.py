@@ -1,0 +1,144 @@
+"""The tracker process: feed + snapshots + one pump.fun worker, driven by checkpoints saved in SQLite.
+
+Start: start_tracker.ps1 (or `python -m tracker.main`). Stop: stop_tracker.ps1 (creates data/v1/STOP).
+Watch-only: no wallet, no keys, never trades.
+"""
+import functools
+import itertools
+import os
+import time
+from datetime import datetime
+from pathlib import Path
+
+from tracker.config import (AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_PER_MIN, FLUSH_S, PRIO, PUMP_BURST,
+                            PUMP_PER_MIN)
+from tracker.feed import Feed
+from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job
+from tracker.http import Http
+from tracker.jobs import Job, JobQueue, Worker
+from tracker.limiter import TokenBucket
+from tracker.snapshots import Snapshotter
+from tracker.store import Store
+from tracker.trades import trade_job
+
+PUMP_HOST, DEX_HOST = "swap-api.pump.fun", "api.dexscreener.com"
+PUMP_KINDS = ("grade1m", "trades", "grade5m")
+
+
+def log(msg):
+    print(datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+class Tracker:
+    def __init__(self, data_dir=DATA_DIR, clock=time.time, http=None, start_threads=True, disk_free_gb=None):
+        self.dir = Path(data_dir)
+        self.clock = clock
+        self.store = Store(self.dir, clock=clock, disk_free_gb=disk_free_gb)
+        self.buckets = {PUMP_HOST: TokenBucket(PUMP_PER_MIN, PUMP_BURST), DEX_HOST: TokenBucket(DEX_PER_MIN, DEX_BURST)}
+        # one Http per thread (sessions aren't thread-safe), all sharing the same per-host buckets
+        self.http = http or Http(self.buckets, log=log)
+        self.dex_http = http or Http(self.buckets, log=log)
+        self.queue = JobQueue(clock=clock)
+        self.feed = Feed(self.store, log=log)
+        self.snapshotter = Snapshotter(self.store, self.dex_http, log=log)
+        self.worker = Worker(self.queue, log=log)
+        self.seq = itertools.count()
+        self.start_threads = start_threads
+
+    # ---------------------------------------------------------------- scheduling
+    @staticmethod
+    def _order(kind, age, due):
+        """Trades: younger coin ages first (their trades are cheapest to get and matter most), then the most
+        recently due -- under overload the stale ones expire instead of starving the fresh ones. Grades: by due."""
+        return age * 1e10 - due if kind == "trades" else due
+
+    def _job(self, kind, mint, age, due, deadline, fn):
+        return Job(PRIO[kind], self._order(kind, age, due), next(self.seq), kind=kind, fn=fn, deadline=deadline,
+                   on_drop=functools.partial(self.store.finish, mint, kind, age, 4))
+
+    def schedule_pump(self, now):
+        added = 0
+        for kind in PUMP_KINDS:
+            for r in self.store.take_due(kind, now, 200):
+                m, age = r["mint"], r["age_min"]
+                if kind == "trades":
+                    fn = functools.partial(trade_job, self.store, self.http, m, age)
+                elif kind == "grade1m":
+                    fn = functools.partial(grade1m_job, self.store, self.http, m)
+                else:
+                    fn = functools.partial(grade5m_job, self.store, self.http, m)
+                self.queue.put(self._job(kind, m, age, r["due"], r["deadline"], fn))
+                added += 1
+        last = self.store.meta_get("last_audit")
+        if last is None:
+            self.store.meta_set("last_audit", now)          # first start: begin the weekly clock
+        elif now - float(last) >= AUDIT_EVERY_DAYS * 86400:
+            for m in audit_mints(self.store, AUDIT_N, now):
+                self.queue.put(Job(PRIO["audit"], now, next(self.seq), kind="audit",
+                                   fn=functools.partial(audit_job, self.store, self.http, m)))
+                added += 1
+            self.store.meta_set("last_audit", now)
+        return added
+
+    # ---------------------------------------------------------------- lifecycle
+    def on_start(self, now):
+        n = self.store.requeue_queued()
+        hb = self.store.meta_get("heartbeat")
+        if hb is not None and now - float(hb) > 120:
+            self.store.add_gap(float(hb), now, "down")
+        self.store.meta_set("heartbeat", now)
+        return n
+
+    def check_stop(self):
+        stop = self.dir / "STOP"
+        if not stop.exists():
+            return False
+        self.store.flush()
+        self.store.close()
+        stop.unlink()
+        return True
+
+    def status_line(self):
+        pump = self.http.stats.get(PUMP_HOST, {}) if isinstance(self.http, Http) else {}
+        free = self.store.disk_free_gb()
+        line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} pump={dict(pump)} "
+                f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
+                f"free_gb={free:.1f}")
+        return line + ("" if self.store.disk_ok() else " LOW DISK -- trades/candles paused")
+
+    def run_forever(self):
+        (self.dir / "tracker.pid").write_text(str(os.getpid()))
+        now = self.clock()
+        log(f"tracker start pid={os.getpid()} data={self.dir} requeued={self.on_start(now)}")
+        if self.start_threads:
+            for t in (self.feed, self.snapshotter, self.worker):
+                t.start()
+        last_flush = last_hb = last_status = last_prune = now
+        while True:
+            now = self.clock()
+            try:
+                self.schedule_pump(now)
+                if now - last_flush >= FLUSH_S:
+                    self.store.flush(); last_flush = now
+                if now - last_hb >= 60:
+                    self.store.meta_set("heartbeat", now); last_hb = now
+                if now - last_status >= 600:
+                    log(self.status_line()); last_status = now
+                if now - last_prune >= 86400:
+                    self.store.prune(now - 2 * 86400); last_prune = now
+            except Exception as e:  # noqa: BLE001 -- keep running; the next loop retries
+                log(f"main loop error {type(e).__name__}: {str(e)[:200]}")
+            if (self.dir / "STOP").exists():
+                for t in (self.feed, self.snapshotter, self.worker):    # stop writers first, then flush + close
+                    t.stop.set()
+                for t in (self.snapshotter, self.worker):
+                    if t.is_alive():
+                        t.join(timeout=10)
+                self.check_stop()
+                log("tracker stopped (STOP file)")
+                return
+            time.sleep(2)
+
+
+if __name__ == "__main__":
+    Tracker().run_forever()

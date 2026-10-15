@@ -1,6 +1,8 @@
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from tests._t import run
-from tracker.jobs import Job, JobQueue
+import functools
+import time
+from tracker.jobs import Job, JobQueue, Worker
 
 
 def job(prio, due, seq, kind, deadline=None, log=None):
@@ -23,6 +25,23 @@ def test_jobs_expired_dropped():
     assert q.get(0).kind == "grade5m"
     assert q.dropped["trades"] == 1 and dropped == ["trades"]
     assert q.qsize() == 0
+
+
+
+def test_worker_crash_drops_checkpoint_and_names_the_coin():
+    logs, dropped = [], []
+    def boom(store, http, mint, age): raise OverflowError("too big")
+    q = JobQueue()
+    q.put(Job(1, 0, 1, kind="trades", fn=functools.partial(boom, None, None, "MINT123", 2),
+              on_drop=lambda: dropped.append(1)))
+    w = Worker(q, log=logs.append)
+    w.start()
+    for _ in range(50):
+        if dropped: break
+        time.sleep(0.05)
+    w.stop.set(); w.join(2)
+    assert dropped == [1]
+    assert any("OverflowError" in l and "MINT123" in l for l in logs)
 
 
 if __name__ == "__main__": run(globals())
