@@ -68,10 +68,21 @@ def test_dead_at_60_skips_later():
     s.close()
 
 
+def test_overdue_after_sleep_stale_rows_dropped_without_calls():
+    d, s = mk()
+    for i in range(2000):
+        s.schedule(f"c{i}", "dex", 1, 100.0)       # "1-minute" snapshots that are 8 h late: meaningless now
+    h = FakeHttp((200, []))
+    Snapshotter(s, h, log=lambda *a: None).step(100.0 + 8 * 3600)
+    assert h.urls == []
+    assert s.db.execute("SELECT COUNT(*) FROM checkpoints WHERE state=4").fetchone()[0] == 2000
+    s.close()
+
+
 def test_overdue_after_sleep_is_batched_not_burst():
     d, s = mk()
     for i in range(2000):
-        s.schedule(f"c{i}", "dex", 1, 100.0)
+        s.schedule(f"c{i}", "dex", 1440, 100.0)    # 24 h snapshots 8 h late: still worth taking
     now = 100.0 + 8 * 3600
     h = FakeHttp((0, None))                      # network down / error
     sn = Snapshotter(s, h, log=lambda *a: None)
@@ -82,6 +93,38 @@ def test_overdue_after_sleep_is_batched_not_burst():
     n4 = s.db.execute("SELECT COUNT(*) FROM checkpoints WHERE state=4").fetchone()[0]
     n1 = s.db.execute("SELECT COUNT(*) FROM checkpoints WHERE state=1").fetchone()[0]
     assert n4 == 150 and n1 == 0
+    s.close()
+
+
+def test_stale_dex_rows_dropped():
+    d, s = mk()
+    s.schedule("a", "dex", 1, 100.0)                # 15 min late for a 1-min snapshot: dropped
+    s.schedule("b", "dex", 1440, 100.0)             # 15 min late for a 24 h snapshot: fine
+    Snapshotter(s, FakeHttp((200, [])), log=lambda *a: None).step(1000.0)
+    st = dict(s.db.execute("SELECT mint, state FROM checkpoints").fetchall())
+    assert st == {"a": 4, "b": 2}
+    s.close()
+
+
+def test_backlog_newest_first():
+    d, s = mk()
+    for i in range(40):
+        s.schedule(f"c{i:02d}", "dex", 1440, 1000.0 + i)
+    h = FakeHttp((200, []))
+    Snapshotter(s, h, log=lambda *a: None).step(1100.0)
+    got = set(h.urls[0].rsplit("/", 1)[1].split(","))
+    assert got == {f"c{i:02d}" for i in range(10, 40)}
+    s.close()
+
+
+def test_one_snapshot_per_mint_per_batch():
+    d, s = mk()
+    s.schedule("m", "dex", 480, 1000.0)
+    s.schedule("m", "dex", 1440, 1010.0)
+    h = FakeHttp((200, []))
+    Snapshotter(s, h, log=lambda *a: None).step(1100.0)
+    assert h.urls[0].rsplit("/", 1)[1] == "m"
+    assert dict(s.db.execute("SELECT age_min, state FROM checkpoints").fetchall()) == {480: 3, 1440: 2}
     s.close()
 
 

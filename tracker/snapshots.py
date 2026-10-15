@@ -5,6 +5,7 @@ import time
 from tracker.config import BATCH_WAIT_S, DEAD_AT_MIN, DEAD_H1_TXNS, DEX_URL
 
 RETRY_WINDOW_S = 600       # a failed snapshot is retried while it's less than 10 minutes late, then dropped
+STALE_MIN_S, STALE_FRAC = 600, 0.5   # a snapshot later than max(10 min, half the coin's age) is meaningless: drop
 
 
 def compact_pair(p):
@@ -52,16 +53,26 @@ class Snapshotter(threading.Thread):
     def __init__(self, store, http, log=print):
         super().__init__(daemon=True, name="snapshots")
         self.store, self.http, self.log = store, http, log
-        self.stats = {"calls": 0, "rows": 0, "failed_calls": 0, "dropped": 0}
+        self.stats = {"calls": 0, "rows": 0, "failed_calls": 0, "dropped": 0, "stale": 0}
         self.stop = threading.Event()
 
     def step(self, now):
         """One batch if one is ready. Returns None (nothing to do), True (ok) or False (request failed)."""
+        self.stats["stale"] += self.store.drop_stale("dex", now, STALE_MIN_S, STALE_FRAC)
         n, oldest = self.store.peek_due("dex", now)
         if not pick_batch(n, oldest, now):
             return None
-        rows = self.store.take_due("dex", now, 30)
-        mints = list(dict.fromkeys(r["mint"] for r in rows))
+        # after a sleep: newest first, so coins that are young right now get their snapshots on time
+        taken = self.store.take_due("dex", now, 30, newest_first=n > 30)
+        best = {}
+        for r in taken:                                   # one snapshot per coin per batch: its latest age
+            if r["mint"] not in best or r["age_min"] > best[r["mint"]]["age_min"]:
+                best[r["mint"]] = r
+        for r in taken:
+            if r is not best[r["mint"]]:
+                self.store.finish(r["mint"], "dex", r["age_min"], 3)
+        rows = list(best.values())
+        mints = [r["mint"] for r in rows]
         status, data = self.http.get_json(DEX_URL + ",".join(mints))
         self.stats["calls"] += 1
         if status == 200 and isinstance(data, list):

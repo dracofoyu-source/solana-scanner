@@ -99,14 +99,20 @@ class Store:
             self.db.execute("INSERT OR IGNORE INTO checkpoints(mint, kind, age_min, due, deadline) VALUES(?,?,?,?,?)",
                             (mint, kind, age_min, due, deadline))
 
-    def take_due(self, kind, now, limit):
+    def take_due(self, kind, now, limit, newest_first=False):
         with self.lock:
             rows = [dict(r) for r in self.db.execute(
                 "SELECT mint, kind, age_min, due, deadline FROM checkpoints WHERE kind=? AND state=0 AND due<=? "
-                "ORDER BY due LIMIT ?", (kind, now, limit))]
+                f"ORDER BY due {'DESC' if newest_first else ''} LIMIT ?", (kind, now, limit))]
             self._many("UPDATE checkpoints SET state=1 WHERE mint=? AND kind=? AND age_min=?",
                        [(r["mint"], r["kind"], r["age_min"]) for r in rows])
             return rows
+
+    def drop_stale(self, kind, now, min_late_s, frac):
+        """Pending checkpoints later than max(min_late_s, frac x their age) are dropped (state 4)."""
+        with self.lock:
+            return self.db.execute("UPDATE checkpoints SET state=4 WHERE kind=? AND state=0 AND due < ? - MAX(?, age_min*60*?)",
+                                   (kind, now, min_late_s, frac)).rowcount
 
     def peek_due(self, kind, now):
         with self.lock:
