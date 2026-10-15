@@ -32,6 +32,7 @@ for fetches due after 15:46 separately from the old schedule's.
 + `extension/` (Chrome/Edge MV3, loaded unpacked by the owner -- steps in extension/README.md) showing what the
 tracker knows on pump.fun and GMGN coin pages + a status pop-up. Info only: no predictions, no trading. Spec addendum,
 plan and ledger (rulings, review fixes, deferred minors): docs/superpowers/{specs,plans}/2026-10-15-early-extension*.
+Owner installed it (Chrome, unpacked) and confirmed ~18:00 15 Oct: "it works, i see the box".
 INCIDENT 16:36-16:41: the first restart stalled ~5 min in a DB upgrade (per-coin subquery over 227k checkpoint rows);
 stopped, fixed test-first (one GROUP BY pass, 0.37 s on a live-DB copy), restarted. The spike covered the launches.
 LESSON: before restarting onto new code, time `Store()` on a backup copy of the live tracker.db.
