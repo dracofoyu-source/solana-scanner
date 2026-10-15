@@ -20,13 +20,12 @@ for coins still trading, and a deterministic 1-in-5 sample of "early fakes" (bus
 tagged with its reason. Build carefully (worktree, TDD, review), then restart the tracker. Live 2-5 min data for alerts
 = the paid shortlist feed later (stage 3).
 
-**Built but NOT live -- branch `fetch10` (worktree .worktrees/fetch10, commits aa0e2c0 + 27e7c7e, 94 tests pass):**
-the reviewer found my 10-12 calls/min estimate used the median coin; a replay of 6,960 live coins showed the as-built
-schedule needs ~31 calls/min vs 20. Owner chose the trimmed version (skip copycat instant coins' trades, 1-in-10
-early-fake sample at 10 min only, 60-min top-up only if still busy -> ~19.7/min incl. grading) and then chose
-"keep it separate for now" (15 Oct ~15:40). The running tracker still uses the OLD 2..60-min schedule (overloaded).
-Do NOT merge or restart onto fetch10 without the owner's OK. When approved: merge fetch10 into master, then
-stop_tracker.ps1 + start_tracker.ps1 (the DB adds peak_m5 itself; old-age checkpoints become state 5 "retired").
+**Trade fix LIVE since 15 Oct 15:46 EDT (owner: "put the trade fix live"; merge 27e7c7e into master):** trades fetched
+once at 10 min (busy >= 30 trades/5 min, organic graduates, 1-in-10 early-fake sample), 60-min top-up only if still
+busy; copycat instant coins never trade-fetched; failed grabs retried until their deadline. Restart retired 12,930
+old-schedule checkpoints (state 5) and requeued 7,308. Replay estimate ~19.7 pump.fun calls/min incl. grading.
+The 16 Oct final check compares launches/graduations (unaffected) and should report the NEW schedule's drop rates
+for fetches due after 15:46 separately from the old schedule's.
 
 **Next after switchover:** stage 2 (clues + lab) needs its own plan (writing-plans) from spec section 14.2.
 
