@@ -11,8 +11,10 @@ tracker is running. It never trades, has no buy/sell buttons, and only talks to 
    `C:\Users\sai\Claude Workspace\solana-scanner\extension`
 4. Optional: click the puzzle-piece icon in the toolbar and pin **Runner Tracker**.
 
-Open any coin on pump.fun (`pump.fun/coin/...`) or GMGN (`gmgn.ai/sol/token/...`): a small box appears in the
-bottom-right corner. Click its title to fold it away. The toolbar button shows the tracker's status.
+Open any coin on pump.fun (`pump.fun/coin/...`) or GMGN (`gmgn.ai/sol/token/...`): a Candle-style card appears in the
+bottom-right corner -- the coin, its age, four tiles (busiest 5 minutes, trades saved, snapshots, graduated) and a
+coloured 24 h grade badge (teal = ran 10x, grey = no 10x, orange = waiting; a pink tag marks copycat instant coins).
+Click its header to fold it to a slim bar. The toolbar button shows the tracker's status in the same style.
 
 ## After an update
 Go back to `chrome://extensions` and click the round-arrow **Reload** button on Runner Tracker, then refresh any

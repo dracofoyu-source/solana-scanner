@@ -1,39 +1,68 @@
-// Draws the tracker's info box on pump.fun / GMGN coin pages. Reads only the page's address (URL);
-// writes only plain text (textContent), so nothing from a page or a coin name can run as code.
+// Draws the tracker's Candle-style card on pump.fun / GMGN coin pages. Reads only the page's address (URL);
+// writes only plain text, inside its own shadow root so the site's styles can't distort it.
 (() => {
-  const BOX_ID = "runner-tracker-box";
+  const HOST_ID = "runner-tracker-box";
   let current = null;
+  let host = null;
+  let card = null;
+  let last = null;
+  let folded = false;
   const timers = [];
+  try { folded = !!sessionStorage.getItem("rt-collapsed"); } catch (e) { /* storage blocked: fine */ }
+
+  function ensure() {
+    if (host && host.isConnected) return;
+    host = document.createElement("div");
+    host.id = HOST_ID;
+    const root = host.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = CARD_CSS;
+    card = rtEl("div", "card clickable");
+    root.append(style, card);
+    document.documentElement.appendChild(host);
+  }
+
+  function render(m) {
+    last = m;
+    ensure();
+    card.classList.toggle("folded", folded);
+    const side = m.state === "ok" ? (folded ? `${m.title} · ${m.age}` : "watch-only") : "watch-only";
+    const head = rtHead(side);
+    head.title = folded ? "Click to open" : "Click to fold";
+    head.addEventListener("click", () => {
+      folded = !folded;
+      try { sessionStorage.setItem("rt-collapsed", folded ? "1" : ""); } catch (e) { /* fine */ }
+      render(last);
+    });
+    const body = rtEl("div", "body");
+    if (m.state === "ok") {
+      const top = rtEl("div", "top");
+      const names = rtEl("div", "names");
+      names.append(rtEl("div", "title", m.title));
+      if (m.subtitle) names.append(rtEl("div", "sub", m.subtitle));
+      top.append(names, rtEl("span", "chip muted", m.age));
+      body.append(top);
+      if (m.tags.length) {
+        const chips = rtEl("div", "chips");
+        for (const t of m.tags) chips.append(rtEl("span", `chip ${t.tone}`, t.text));
+        body.append(chips);
+      }
+      body.append(rtTiles(m.tiles), rtEl("div", `badge ${m.badge.tone}`, m.badge.text), rtEl("div", "note", m.note));
+    } else {
+      body.append(rtEl("div", `msg ${m.state === "down" ? "bad" : m.state === "reloaded" ? "pending" : "plain"}`, m.message));
+      if (m.note) body.append(rtEl("div", "note", m.note));
+    }
+    card.replaceChildren(head, body);
+  }
+
+  function remove() {
+    if (host) host.remove();
+    host = null;
+  }
 
   function reloaded() {                           // the extension was updated/reloaded: this page's copy is orphaned
     timers.forEach(clearInterval);
-    render(boxLines({ reloaded: true }));
-  }
-
-  function render(lines) {
-    let box = document.getElementById(BOX_ID);
-    if (!box) {
-      box = document.createElement("div");
-      box.id = BOX_ID;
-      const head = document.createElement("div");
-      head.className = "rt-head";
-      head.textContent = "Runner tracker (watch-only)";
-      head.title = "Click to fold / unfold";
-      head.addEventListener("click", () => {
-        const folded = box.classList.toggle("rt-collapsed");
-        try { sessionStorage.setItem("rt-collapsed", folded ? "1" : ""); } catch (e) { /* storage blocked: fine */ }
-      });
-      const body = document.createElement("div");
-      body.className = "rt-body";
-      box.append(head, body);
-      try { if (sessionStorage.getItem("rt-collapsed")) box.classList.add("rt-collapsed"); } catch (e) { /* fine */ }
-      document.documentElement.appendChild(box);
-    }
-    box.querySelector(".rt-body").replaceChildren(...lines.map((t) => {
-      const line = document.createElement("div");
-      line.textContent = t;
-      return line;
-    }));
+    render(boxModel({ reloaded: true }));
   }
 
   function refresh() {
@@ -43,7 +72,7 @@
     try {
       chrome.runtime.sendMessage({ type: "coin", mint }, (resp) => {
         if (chrome.runtime.lastError) resp = { ok: false };
-        if (mint === current) render(boxLines(resp));
+        if (mint === current) render(boxModel(resp));
       });
     } catch (e) {
       reloaded();
@@ -54,12 +83,8 @@
     const mint = extractMint(location.href);
     if (mint === current) return;
     current = mint;
-    if (!mint) {
-      const old = document.getElementById(BOX_ID);
-      if (old) old.remove();
-      return;
-    }
-    render(["Looking up this coin..."]);
+    if (!mint) return remove();
+    render({ state: "loading", message: "Looking up this coin..." });
     refresh();
   }
 
