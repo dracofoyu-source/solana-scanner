@@ -13,6 +13,17 @@ tracker, `python -m tracker.importer data`, start tracker, update WATCHDOG.md + 
 the session -- if gone, do these by hand.
 **Next after switchover:** stage 2 (clues + lab) needs its own plan (writing-plans) from spec section 14.2.
 
+**Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
+15 Oct; its spec: Claude Workspace\practice-trader\docs\superpowers\specs\2026-10-15-practice-trader-design.md). That
+project only READS our files (tracker.db opened read-only) and paper-trades our alerts; it never writes here or trades.
+- When the lab scores its check periods, also write `data/lab/past_alerts.csv` with columns:
+  `mint, moment_min, alert_ts (unix s), score, above_bar (0/1), tracker_period (learn/checkA/checkB), model_version`.
+- Live alerts (stage 3) go in an `alerts` table in tracker.db; if the names differ, note them here.
+- Shared pump.fun budget: once alerts exist, the practice trader may call swap-api at <= 3 calls/min from the same IP
+  (5-min pause after a 429). The tracker already uses the full ~20/min, and the edge limit is per IP -> when that starts,
+  lower the tracker's PUMP_PER_MIN to ~17 (or let the practice trader read our saved trades first) so the IP total
+  stays <= 20. Decide in the stage-3 plan.
+
 ### Earlier (overnight spike)
 Owner, 14 Oct 2026 ~21:20 EDT: "scan solana coins ... a coin tracking bot that scans coins and tries to predict future
 runners. You can take as long as you want, even months." Then: "ill be going to sleep so ask questions at 7am".
