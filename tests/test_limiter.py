@@ -24,4 +24,15 @@ def test_block_for_delays_next_call():
     assert c.t >= 1062.0
 
 
+
+def test_try_take_never_sleeps():
+    c = Clock(); b = TokenBucket(20, 1, clock=c.now, sleep=c.sleep)
+    assert b.try_take() is True
+    assert b.try_take() is False and c.t == 1000.0     # empty: answers at once instead of waiting
+    c.t += 3.0
+    assert b.try_take() is True
+    b.block_for(62)
+    assert b.try_take() is False
+
+
 if __name__ == "__main__": run(globals())

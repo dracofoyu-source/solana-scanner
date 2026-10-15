@@ -75,4 +75,20 @@ def test_host_without_bucket_not_limited():
     assert b.waits == 0
 
 
+
+class RealishBucket(FakeBucket):
+    def __init__(self, ok): super().__init__(); self.ok = ok
+    def try_take(self): return self.ok
+
+
+def test_no_wait_single_try_for_on_demand_calls():
+    b = RealishBucket(ok=False); s = FakeSession([Resp(200, "[]", data=[])])
+    h = Http({"x.test": b}, session=s, log=lambda *a: None)
+    assert h.get_json("https://x.test/p", wait=False) == (0, None) and s.calls == 0    # bucket empty: no call
+    b.ok = True
+    s.script = [Resp(429, "x", {"Retry-After": "5"}), Resp(200, "[]", data=[])]
+    assert h.get_json("https://x.test/p", wait=False, max_tries=1) == (429, None)       # no 60 s wait, no retry
+    assert s.calls == 1 and b.blocks == [7]
+
+
 if __name__ == "__main__": run(globals())

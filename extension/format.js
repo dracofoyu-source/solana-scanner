@@ -92,6 +92,13 @@ function money(v) {
   return `$${Math.round(v)}`;
 }
 
+function m5Part(v) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return null;
+  const r = Math.round(v);
+  if (r === 0) return { text: "5 min: ±0%", tone: "muted" };
+  return r > 0 ? { text: `5 min: +${r}%`, tone: "good" } : { text: `5 min: −${Math.abs(r)}%`, tone: "bad" };
+}
+
 function runningModel(resp) {
   if (!resp || !resp.ok) return { state: "down" };
   const d = resp.data || {};
@@ -99,17 +106,20 @@ function runningModel(resp) {
   const rows = (d.coins || []).filter((c) => CA_RE.test(c.mint || "")).map((c) => ({
     title: c.symbol || c.name || `${c.mint.slice(0, 4)}…${c.mint.slice(-4)}`,
     age: age(c.age_min),
-    change: `+${Math.round(c.change_h1).toLocaleString("en-US")}%`,
-    sub: `in 1 h · MC ${money(c.mc)}`,
+    // DexScreener's 1-hour change covers the coin's whole life when it's younger than an hour
+    change: `+${Math.round(c.change_h1).toLocaleString("en-US")}% ${c.age_min < 60 ? "since launch" : "in 1 h"}`,
+    sub: `MC ${money(c.mc)}`,
+    m5: m5Part(c.change_m5),
     mint: c.mint,
-    short: `${c.mint.slice(0, 4)}…${c.mint.slice(-4)}`,
     pump: `https://pump.fun/coin/${c.mint}`,
     gmgn: `https://gmgn.ai/sol/token/${c.mint}`,
   }));
   if (!rows.length) {
-    return { state: "empty", message: "Nothing running right now (no coin up 20%+ in the last hour with $10K+ size)" };
+    return { state: "empty", message: "None of the 60 busiest coins checked is up 20%+ in the last hour with $10K+ size" };
   }
-  return { state: "ok", stale: !!d.stale, rows, note: RUN_NOTE };
+  const staleNote = d.stale && d.updated && d.now
+    ? `Prices from ${Math.round((d.now - d.updated) / 60)} min ago (DexScreener didn't answer)` : null;
+  return { state: "ok", staleNote, rows, note: RUN_NOTE };
 }
 
 if (typeof module !== "undefined") module.exports = { boxModel, statusModel, runningModel, NOTE, RUN_NOTE };

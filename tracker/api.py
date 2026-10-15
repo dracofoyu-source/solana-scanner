@@ -5,6 +5,7 @@ GET /api/coin/<mint>       -> what the tracker knows about one coin (or {"known"
 The database is opened read-only per request; with WAL, the tracker's writes never block these reads.
 """
 import json
+import math
 import re
 import socket
 import sys
@@ -21,6 +22,9 @@ from tracker.config import API_RETRY_S, DEX_URL
 RUN_MIN_MC, RUN_MIN_VOL_H1 = 10_000, 2_000   # dollars: keeps tiny dust coins off the top
 RUN_MIN_RISE_PCT = 20                        # "running" means a real rise, not a big coin drifting +2%
 RUN_TOP, RUN_CANDIDATES, RUN_TTL_S = 10, 60, 60
+RUN_FRESH_SLOTS, RUN_FRESH_S = 20, 1800       # of the 60, up to 20 go to coins snapshotted in the last 30 min
+RUN_STALE_MAX_S = 600                         # an older list isn't "running now": say prices are unavailable
+RUN_HEADER = "X-Runner-Tracker"               # only the extension sends it; a web page can't without a CORS preflight
 
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
@@ -93,38 +97,57 @@ def coin_info(db_path, mint, now):
 
 def running_candidates(db_path, now, limit=RUN_CANDIDATES):
     """Today's coins that are still alive and were busy (copycat instant coins left out), busiest first."""
+    base = ("SELECT mint, symbol, name, created, migrated FROM coins WHERE created >= ? AND COALESCE(instant, 0) = 0 "
+            "AND COALESCE(dead, 0) = 0 AND (COALESCE(last_h1, 0) >= 50 OR COALESCE(peak_m5, 0) >= 30 "
+            "OR migrated IS NOT NULL OR COALESCE(last_m5, 0) >= 30)")
     db = _ro(db_path)
     try:
-        rows = db.execute(
-            "SELECT mint, symbol, name, created, migrated FROM coins WHERE created >= ? AND COALESCE(instant, 0) = 0 "
-            "AND COALESCE(dead, 0) = 0 AND (COALESCE(last_h1, 0) >= 50 OR COALESCE(peak_m5, 0) >= 30 "
-            "OR migrated IS NOT NULL) ORDER BY COALESCE(last_h1, 0) DESC, COALESCE(peak_m5, 0) DESC LIMIT ?",
-            (now - 86400, limit)).fetchall()
+        # snapshot ages are spaced out, so "busiest" can be stale: keep some slots for coins seen busy recently
+        fresh = db.execute(base + " AND last_snap >= ? ORDER BY COALESCE(last_m5, 0) DESC LIMIT ?",
+                           (now - 86400, now - RUN_FRESH_S, RUN_FRESH_SLOTS)).fetchall()
+        busiest = db.execute(base + " ORDER BY COALESCE(last_h1, 0) DESC, COALESCE(peak_m5, 0) DESC LIMIT ?",
+                             (now - 86400, limit)).fetchall()
     finally:
         db.close()
-    return [dict(r) for r in rows]
+    out, seen = [], set()
+    for r in list(fresh) + list(busiest):
+        if r["mint"] not in seen and len(out) < limit:
+            seen.add(r["mint"])
+            out.append(dict(r))
+    return out
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and math.isfinite(v) else None
 
 
 def rank_running(cands, pairs, now, top=RUN_TOP):
     """Biggest 1-hour rise first; only coins with real size and trading (see RUN_MIN_*)."""
     best = {}
     for p in pairs or []:
+        if not isinstance(p, dict):
+            continue
         m = (p.get("baseToken") or {}).get("address")
-        vol = (p.get("volume") or {}).get("h1") or 0
-        if m and (m not in best or vol > best[m][0]):
-            best[m] = (vol, p)                         # a graduated coin has 2 pairs: use the busier one
+        if not m:
+            continue
+        vol = _num((p.get("volume") or {}).get("h1")) or 0
+        swap = p.get("dexId") != "pumpfun"            # after graduation the bonding-curve pair is dead: prefer the AMM
+        key = (swap, vol)
+        if m not in best or key > best[m][0]:
+            best[m] = (key, p)
     out = []
     for c in cands:
         if c["mint"] not in best:
             continue
-        vol, p = best[c["mint"]]
-        mc = p.get("marketCap") or p.get("fdv") or 0
+        (_, vol), p = best[c["mint"]]
+        mc = _num(p.get("marketCap")) or _num(p.get("fdv")) or 0
         change = p.get("priceChange") or {}
-        if change.get("h1") is None or change["h1"] < RUN_MIN_RISE_PCT or mc < RUN_MIN_MC or vol < RUN_MIN_VOL_H1:
+        h1 = _num(change.get("h1"))
+        if h1 is None or h1 < RUN_MIN_RISE_PCT or mc < RUN_MIN_MC or vol < RUN_MIN_VOL_H1:
             continue
         out.append({"mint": c["mint"], "symbol": c["symbol"], "name": c["name"],
-                    "age_min": round((now - c["created"]) / 60, 1), "mc": mc, "change_h1": change["h1"],
-                    "change_m5": change.get("m5"), "vol_h1": vol, "graduated": c["migrated"] is not None})
+                    "age_min": round((now - c["created"]) / 60, 1), "mc": mc, "change_h1": h1,
+                    "change_m5": _num(change.get("m5")), "vol_h1": vol, "graduated": c["migrated"] is not None})
     out.sort(key=lambda r: -r["change_h1"])
     return out[:top]
 
@@ -135,30 +158,37 @@ class RunningCache:
     def __init__(self, fetch_pairs, clock=time.time, ttl=RUN_TTL_S):
         self.fetch, self.clock, self.ttl = fetch_pairs, clock, ttl
         self.lock = threading.Lock()
-        self.last, self.at = None, None
+        self.last, self.at, self.failed_at = None, None, None
+
+    def _fallback(self, now):
+        if self.last is not None and now - self.last["updated"] <= RUN_STALE_MAX_S:
+            return {**self.last, "now": now, "stale": True}
+        return {"updated": None, "now": now, "coins": [], "error": "prices unavailable right now"}
 
     def get(self, db_path):
         now = self.clock()
         with self.lock:
             if self.last is not None and now - self.at < self.ttl:
-                return self.last
+                return {**self.last, "now": now}
+            if self.failed_at is not None and now - self.failed_at < self.ttl:
+                return self._fallback(now)            # failed recently: don't ask DexScreener again for a minute
             cands = running_candidates(db_path, now)
             mints = [c["mint"] for c in cands]
             pairs = []
             for i in range(0, len(mints), 30):
                 got = self.fetch(mints[i:i + 30])
-                if got is None:                        # DexScreener didn't answer: keep the last good list
-                    if self.last is not None:
-                        return {**self.last, "stale": True}
-                    return {"updated": None, "coins": [], "error": "prices unavailable right now"}
+                if got is None:                        # DexScreener didn't answer: keep the last good list (if recent)
+                    self.failed_at = now
+                    return self._fallback(now)
                 pairs.extend(got)
-            self.last, self.at = {"updated": now, "coins": rank_running(cands, pairs, now)}, now
-            return self.last
+            self.last, self.at, self.failed_at = {"updated": now, "coins": rank_running(cands, pairs, now)}, now, None
+            return {**self.last, "now": now}
 
 
 def dex_fetcher(http):
     def fetch(mints):
-        status, data = http.get_json(DEX_URL + ",".join(mints))
+        # on demand: one try, never wait out a 429 or queue for the snapshotter's budget
+        status, data = http.get_json(DEX_URL + ",".join(mints), wait=False, max_tries=1)
         return data if status == 200 and isinstance(data, list) else None
     return fetch
 
@@ -190,6 +220,8 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
                 if path == "/api/status":
                     return self._send(200, status_info(db_path, clock()))
                 if path == "/api/running":
+                    if self.headers.get(RUN_HEADER) != "1":
+                        return self._send(403, {"error": "forbidden"})
                     if running is None:
                         return self._send(503, {"error": "running list not available"})
                     return self._send(200, running.get(db_path))

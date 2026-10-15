@@ -4,7 +4,10 @@ const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 async function ask(path) {
   try {
-    const r = await fetch(API + path, { cache: "no-store" });
+    // the header marks the request as the extension's (the tracker refuses /api/running without it);
+    // a 10 s limit means a stuck tracker shows "unavailable" instead of hanging
+    const r = await fetch(API + path, { cache: "no-store", headers: { "X-Runner-Tracker": "1" },
+      signal: AbortSignal.timeout(10000) });
     if (!r.ok) return { ok: false, status: r.status };
     return { ok: true, data: await r.json() };
   } catch (e) {

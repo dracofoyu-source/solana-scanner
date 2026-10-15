@@ -2,27 +2,28 @@
 // not a prediction) with each coin's contract address and a copy button.
 (() => {
   const style = document.createElement("style");
-  style.textContent = CARD_CSS.replace(":host { all: initial; }", "");
+  style.textContent = CARD_CSS.replace(":host { all: initial !important; }", "");
   document.head.appendChild(style);
   const card = rtEl("div", "card static");
   document.getElementById("root").replaceChildren(card);
 
   function copy(text, btn) {
-    const done = () => {
-      btn.textContent = "Copied";
-      btn.classList.add("done");
-      setTimeout(() => { btn.textContent = "Copy CA"; btn.classList.remove("done"); }, 1500);
+    const show = (ok) => {
+      btn.textContent = ok ? "Copied" : "Copy failed";
+      btn.classList.add(ok ? "done" : "fail");
+      setTimeout(() => { btn.textContent = "Copy CA"; btn.classList.remove("done", "fail"); }, ok ? 1500 : 4000);
     };
     const fallback = () => {                       // older clipboard path, still allowed in extension pages
       const t = document.createElement("textarea");
       t.value = text;
       document.body.appendChild(t);
       t.select();
-      document.execCommand("copy");
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
       t.remove();
-      done();
+      show(ok);                                    // never say "Copied" unless it really was
     };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => show(true), fallback);
     else fallback();
   }
 
@@ -42,19 +43,19 @@
     if (m.state === "loading") sec.append(rtEl("div", "note", "Checking prices…"));
     if (m.state === "error" || m.state === "empty") sec.append(rtEl("div", "note", m.message));
     if (m.state === "ok") {
-      if (m.stale) sec.append(rtEl("div", "note", "Prices are a little old (DexScreener didn't answer)"));
+      if (m.staleNote) sec.append(rtEl("div", "note pending", m.staleNote));
       for (const r of m.rows) {
         const row = rtEl("div", "row");
         const top = rtEl("div", "rtop");
         top.append(rtEl("span", "rt", r.title), rtEl("span", "chg good", r.change));
+        const sub = rtEl("div", "rsub muted", `${r.age} · ${r.sub}`);
+        if (r.m5) sub.append(" · ", rtEl("span", r.m5.tone, r.m5.text));   // a coin dumping right now shows pink
+        const full = rtEl("div", "full", r.mint);                          // the whole address, selectable by hand
         const ca = rtEl("div", "rca");
         const btn = rtEl("button", "btn", "Copy CA");
-        btn.title = r.mint;
         btn.addEventListener("click", () => copy(r.mint, btn));
-        const short = rtEl("span", "mono", r.short);
-        short.title = r.mint;
-        ca.append(short, btn, link(r.pump, "pump.fun"), link(r.gmgn, "GMGN"));
-        row.append(top, rtEl("div", "rsub muted", `${r.age} · ${r.sub}`), ca);
+        ca.append(btn, link(r.pump, "pump.fun"), link(r.gmgn, "GMGN"));
+        row.append(top, sub, full, ca);
         sec.append(row);
       }
     }
@@ -69,7 +70,7 @@
       body.append(rtEl("div", "msg bad", "The tracker isn't running"), rtEl("div", "note", s.hint));
     }
     body.append(rtEl("div", "note", "Watch-only: it never trades. No predictions yet."));
-    const parts = [rtHead(s.running ? "Running" : "Not running", s.running ? "good" : "bad"), body];
+    const parts = [rtHead(s.running ? "Recording" : "Not recording", s.running ? "good" : "bad"), body];
     if (s.running && running) parts.push(runningSection(running));
     card.replaceChildren(...parts);
   }

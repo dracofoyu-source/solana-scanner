@@ -193,7 +193,7 @@ def running_fixture():
     return d, pathlib.Path(d.name) / "tracker.db"
 
 
-def pair(tag, mc, vol_h1, ch_h1, ch_m5=5.0, dex="pumpfun"):
+def pair(tag, mc, vol_h1, ch_h1, ch_m5=5.0, dex="pumpfun"):  # noqa: E302
     return {"baseToken": {"address": mint(tag)}, "dexId": dex, "marketCap": mc, "fdv": mc,
             "volume": {"h1": vol_h1}, "priceChange": {"h1": ch_h1, "m5": ch_m5}}
 
@@ -249,7 +249,7 @@ def test_running_prices_unavailable():
     t = [NOW]
     answers = [PAIRS, None]
     cache = RunningCache(lambda ms: answers[0], clock=lambda: t[0])
-    assert RunningCache(lambda ms: None, clock=lambda: NOW).get(db) == {"updated": None, "coins": [],
+    assert RunningCache(lambda ms: None, clock=lambda: NOW).get(db) == {"updated": None, "now": NOW, "coins": [],
                                                                        "error": "prices unavailable right now"}
     good = cache.get(db)
     answers.pop(0); t[0] += 120
@@ -262,10 +262,79 @@ def test_running_endpoint():
     srv = make_server(db, 0, clock=lambda: NOW, running=RunningCache(lambda ms: PAIRS, clock=lambda: NOW))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        code, _, body = get(f"http://127.0.0.1:{srv.server_address[1]}/api/running")
-        assert code == 200 and [c["symbol"] for c in body["coins"]] == ["A", "D"]
+        url = f"http://127.0.0.1:{srv.server_address[1]}/api/running"
+        assert get(url)[0] == 403              # without the extension's header (a web page can't add it without a preflight)
+        req = urllib.request.Request(url, headers={"X-Runner-Tracker": "1"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            body = json.loads(r.read())
+        assert [c["symbol"] for c in body["coins"]] == ["A", "D"] and body["now"] == NOW
     finally:
         srv.shutdown(); srv.server_close()
+
+
+
+def test_failure_is_remembered_for_a_minute():
+    d, db = running_fixture()
+    calls = []
+    t = [NOW]
+    cache = RunningCache(lambda ms: calls.append(1) or None, clock=lambda: t[0])
+    for _ in range(5):
+        assert cache.get(db)["error"] == "prices unavailable right now"
+    assert len(calls) == 1                                        # not one DexScreener call per pop-up open
+    t[0] += 61; cache.get(db)
+    assert len(calls) == 2
+
+
+def test_stale_list_has_an_age_limit():
+    d, db = running_fixture()
+    t = [NOW]
+    answers = [PAIRS]
+    cache = RunningCache(lambda ms: answers[0], clock=lambda: t[0])
+    cache.get(db)
+    answers[0] = None
+    t[0] += 300
+    r = cache.get(db)
+    assert r["stale"] is True and r["updated"] == NOW and r["now"] == NOW + 300
+    t[0] += 600                                                   # now 15 min old: don't show it as "running now"
+    assert cache.get(db)["error"] == "prices unavailable right now"
+
+
+def test_second_batch_failing_keeps_nothing_half_done():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    s = Store(pathlib.Path(d.name))
+    for i in range(45):
+        s.add_coin({"mint": mint(f"M{i:02d}"), "created": NOW - 600, "last_h1": 100 + i})
+    s.close()
+    answers = iter([[], None])
+    r = RunningCache(lambda ms: next(answers), clock=lambda: NOW).get(pathlib.Path(d.name) / "tracker.db")
+    assert r["error"] == "prices unavailable right now"
+
+
+def test_candidates_include_fresh_busy_coins():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    s = Store(pathlib.Path(d.name))
+    for i in range(70):                                           # 70 coins with lots of old activity
+        s.add_coin({"mint": mint(f"O{i:02d}"), "created": NOW - 5 * 3600, "last_h1": 1000 + i, "last_snap": NOW - 7200})
+    s.add_coin({"mint": mint("FRESH"), "created": NOW - 600, "last_h1": 40, "last_m5": 300, "last_snap": NOW - 120})
+    s.close()
+    got = [c["mint"] for c in running_candidates(pathlib.Path(d.name) / "tracker.db", NOW)]
+    assert len(got) == 60 and mint("FRESH") in got
+
+
+def test_bad_numbers_and_items_are_skipped():
+    d, db = running_fixture()
+    bad = [pair("A", float("nan"), 5000, 312), pair("D", 15000, 3000, float("nan")), "junk", None,
+           {"baseToken": None}, pair("C", 20000, 9000, 80)]
+    ranked = rank_running(running_candidates(db, NOW), bad, NOW)
+    assert [c["symbol"] for c in ranked] == ["C"]
+    json.dumps(ranked, allow_nan=False)                           # valid JSON for the browser
+
+
+def test_prefers_the_pumpswap_pair_after_graduation():
+    d, db = running_fixture()
+    both = [pair("A", 48200, 9000, 500, dex="pumpfun"), pair("A", 52000, 4000, 40, dex="pumpswap")]
+    ranked = rank_running(running_candidates(db, NOW), both, NOW)
+    assert ranked[0]["change_h1"] == 40 and ranked[0]["mc"] == 52000
 
 
 if __name__ == "__main__": run(globals())

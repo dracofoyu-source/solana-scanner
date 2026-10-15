@@ -1,7 +1,7 @@
 // Candle-style card: styling + small builders shared by the page box (content.js) and the toolbar pop-up.
 // Everything is built with textContent (no HTML from data). No animations (the owner's PC has them off).
 const CARD_CSS = `
-:host { all: initial; }
+:host { all: initial !important; }
 .card { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; width: 280px; max-width: calc(100vw - 32px);
   box-sizing: border-box; background: #1c1b17; color: #f1efe8; border: 1px solid #38362f; border-radius: 10px;
   font: 12px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; text-align: left; overflow: hidden;
@@ -51,6 +51,9 @@ const CARD_CSS = `
 .mono { font-family: ui-monospace, Consolas, monospace; color: #aaa79e; }
 .btn { background: #3a2a10; color: #FF9A1F; border: 0; border-radius: 5px; padding: 2px 8px; font: inherit; cursor: pointer; }
 .btn.done { background: #173a30; color: #42cba0; }
+.btn.fail { background: #3d1d22; color: #eb7b87; }
+.full { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; color: #d8d5cc; word-break: break-all;
+  user-select: all; background: #1c1b17; border-radius: 5px; padding: 3px 6px; }
 a.lnk { color: #FF9A1F; text-decoration: none; }
 a.lnk:hover { text-decoration: underline; }
 `;

@@ -16,10 +16,13 @@ bottom-right corner -- the coin, its age, four tiles (busiest 5 minutes, trades 
 coloured 24 h grade badge (teal = ran 10x, grey = no 10x, orange = waiting; a pink tag marks copycat instant coins).
 Click its header to fold it to a slim bar.
 
-The toolbar button shows the tracker's status and a **Running now** list: today's coins with the biggest rise over
-the last hour (at least +20%, $10K+ market cap, $2K+ traded in the hour), with fresh DexScreener prices (at most
-once a minute). Each row has the full contract address (Copy CA) and pump.fun / GMGN links. These coins are
-**already moving -- not a prediction**; most coins that are already up give the rise back.
+The toolbar button shows the tracker's status ("Recording") and a **Running now** list: of the 60 busiest coins the
+tracker recorded today (20 of them chosen from coins seen busy in the last 30 minutes), those with the biggest rise
+over the last hour -- at least +20%, $10K+ market cap, $2K+ traded in the hour -- re-priced from DexScreener at most
+once a minute. Coins younger than an hour show their rise "since launch". The 5-minute change is shown too (pink =
+falling right now). Each row has the full contract address (select it, or Copy CA -- the button says "Copy failed" if
+copying didn't work) and pump.fun / GMGN links. These coins are **already moving -- not a prediction**.
+If DexScreener doesn't answer, the list shows how old its prices are, and after 10 minutes says prices are unavailable.
 
 ## After an update
 Go back to `chrome://extensions` and click the round-arrow **Reload** button on Runner Tracker, then refresh any

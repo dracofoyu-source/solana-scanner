@@ -80,12 +80,13 @@ test("running list: rows with change, size, short + full address and links", () 
   assert.strictEqual(m.state, "ok");
   assert.strictEqual(m.note, RUN_NOTE);
   assert.strictEqual(RUN_NOTE, "Already moving — not a prediction");
-  assert.deepStrictEqual(m.rows[0], { title: "WONKA", age: "47 min old", change: "+312%", sub: "in 1 h · MC $48.2K",
-    mint: CA, short: "CQCD…pump", pump: `https://pump.fun/coin/${CA}`, gmgn: `https://gmgn.ai/sol/token/${CA}` });
+  assert.deepStrictEqual(m.rows[0], { title: "WONKA", age: "47 min old", change: "+312% since launch", sub: "MC $48.2K",
+    m5: { text: "5 min: +5%", tone: "good" }, mint: CA, pump: `https://pump.fun/coin/${CA}`, gmgn: `https://gmgn.ai/sol/token/${CA}` });
   assert.strictEqual(m.rows[1].title, "Big");
-  assert.strictEqual(m.rows[1].change, "+1,234%");
-  assert.strictEqual(m.rows[1].sub, "in 1 h · MC $1.2M");
-  assert.strictEqual(m.stale, false);
+  assert.strictEqual(m.rows[1].change, "+1,234% in 1 h");
+  assert.strictEqual(m.rows[1].sub, "MC $1.2M");
+  assert.deepStrictEqual(m.rows[1].m5, { text: "5 min: −2%", tone: "bad" });
+  assert.strictEqual(m.staleNote, null);
 });
 
 test("running list: empty, unavailable, stale, tracker down, bad address dropped", () => {
@@ -93,11 +94,12 @@ test("running list: empty, unavailable, stale, tracker down, bad address dropped
   assert.deepStrictEqual(runningModel({ ok: true, data: { updated: null, coins: [], error: "prices unavailable right now" } }),
     { state: "error", message: "Prices unavailable right now" });
   assert.deepStrictEqual(runningModel({ ok: true, data: { updated: 5, coins: [] } }),
-    { state: "empty", message: "Nothing running right now (no coin up 20%+ in the last hour with $10K+ size)" });
-  const st = runningModel({ ok: true, data: { updated: 5, stale: true, coins: [
-    { mint: CA, symbol: "X", age_min: 5, mc: 20000, change_h1: 50, vol_h1: 3000 }] } });
-  assert.strictEqual(st.stale, true);
+    { state: "empty", message: "None of the 60 busiest coins checked is up 20%+ in the last hour with $10K+ size" });
+  const st = runningModel({ ok: true, data: { updated: 1000, now: 1300, stale: true, coins: [
+    { mint: CA, symbol: "X", age_min: 5, mc: 20000, change_h1: 50, change_m5: null, vol_h1: 3000 }] } });
+  assert.strictEqual(st.staleNote, "Prices from 5 min ago (DexScreener didn't answer)");
+  assert.strictEqual(st.rows[0].m5, null);
   const bad = runningModel({ ok: true, data: { updated: 5, coins: [
     { mint: "not-a-real-address", symbol: "X", age_min: 5, mc: 20000, change_h1: 50, vol_h1: 3000 }] } });
-  assert.deepStrictEqual(bad, { state: "empty", message: "Nothing running right now (no coin up 20%+ in the last hour with $10K+ size)" });
+  assert.deepStrictEqual(bad, { state: "empty", message: "None of the 60 busiest coins checked is up 20%+ in the last hour with $10K+ size" });
 });

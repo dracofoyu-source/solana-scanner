@@ -14,14 +14,18 @@ class Http:
         self.log = log
         self.stats = collections.defaultdict(lambda: {"calls": 0, "s429": 0, "errors": 0, "bad_json": 0})
 
-    def get_json(self, url, params=None, timeout=20):
-        """Returns (status, data). status 0 = network error; data None when the body isn't JSON."""
+    def get_json(self, url, params=None, timeout=20, max_tries=MAX_TRIES, wait=True):
+        """Returns (status, data). status 0 = network error (or, with wait=False, no request budget free right now);
+        data None when the body isn't JSON."""
         host = urlsplit(url).netloc
         bucket = self.buckets.get(host)
         st = self.stats[host]
-        for _ in range(MAX_TRIES):
+        for _ in range(max_tries):
             if bucket:
-                bucket.wait()
+                if wait:
+                    bucket.wait()
+                elif not bucket.try_take():
+                    return 0, None
             st["calls"] += 1
             try:
                 r = self.session.get(url, params=params, timeout=timeout)

@@ -26,7 +26,8 @@
     last = m;
     ensure();
     card.classList.toggle("folded", folded);
-    const side = m.state === "ok" ? (folded ? `${m.title} · ${m.age}` : "watch-only") : "watch-only";
+    // folded: still show what matters -- the coin, or that the tracker is down / the extension was updated
+    const side = !folded ? "watch-only" : m.state === "ok" ? `${m.title} · ${m.age}` : m.message || "watch-only";
     const head = rtHead(side);
     head.title = folded ? "Click to open" : "Click to fold";
     head.addEventListener("click", () => {
@@ -81,6 +82,7 @@
 
   function check() {                               // these sites change page without reloading
     const mint = extractMint(location.href);
+    if (mint && mint === current && host && !host.isConnected && last) render(last);   // the page removed our box
     if (mint === current) return;
     current = mint;
     if (!mint) return remove();
