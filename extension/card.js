@@ -39,6 +39,20 @@ const CARD_CSS = `
 .chip.good, .badge.good { background: #173a30; }
 .chip.bad, .badge.bad { background: #3d1d22; }
 .chip.pending, .badge.pending { background: #3a2a10; }
+.run { display: flex; flex-direction: column; gap: 6px; padding: 9px 10px 10px; border-top: 1px solid #38362f; }
+.runhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.runhead .h { font-weight: 600; }
+.row { background: #24231e; border-radius: 7px; padding: 7px 8px; display: flex; flex-direction: column; gap: 3px; }
+.rtop { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.rt { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chg { font-weight: 600; white-space: nowrap; }
+.rsub { font-size: 11px; }
+.rca { display: flex; align-items: center; gap: 8px; font-size: 11px; flex-wrap: wrap; }
+.mono { font-family: ui-monospace, Consolas, monospace; color: #aaa79e; }
+.btn { background: #3a2a10; color: #FF9A1F; border: 0; border-radius: 5px; padding: 2px 8px; font: inherit; cursor: pointer; }
+.btn.done { background: #173a30; color: #42cba0; }
+a.lnk { color: #FF9A1F; text-decoration: none; }
+a.lnk:hover { text-decoration: underline; }
 `;
 
 function rtEl(tag, cls, text) {

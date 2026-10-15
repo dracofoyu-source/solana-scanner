@@ -15,7 +15,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from tracker.config import API_RETRY_S
+from tracker.config import API_RETRY_S, DEX_URL
+
+# "Running now" (owner, 15 Oct): biggest 1-hour rise among today's busy coins, fresh DexScreener prices.
+RUN_MIN_MC, RUN_MIN_VOL_H1 = 10_000, 2_000   # dollars: keeps tiny dust coins off the top
+RUN_MIN_RISE_PCT = 20                        # "running" means a real rise, not a big coin drifting +2%
+RUN_TOP, RUN_CANDIDATES, RUN_TTL_S = 10, 60, 60
 
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
@@ -86,7 +91,79 @@ def coin_info(db_path, mint, now):
             "grades": grades}
 
 
-def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, log=print):
+def running_candidates(db_path, now, limit=RUN_CANDIDATES):
+    """Today's coins that are still alive and were busy (copycat instant coins left out), busiest first."""
+    db = _ro(db_path)
+    try:
+        rows = db.execute(
+            "SELECT mint, symbol, name, created, migrated FROM coins WHERE created >= ? AND COALESCE(instant, 0) = 0 "
+            "AND COALESCE(dead, 0) = 0 AND (COALESCE(last_h1, 0) >= 50 OR COALESCE(peak_m5, 0) >= 30 "
+            "OR migrated IS NOT NULL) ORDER BY COALESCE(last_h1, 0) DESC, COALESCE(peak_m5, 0) DESC LIMIT ?",
+            (now - 86400, limit)).fetchall()
+    finally:
+        db.close()
+    return [dict(r) for r in rows]
+
+
+def rank_running(cands, pairs, now, top=RUN_TOP):
+    """Biggest 1-hour rise first; only coins with real size and trading (see RUN_MIN_*)."""
+    best = {}
+    for p in pairs or []:
+        m = (p.get("baseToken") or {}).get("address")
+        vol = (p.get("volume") or {}).get("h1") or 0
+        if m and (m not in best or vol > best[m][0]):
+            best[m] = (vol, p)                         # a graduated coin has 2 pairs: use the busier one
+    out = []
+    for c in cands:
+        if c["mint"] not in best:
+            continue
+        vol, p = best[c["mint"]]
+        mc = p.get("marketCap") or p.get("fdv") or 0
+        change = p.get("priceChange") or {}
+        if change.get("h1") is None or change["h1"] < RUN_MIN_RISE_PCT or mc < RUN_MIN_MC or vol < RUN_MIN_VOL_H1:
+            continue
+        out.append({"mint": c["mint"], "symbol": c["symbol"], "name": c["name"],
+                    "age_min": round((now - c["created"]) / 60, 1), "mc": mc, "change_h1": change["h1"],
+                    "change_m5": change.get("m5"), "vol_h1": vol, "graduated": c["migrated"] is not None})
+    out.sort(key=lambda r: -r["change_h1"])
+    return out[:top]
+
+
+class RunningCache:
+    """Fresh prices at most once a minute (2 DexScreener calls), shared by every pop-up open."""
+
+    def __init__(self, fetch_pairs, clock=time.time, ttl=RUN_TTL_S):
+        self.fetch, self.clock, self.ttl = fetch_pairs, clock, ttl
+        self.lock = threading.Lock()
+        self.last, self.at = None, None
+
+    def get(self, db_path):
+        now = self.clock()
+        with self.lock:
+            if self.last is not None and now - self.at < self.ttl:
+                return self.last
+            cands = running_candidates(db_path, now)
+            mints = [c["mint"] for c in cands]
+            pairs = []
+            for i in range(0, len(mints), 30):
+                got = self.fetch(mints[i:i + 30])
+                if got is None:                        # DexScreener didn't answer: keep the last good list
+                    if self.last is not None:
+                        return {**self.last, "stale": True}
+                    return {"updated": None, "coins": [], "error": "prices unavailable right now"}
+                pairs.extend(got)
+            self.last, self.at = {"updated": now, "coins": rank_running(cands, pairs, now)}, now
+            return self.last
+
+
+def dex_fetcher(http):
+    def fetch(mints):
+        status, data = http.get_json(DEX_URL + ",".join(mints))
+        return data if status == 200 and isinstance(data, list) else None
+    return fetch
+
+
+def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, log=print, running=None):
     stats = stats if stats is not None else {"requests": 0}
 
     class Handler(BaseHTTPRequestHandler):
@@ -112,6 +189,10 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
             try:
                 if path == "/api/status":
                     return self._send(200, status_info(db_path, clock()))
+                if path == "/api/running":
+                    if running is None:
+                        return self._send(503, {"error": "running list not available"})
+                    return self._send(200, running.get(db_path))
                 if path.startswith("/api/coin/"):
                     mint = path[len("/api/coin/"):]
                     if not MINT_RE.fullmatch(mint):
@@ -137,9 +218,10 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
 class ApiThread(threading.Thread):
     """Runs the service; if the port is taken it logs once and retries every API_RETRY_S (the tracker carries on)."""
 
-    def __init__(self, db_path, port, log=print, retry_s=API_RETRY_S):
+    def __init__(self, db_path, port, log=print, retry_s=API_RETRY_S, running=None):
         super().__init__(daemon=True, name="api")
         self.db_path, self.port_wanted, self.log, self.retry_s = db_path, port, log, retry_s
+        self.running = running
         self.stop = threading.Event()
         self.stats = {"requests": 0, "bind_failures": 0, "up": False}
         self.port = None
@@ -148,7 +230,8 @@ class ApiThread(threading.Thread):
         failing = False
         while not self.stop.is_set():
             try:
-                server = make_server(self.db_path, self.port_wanted, stats=self.stats, log=self.log)
+                server = make_server(self.db_path, self.port_wanted, stats=self.stats, log=self.log,
+                                     running=self.running)
             except OSError as e:
                 self.stats["bind_failures"] += 1
                 if not failing:

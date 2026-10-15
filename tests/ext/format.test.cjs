@@ -69,3 +69,35 @@ test("pop-up status model", () => {
 test("note uses a proper dash", () => {
   assert.strictEqual(NOTE, "No predictions yet — the tracker is still collecting data.");
 });
+
+const { runningModel, RUN_NOTE } = require("../../extension/format.js");
+const CA = "CQCDTp8rsFV3PhaPeYjcCW5LdGTxi6jFx7eC3UXnpump";
+
+test("running list: rows with change, size, short + full address and links", () => {
+  const m = runningModel({ ok: true, data: { updated: 5000, coins: [
+    { mint: CA, symbol: "WONKA", name: "Wonkacoin", age_min: 47, mc: 48200, change_h1: 312.4, change_m5: 5, vol_h1: 5000, graduated: false },
+    { mint: CA, symbol: null, name: "Big", age_min: 200, mc: 1234567, change_h1: 1234.4, change_m5: -2, vol_h1: 9e5, graduated: true }] } });
+  assert.strictEqual(m.state, "ok");
+  assert.strictEqual(m.note, RUN_NOTE);
+  assert.strictEqual(RUN_NOTE, "Already moving — not a prediction");
+  assert.deepStrictEqual(m.rows[0], { title: "WONKA", age: "47 min old", change: "+312%", sub: "in 1 h · MC $48.2K",
+    mint: CA, short: "CQCD…pump", pump: `https://pump.fun/coin/${CA}`, gmgn: `https://gmgn.ai/sol/token/${CA}` });
+  assert.strictEqual(m.rows[1].title, "Big");
+  assert.strictEqual(m.rows[1].change, "+1,234%");
+  assert.strictEqual(m.rows[1].sub, "in 1 h · MC $1.2M");
+  assert.strictEqual(m.stale, false);
+});
+
+test("running list: empty, unavailable, stale, tracker down, bad address dropped", () => {
+  assert.deepStrictEqual(runningModel({ ok: false }), { state: "down" });
+  assert.deepStrictEqual(runningModel({ ok: true, data: { updated: null, coins: [], error: "prices unavailable right now" } }),
+    { state: "error", message: "Prices unavailable right now" });
+  assert.deepStrictEqual(runningModel({ ok: true, data: { updated: 5, coins: [] } }),
+    { state: "empty", message: "Nothing running right now (no coin up 20%+ in the last hour with $10K+ size)" });
+  const st = runningModel({ ok: true, data: { updated: 5, stale: true, coins: [
+    { mint: CA, symbol: "X", age_min: 5, mc: 20000, change_h1: 50, vol_h1: 3000 }] } });
+  assert.strictEqual(st.stale, true);
+  const bad = runningModel({ ok: true, data: { updated: 5, coins: [
+    { mint: "not-a-real-address", symbol: "X", age_min: 5, mc: 20000, change_h1: 50, vol_h1: 3000 }] } });
+  assert.deepStrictEqual(bad, { state: "empty", message: "Nothing running right now (no coin up 20%+ in the last hour with $10K+ size)" });
+});

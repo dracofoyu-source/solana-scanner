@@ -82,4 +82,34 @@ function statusModel(resp) {
     { label: "Last launch", value: last, tone: "plain" }] };
 }
 
-if (typeof module !== "undefined") module.exports = { boxModel, statusModel, NOTE };
+// ---- "Running now" list in the pop-up (owner, 15 Oct): biggest 1-hour rise, already moving -- not a prediction
+const RUN_NOTE = "Already moving — not a prediction";
+const CA_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+function money(v) {
+  if (v >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
+  if (v >= 1e3) return `$${(v / 1e3).toFixed(1)}K`;
+  return `$${Math.round(v)}`;
+}
+
+function runningModel(resp) {
+  if (!resp || !resp.ok) return { state: "down" };
+  const d = resp.data || {};
+  if (d.error) return { state: "error", message: "Prices unavailable right now" };
+  const rows = (d.coins || []).filter((c) => CA_RE.test(c.mint || "")).map((c) => ({
+    title: c.symbol || c.name || `${c.mint.slice(0, 4)}…${c.mint.slice(-4)}`,
+    age: age(c.age_min),
+    change: `+${Math.round(c.change_h1).toLocaleString("en-US")}%`,
+    sub: `in 1 h · MC ${money(c.mc)}`,
+    mint: c.mint,
+    short: `${c.mint.slice(0, 4)}…${c.mint.slice(-4)}`,
+    pump: `https://pump.fun/coin/${c.mint}`,
+    gmgn: `https://gmgn.ai/sol/token/${c.mint}`,
+  }));
+  if (!rows.length) {
+    return { state: "empty", message: "Nothing running right now (no coin up 20%+ in the last hour with $10K+ size)" };
+  }
+  return { state: "ok", stale: !!d.stale, rows, note: RUN_NOTE };
+}
+
+if (typeof module !== "undefined") module.exports = { boxModel, statusModel, runningModel, NOTE, RUN_NOTE };

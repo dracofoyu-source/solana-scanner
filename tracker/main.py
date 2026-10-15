@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from tracker.api import ApiThread
+from tracker.api import ApiThread, RunningCache, dex_fetcher
 from tracker.config import (API_PORT, AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_PER_MIN, FLUSH_S, PRIO, PUMP_BURST,
                             PUMP_PER_MIN, TRADE_AGES_MIN)
 from tracker.feed import Feed
@@ -46,7 +46,9 @@ class Tracker:
         self.snapshotter = Snapshotter(self.store, self.dex_http, log=log)
         self.worker = Worker(self.queue, log=log)
         self.api_port = api_port
-        self.api = ApiThread(self.dir / "tracker.db", api_port, log=log)
+        # the running list's DexScreener calls share the tracker's DexScreener budget (same bucket)
+        self.running = RunningCache(dex_fetcher(http or Http(self.buckets, log=log)), clock=clock)
+        self.api = ApiThread(self.dir / "tracker.db", api_port, log=log, running=self.running)
         self.seq = itertools.count()
         self.start_threads = start_threads
         self.started = set()
@@ -127,7 +129,7 @@ class Tracker:
     def _new_thread(self, name):
         old = getattr(self, name)
         if name == "api":
-            new = ApiThread(self.dir / "tracker.db", self.api_port, log=log)
+            new = ApiThread(self.dir / "tracker.db", self.api_port, log=log, running=self.running)
             new.stats = old.stats
             return new
         if name == "worker":

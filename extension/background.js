@@ -17,6 +17,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     ask("coin/" + msg.mint).then(sendResponse);
     return true;                                   // answer asynchronously
   }
+  if (msg && msg.type === "running") {
+    ask("running").then(sendResponse);
+    return true;
+  }
   if (msg && msg.type === "status") {
     ask("status").then(sendResponse);
     return true;

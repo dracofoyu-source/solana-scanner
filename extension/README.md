@@ -14,7 +14,12 @@ tracker is running. It never trades, has no buy/sell buttons, and only talks to 
 Open any coin on pump.fun (`pump.fun/coin/...`) or GMGN (`gmgn.ai/sol/token/...`): a Candle-style card appears in the
 bottom-right corner -- the coin, its age, four tiles (busiest 5 minutes, trades saved, snapshots, graduated) and a
 coloured 24 h grade badge (teal = ran 10x, grey = no 10x, orange = waiting; a pink tag marks copycat instant coins).
-Click its header to fold it to a slim bar. The toolbar button shows the tracker's status in the same style.
+Click its header to fold it to a slim bar.
+
+The toolbar button shows the tracker's status and a **Running now** list: today's coins with the biggest rise over
+the last hour (at least +20%, $10K+ market cap, $2K+ traded in the hour), with fresh DexScreener prices (at most
+once a minute). Each row has the full contract address (Copy CA) and pump.fun / GMGN links. These coins are
+**already moving -- not a prediction**; most coins that are already up give the rise back.
 
 ## After an update
 Go back to `chrome://extensions` and click the round-arrow **Reload** button on Runner Tracker, then refresh any

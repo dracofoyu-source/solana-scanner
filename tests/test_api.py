@@ -9,7 +9,7 @@ import threading
 import urllib.error
 import urllib.request
 from tests._t import run
-from tracker.api import coin_info, make_server, status_info
+from tracker.api import RunningCache, coin_info, make_server, rank_running, running_candidates, status_info
 from tracker.store import Store
 
 NOW = 1792040000.0
@@ -174,6 +174,98 @@ def test_dropped_connections_dont_spam_stderr():
     srv.server_close()
     assert err.getvalue() == ""                                  # nothing in tracker.err
     assert len(logs) == 1 and "ValueError" in logs[0]            # a real error is one log line
+
+
+
+def mint(tag):
+    return (tag + "1" * 44)[:44]
+
+
+def running_fixture():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    s = Store(pathlib.Path(d.name))
+    rows = {"A": {}, "B": {}, "C": {}, "D": {}, "E": {"instant": 1}, "F": {"dead": 1},
+            "G": {"created": NOW - 30 * 3600}, "H": {}, "J": {}, "Q": {"last_h1": 3, "peak_m5": 4}}
+    for tag, extra in rows.items():
+        s.add_coin({"mint": mint(tag), "created": NOW - 3600, "symbol": tag, "name": f"coin {tag}",
+                    "last_h1": 400, "peak_m5": 90, **extra})
+    s.close()
+    return d, pathlib.Path(d.name) / "tracker.db"
+
+
+def pair(tag, mc, vol_h1, ch_h1, ch_m5=5.0, dex="pumpfun"):
+    return {"baseToken": {"address": mint(tag)}, "dexId": dex, "marketCap": mc, "fdv": mc,
+            "volume": {"h1": vol_h1}, "priceChange": {"h1": ch_h1, "m5": ch_m5}}
+
+
+PAIRS = [pair("A", 48200, 5000, 312), pair("B", 3000, 9000, 900), pair("C", 20000, 1000, 50), pair("D", 15000, 3000, 120),
+         pair("E", 90000, 90000, 999), pair("F", 90000, 90000, 999), pair("G", 90000, 90000, 999), pair("H", 30000, 8000, -40),
+         pair("J", 97_000_000, 270_000, 2)]                       # a big coin barely moving: not "running"
+
+
+def test_running_candidates_skip_instant_dead_old_quiet():
+    d, db = running_fixture()
+    got = {c["symbol"] for c in running_candidates(db, NOW)}
+    assert got == {"A", "B", "C", "D", "H", "J"}
+
+
+def test_running_ranks_by_1h_rise_with_minimums():
+    d, db = running_fixture()
+    ranked = rank_running(running_candidates(db, NOW), PAIRS, NOW)
+    assert [c["symbol"] for c in ranked] == ["A", "D"]           # B too small, C little volume, H falling, J only +2%
+    a = ranked[0]
+    assert (a["mint"], a["mc"], a["change_h1"], a["change_m5"], a["vol_h1"], a["age_min"]) == (mint("A"), 48200, 312, 5.0, 5000, 60.0)
+
+
+def test_running_cache_reuses_for_60s_and_batches_of_30():
+    d, db = running_fixture()
+    calls = []
+    def fetch(mints):
+        calls.append(len(mints))
+        return PAIRS
+    t = [NOW]
+    cache = RunningCache(fetch, clock=lambda: t[0])
+    first = cache.get(db)
+    assert [c["symbol"] for c in first["coins"]] == ["A", "D"] and calls == [6]
+    t[0] += 30; cache.get(db)
+    assert calls == [6]                                           # reused within 60 s
+    t[0] += 31; cache.get(db)
+    assert calls == [6, 6]
+
+
+def test_running_batches_large_candidate_lists():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    s = Store(pathlib.Path(d.name))
+    for i in range(45):
+        s.add_coin({"mint": mint(f"M{i:02d}"), "created": NOW - 600, "last_h1": 100 + i})
+    s.close()
+    calls = []
+    RunningCache(lambda ms: calls.append(len(ms)) or [], clock=lambda: NOW).get(pathlib.Path(d.name) / "tracker.db")
+    assert calls == [30, 15]
+
+
+def test_running_prices_unavailable():
+    d, db = running_fixture()
+    t = [NOW]
+    answers = [PAIRS, None]
+    cache = RunningCache(lambda ms: answers[0], clock=lambda: t[0])
+    assert RunningCache(lambda ms: None, clock=lambda: NOW).get(db) == {"updated": None, "coins": [],
+                                                                       "error": "prices unavailable right now"}
+    good = cache.get(db)
+    answers.pop(0); t[0] += 120
+    again = cache.get(db)                                         # keep the last good list, marked stale
+    assert again["coins"] == good["coins"] and again["stale"] is True
+
+
+def test_running_endpoint():
+    d, db = running_fixture()
+    srv = make_server(db, 0, clock=lambda: NOW, running=RunningCache(lambda ms: PAIRS, clock=lambda: NOW))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        code, _, body = get(f"http://127.0.0.1:{srv.server_address[1]}/api/running")
+        assert code == 200 and [c["symbol"] for c in body["coins"]] == ["A", "D"]
+    finally:
+        srv.shutdown(); srv.server_close()
 
 
 if __name__ == "__main__": run(globals())
