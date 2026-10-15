@@ -1,0 +1,200 @@
+"""Tracker state (SQLite, restart-safe) + bulky raw data (buffered gzip JSONL day files).
+
+One connection shared by all threads, every method under one lock. Checkpoint states:
+0 pending, 1 queued, 2 done, 3 skipped, 4 dropped.
+"""
+import gzip
+import json
+import shutil
+import sqlite3
+import threading
+import time
+import zlib
+from datetime import datetime, timezone
+from pathlib import Path
+
+from tracker.config import INSTANT_MIGRATE_S, MIN_FREE_GB
+
+COIN_COLS = ("mint", "created", "creator", "name", "symbol", "uri", "initial_buy", "sol_amount", "mc_sol", "instant",
+             "migrated", "dead", "last_m5", "last_h1", "last_snap", "snap_lo_mc", "x2_seen", "last_slot",
+             "trade_fetches", "trades_saved", "graded", "source")
+GRADE_COLS = ("alertable", "entry", "peak", "runner", "mins_to_10x", "dip", "p24", "coarse", "graduated", "instant",
+              "audit")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS coins(
+  mint TEXT PRIMARY KEY, created REAL, creator TEXT, name TEXT, symbol TEXT, uri TEXT, initial_buy REAL,
+  sol_amount REAL, mc_sol REAL, instant INTEGER DEFAULT 0, migrated REAL, dead INTEGER DEFAULT 0, last_m5 INTEGER,
+  last_h1 INTEGER, last_snap REAL, snap_lo_mc REAL, x2_seen INTEGER DEFAULT 0, last_slot INTEGER,
+  trade_fetches INTEGER DEFAULT 0, trades_saved INTEGER DEFAULT 0, graded INTEGER DEFAULT 0, source TEXT DEFAULT 'live');
+CREATE INDEX IF NOT EXISTS coins_created ON coins(created);
+CREATE TABLE IF NOT EXISTS checkpoints(
+  mint TEXT, kind TEXT, age_min REAL, due REAL, deadline REAL, state INTEGER DEFAULT 0,
+  PRIMARY KEY(mint, kind, age_min));
+CREATE INDEX IF NOT EXISTS ck_due ON checkpoints(kind, state, due);
+CREATE TABLE IF NOT EXISTS wallets(id INTEGER PRIMARY KEY, addr TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS candles1m(mint TEXT PRIMARY KEY, blob BLOB);
+CREATE TABLE IF NOT EXISTS grades(
+  mint TEXT, moment INTEGER, alertable INTEGER, entry REAL, peak REAL, runner INTEGER, mins_to_10x REAL, dip REAL,
+  p24 REAL, coarse INTEGER, graduated INTEGER, instant INTEGER, audit INTEGER DEFAULT 0, PRIMARY KEY(mint, moment));
+CREATE TABLE IF NOT EXISTS pairs(pair TEXT PRIMARY KEY, mint TEXT, dex TEXT);
+CREATE TABLE IF NOT EXISTS gaps(start REAL, end REAL, reason TEXT);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+class Store:
+    def __init__(self, data_dir, clock=time.time, disk_free_gb=None):
+        self.dir = Path(data_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.clock = clock
+        self.disk_free_gb = disk_free_gb or (lambda: shutil.disk_usage(self.dir).free / 1e9)
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(self.dir / "tracker.db", check_same_thread=False, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.executescript(SCHEMA)
+        self.buf = {}
+
+    # ------------------------------------------------------------------ coins
+    def add_coin(self, row):
+        cols = [c for c in COIN_COLS if c in row]
+        with self.lock:
+            cur = self.db.execute(f"INSERT OR IGNORE INTO coins({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                                  [row[c] for c in cols])
+            return cur.rowcount == 1
+
+    def coin(self, mint):
+        with self.lock:
+            r = self.db.execute("SELECT * FROM coins WHERE mint=?", (mint,)).fetchone()
+            return dict(r) if r else None
+
+    def update_coin(self, mint, **fields):
+        bad = set(fields) - set(COIN_COLS)
+        if bad:
+            raise KeyError(f"unknown coin columns {bad}")
+        with self.lock:
+            self.db.execute(f"UPDATE coins SET {','.join(f'{k}=?' for k in fields)} WHERE mint=?",
+                            [*fields.values(), mint])
+
+    def mark_migrated(self, mint, ts):
+        with self.lock:
+            self.db.execute("UPDATE coins SET migrated=?, instant=CASE WHEN ?-created<=? THEN 1 ELSE instant END "
+                            "WHERE mint=?", (ts, ts, INSTANT_MIGRATE_S, mint))
+
+    # ------------------------------------------------------------------ checkpoints
+    def schedule(self, mint, kind, age_min, due, deadline=None):
+        with self.lock:
+            self.db.execute("INSERT OR IGNORE INTO checkpoints(mint, kind, age_min, due, deadline) VALUES(?,?,?,?,?)",
+                            (mint, kind, age_min, due, deadline))
+
+    def take_due(self, kind, now, limit):
+        with self.lock:
+            rows = [dict(r) for r in self.db.execute(
+                "SELECT mint, kind, age_min, due, deadline FROM checkpoints WHERE kind=? AND state=0 AND due<=? "
+                "ORDER BY due LIMIT ?", (kind, now, limit))]
+            self.db.execute("BEGIN")
+            self.db.executemany("UPDATE checkpoints SET state=1 WHERE mint=? AND kind=? AND age_min=?",
+                                [(r["mint"], r["kind"], r["age_min"]) for r in rows])
+            self.db.execute("COMMIT")
+            return rows
+
+    def peek_due(self, kind, now):
+        with self.lock:
+            n, oldest = self.db.execute("SELECT COUNT(*), MIN(due) FROM checkpoints WHERE kind=? AND state=0 AND due<=?",
+                                        (kind, now)).fetchone()
+            return n, oldest
+
+    def finish(self, mint, kind, age_min, state):
+        with self.lock:
+            self.db.execute("UPDATE checkpoints SET state=? WHERE mint=? AND kind=? AND age_min=?",
+                            (state, mint, kind, age_min))
+
+    def skip_rest(self, mint, kind, after_age):
+        with self.lock:
+            self.db.execute("UPDATE checkpoints SET state=3 WHERE mint=? AND kind=? AND age_min>? AND state=0",
+                            (mint, kind, after_age))
+
+    def requeue_queued(self):
+        with self.lock:
+            return self.db.execute("UPDATE checkpoints SET state=0 WHERE state=1").rowcount
+
+    def prune(self, before_ts):
+        with self.lock:
+            return self.db.execute("DELETE FROM checkpoints WHERE state>=2 AND due<?", (before_ts,)).rowcount
+
+    # ------------------------------------------------------------------ wallets, candles, grades, misc
+    def wallet_ids(self, addrs):
+        uniq = list(dict.fromkeys(addrs))
+        ids = {}
+        with self.lock:
+            self.db.execute("BEGIN")
+            self.db.executemany("INSERT OR IGNORE INTO wallets(addr) VALUES(?)", [(a,) for a in uniq])
+            self.db.execute("COMMIT")
+            for i in range(0, len(uniq), 500):
+                chunk = uniq[i:i + 500]
+                for wid, addr in self.db.execute(
+                        f"SELECT id, addr FROM wallets WHERE addr IN ({','.join('?' * len(chunk))})", chunk):
+                    ids[addr] = wid
+        return [ids[a] for a in addrs]
+
+    def put_candles1m(self, mint, candles):
+        blob = zlib.compress(json.dumps(candles, separators=(",", ":")).encode())
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO candles1m(mint, blob) VALUES(?,?)", (mint, blob))
+
+    def get_candles1m(self, mint):
+        with self.lock:
+            r = self.db.execute("SELECT blob FROM candles1m WHERE mint=?", (mint,)).fetchone()
+        return json.loads(zlib.decompress(r[0])) if r else None
+
+    def drop_candles1m(self, mint):
+        with self.lock:
+            self.db.execute("DELETE FROM candles1m WHERE mint=?", (mint,))
+
+    def put_grade(self, mint, moment, g):
+        cols = [c for c in GRADE_COLS if c in g]
+        with self.lock:
+            self.db.execute(f"INSERT OR REPLACE INTO grades(mint, moment, {','.join(cols)}) "
+                            f"VALUES(?,?,{','.join('?' * len(cols))})", [mint, moment, *[g[c] for c in cols]])
+
+    def add_pair(self, pair, mint, dex):
+        with self.lock:
+            self.db.execute("INSERT OR IGNORE INTO pairs(pair, mint, dex) VALUES(?,?,?)", (pair, mint, dex))
+
+    def add_gap(self, start, end, reason):
+        with self.lock:
+            self.db.execute("INSERT INTO gaps(start, end, reason) VALUES(?,?,?)", (start, end, reason))
+
+    def meta_get(self, key, default=None):
+        with self.lock:
+            r = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return r[0] if r else default
+
+    def meta_set(self, key, value):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)", (key, str(value)))
+
+    def disk_ok(self):
+        return self.disk_free_gb() >= MIN_FREE_GB
+
+    # ------------------------------------------------------------------ day files
+    def append(self, kind, obj, ts=None):
+        day = datetime.fromtimestamp(ts or self.clock(), timezone.utc).strftime("%Y-%m-%d")
+        line = json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n"
+        with self.lock:
+            self.buf.setdefault(self.dir / kind / f"{day}.jsonl.gz", []).append(line)
+
+    def flush(self):
+        with self.lock:
+            items, self.buf = self.buf, {}
+            for path, lines in items.items():          # one gzip member per flush; gzip.open reads them all
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with gzip.open(path, "at", encoding="utf-8") as f:
+                    f.writelines(lines)
+
+    def close(self):
+        with self.lock:
+            self.flush()
+            self.db.close()
