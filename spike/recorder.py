@@ -39,6 +39,7 @@ TRADES_AT_MIN = 60            # fetch the first hour of trades at this age...
 TRADES_MIN_TXNS_H1 = 50       # ...only if DexScreener shows at least this many trades in the last hour
 TRADES_MAX_PAGES = 60         # 100 trades a page -> at most 6,000 trades per coin
 DEX_GAP_S = 4.0               # <= 15 calls/min (~40k launches/day x ~8 snapshots / 30 per call ~ 7.5/min)
+BATCH_WAIT_S = 20             # a snapshot may wait up to this long so requests carry ~30 coins, not ~5
 DEAD_TXNS_H1 = 5              # at 60 min, fewer trades than this in the last hour = dead: no later snapshots
 FLUSH_S = 20                  # buffered gzip writes: at most this many seconds of data lost on a crash
 PUMP_GAP_S = 1.0              # <= 60 calls/min
@@ -162,7 +163,10 @@ def dex_loop():
         now = time.time()
         batch = []
         with _lock:
-            while _sched and _sched[0][0] <= now and len(batch) < 30:
+            n_due = sum(1 for x in _sched if x[0] <= now) if _sched and _sched[0][0] <= now else 0
+            if n_due < 30 and (not _sched or _sched[0][0] > now - BATCH_WAIT_S):
+                n_due = 0                             # wait to fill a request (up to 30 coins), max 20 s late
+            while n_due and _sched and _sched[0][0] <= now and len(batch) < 30:
                 item = heapq.heappop(_sched)
                 if item[1] not in _dead:
                     batch.append(item)

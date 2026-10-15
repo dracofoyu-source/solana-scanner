@@ -37,7 +37,10 @@ spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from th
 
 ## Overnight checklist
 1. [x] Probe data sources (above).
-2. [x] Spike recorder running + committed (f67d9c9).
+2. [x] Spike recorder running + committed (f67d9c9). 21:55 restarted with fuller DexScreener batches (was ~5 coins
+       a call, ~14 calls/min; now waits <= 20 s to fill 30) -- NEXT CHECK: confirm rows/call ~20-30 and calls/min ~3.
+       Restart re-snapshots checkpoints <= 2 min overdue -> analysis must dedupe dex rows by (mint, cp), keep first.
+       Measured 21:35-21:54: dex ~14 MB/day, events ~8 MB/day (gz).
 3. [x] Research what's publicly known -> research/notes.md (speed = best public clue; predictable != profitable;
        out-of-sample collapse 0.86 -> 0.46; label from full history; ~1 in 20 alerts must 10x to break even).
 4. [ ] Base-rate check: `python spike/base_rate.py 400 3` after ~01:30 EDT and `python spike/base_rate.py 600 6`
