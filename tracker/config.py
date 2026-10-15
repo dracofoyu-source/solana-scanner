@@ -1,0 +1,40 @@
+"""Every tunable number of the tracker, in one place (values from the stage-1 plan / spec)."""
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = Path(os.environ.get("TRACKER_DATA") or ROOT / "data" / "v1")
+DB_PATH = DATA_DIR / "tracker.db"
+
+# Politeness budgets (shared IP with Candle's bot). pump.fun's edge blocks for 60 s after ~25 fast calls.
+PUMP_PER_MIN, PUMP_BURST = 20, 3
+DEX_PER_MIN, DEX_BURST = 15, 2
+
+WS_URL = "wss://pumpportal.fun/api/data"
+DEX_URL = "https://api.dexscreener.com/tokens/v1/solana/"
+PUMP_TRADES = "https://swap-api.pump.fun/v2/coins/{mint}/trades"
+PUMP_CANDLES = "https://swap-api.pump.fun/v2/coins/{mint}/candles"
+
+SNAPSHOT_AGES_MIN = [1, 2, 3, 5, 10, 15, 30, 60, 120, 240, 480, 1440]
+BATCH_WAIT_S = 20                 # a DexScreener batch waits at most this long to fill up to 30 coins
+DEAD_AT_MIN, DEAD_H1_TXNS = 60, 5  # at 60 min, < 5 trades in the last hour = dead: no later snapshots
+
+TRADE_AGES_MIN = [2, 5, 10, 15, 30, 60]
+TRADE_DELAY_S = 40                # trade fetch runs after that age's snapshot has had time to land
+TRADE_GATE_M5_TXNS = 10
+TRADE_MAX_PAGES = 40              # 100 trades a page, newest first
+TRADE_DEADLINE_S = {2: 300, 5: 300, 10: 300, 15: 300, 30: 900, 60: 900}
+
+INSTANT_SOL = 80                  # creator bought (almost) the whole 85-SOL curve in the launch transaction
+INSTANT_MIGRATE_S = 5
+
+GRADE1M_AGE_H, GRADE1M_DEADLINE_H = 15, 16.5   # the API only returns the latest 1,000 one-minute candles
+GRADE5M_AGE_H = 24.5
+MOMENTS_MIN = [2, 5, 10, 15, 30, 60]
+RUNNER_MULT = 10
+HORIZON_H = 24
+
+FLUSH_S = 20
+MIN_FREE_GB = 5
+AUDIT_EVERY_DAYS, AUDIT_N = 7, 200
+PRIO = {"grade1m": 0, "trades": 1, "grade5m": 2, "audit": 3}
