@@ -72,7 +72,7 @@ def main():
         text = out.read_text(encoding="utf-8", errors="replace")
         status = [l for l in text.splitlines() if " status " in l]
         print(f"429 log lines: {text.count('http 429')}  thread restarts: {text.count('had stopped')}  "
-              f"job errors: {text.count('error')}")
+              f"real error lines: {sum(1 for l in text.splitlines() if 'error' in l and ' status ' not in l)}")
         if status:
             calls = re.search(r"pump=\{'calls': (\d+)", status[-1])
             start = re.match(r"(\S+ \S+)", text).group(1)
