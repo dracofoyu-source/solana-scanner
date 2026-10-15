@@ -63,7 +63,12 @@ spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from th
        22:25 confirmed: 26.6 coins/call, ~3.3 calls/min. Launch rate varies 12-30/min (~17-40k/day).
 3. [x] Research what's publicly known -> research/notes.md (speed = best public clue; predictable != profitable;
        out-of-sample collapse 0.86 -> 0.46; label from full history; ~1 in 20 alerts must 10x to break even).
-4. [~] Base-rate check. RUN 1 (01:25, 399 random organic coins >= 3 h old, candles): 215 ever traded; 10x from any
+4. [x] Base-rate check DONE. RUN 2 (05:25, candles for 662 candidates of 3,548 organic coins >= 3 h old, median age
+       5.6 h -> lower bound; 24 h not complete): 10x after an alert at 2 min 10 coins = 1 in 350; 5 min 7 = 1 in 500;
+       10 min 6 = 1 in 590; 15 min 3 = 1 in 1,200; 30 min 3; 60 min 2 = 1 in 1,800. Median time to 10x ~20 min for
+       early alerts, ~3 h for later ones. 11 runner coins, 9 with trades saved. 3 of 11 were separate coins named
+       "Nihilism" -> idea to register later: "name trending across new launches" clue. Results: data/base_rate_run2.txt,
+       data/base_rate_20261015_0525.csv. Earlier notes: RUN 1 (01:25, 399 random organic coins >= 3 h old, candles): 215 ever traded; 10x from any
        alert moment 2-60 min: 0 of 215; 2x: 1.4% (2 min) -> random sampling wastes calls on dead coins.
        DEX SCAN (01:50, spike/dex_scan.py, no network, lower bound because snapshots miss short spikes; many coins
        < 24 h old): 10x after a 3-min alert 6 of 2,322 (0.26%, ~1 in 400); after a 10-min alert 1 of 2,275 (0.04%).
