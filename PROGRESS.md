@@ -38,7 +38,7 @@ card in a shadow root; pop-up "Running now" = biggest 1-hour rise (>= +20%, MC >
 busiest of today's coins (20 slots for coins seen busy in the last 30 min), fresh DexScreener prices (<= 2 calls,
 cached 60 s, single-try, failures remembered 60 s, stale <= 10 min), full CA + Copy CA (says "Copy failed" on failure),
 pump.fun/GMGN links, 5-min change, labelled "Already moving -- not a prediction". /api/running needs header
-X-Runner-Tracker: 1. Owner must click Reload on the extension once.
+X-Runner-Tracker: 1. Owner reloaded the extension ~19:00 and confirmed "it works".
 INCIDENT 16:36-16:41: the first restart stalled ~5 min in a DB upgrade (per-coin subquery over 227k checkpoint rows);
 stopped, fixed test-first (one GROUP BY pass, 0.37 s on a live-DB copy), restarted. The spike covered the launches.
 LESSON: before restarting onto new code, time `Store()` on a backup copy of the live tracker.db.
