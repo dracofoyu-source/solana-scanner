@@ -99,7 +99,7 @@ class Tracker:
         stale = self.dir / "STOP"
         if stale.exists():                                  # left over from an earlier stop: don't exit at once
             stale.unlink()
-        self.store.skip_obsolete("trades", TRADE_AGES_MIN)   # e.g. ages from before the 15 Oct schedule change
+        self.retired = self.store.skip_obsolete("trades", TRADE_AGES_MIN)   # ages from before a schedule change
         n = self.store.requeue_queued()
         hb = self.store.meta_get("heartbeat")
         if hb is not None and now - float(hb) > 120:
@@ -185,7 +185,8 @@ class Tracker:
 
     def run_forever(self):
         now = self.clock()
-        log(f"tracker start pid={os.getpid()} data={self.dir} requeued={self.on_start(now)}")
+        requeued = self.on_start(now)
+        log(f"tracker start pid={os.getpid()} data={self.dir} requeued={requeued} retired={self.retired}")
         (self.dir / "tracker.pid").write_text(str(os.getpid()))
         if self.start_threads:
             for name in ("feed", "snapshotter", "worker"):

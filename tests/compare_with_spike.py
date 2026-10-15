@@ -53,11 +53,11 @@ def main():
     print("\ntracker checkpoints (state: 0 pending, 1 queued, 2 done, 3 skipped, 4 dropped):")
     for kind, state, n in db.execute("SELECT kind, state, COUNT(*) FROM checkpoints GROUP BY kind, state"):
         print(f"  {kind:8} {state}  {n}")
-    print("\ntrade fetches by coin age (done / skipped / dropped; dropped share of fetches that passed the gate):")
-    for age, done, skip, drop in db.execute(
-            "SELECT age_min, SUM(state=2), SUM(state=3), SUM(state=4) FROM checkpoints WHERE kind='trades' "
+    print("\ntrade fetches by coin age (done / skipped / dropped / retired; dropped share of fetches that passed the gate):")
+    for age, done, skip, drop, ret in db.execute(
+            "SELECT age_min, SUM(state=2), SUM(state=3), SUM(state=4), SUM(state=5) FROM checkpoints WHERE kind='trades' "
             "AND due < ? GROUP BY age_min", (t1,)):
-        print(f"  {age:4.0f} min  {done:6} / {skip:6} / {drop:6}   dropped {drop / max(1, done + drop) * 100:4.1f}%")
+        print(f"  {age:4.0f} min  {done:6} / {skip:6} / {drop:6} / {ret:6}   dropped {drop / max(1, done + drop) * 100:4.1f}%")
     n, oldest = db.execute("SELECT COUNT(*), MIN(due) FROM checkpoints WHERE kind IN ('grade1m','grade5m') "
                            "AND state IN (0,1) AND due <= ?", (time.time(),)).fetchone()
     print(f"\ngrading backlog: {n}" + (f" (oldest {(time.time() - oldest) / 60:.0f} min)" if n else ""))

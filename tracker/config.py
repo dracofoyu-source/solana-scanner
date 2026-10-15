@@ -24,7 +24,10 @@ TRADE_DELAY_S = 40                # trade fetch runs after that age's snapshot h
 TRADE_GATE_M5_TXNS = 30           # 15 Oct data: all 11 runners had >= 35 trades/5 min at age 3 min
 TRADE_MAX_PAGES = 40              # 100 trades a page, newest first
 TRADE_DEADLINE_S = {10: 900, 60: 1800}
-EARLY_FAKE_SAMPLE_PCT = 20        # also grab 1 in 5 coins that were busy earlier but are quiet at 10 min
+EARLY_FAKE_SAMPLE_PCT = 10        # also grab 1 in 10 coins that were busy earlier but are quiet at 10 min
+TRADE_RETRY_S = 60                # a failed grab is retried a minute later (its deadline still applies)
+# Budget (owner 15 Oct, replay of 6,960 coins): copycat instant coins skipped, 1-in-10 sample, 60-min top-up only
+# for coins still busy -> ~19.7 pump.fun calls/min incl. grading; under load the 60-min top-ups drop first.
 
 INSTANT_SOL = 80                  # creator bought (almost) the whole 85-SOL curve in the launch transaction
 INSTANT_MIGRATE_S = 5

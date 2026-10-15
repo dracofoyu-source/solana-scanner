@@ -3,7 +3,8 @@ import hashlib
 import time
 from datetime import datetime
 
-from tracker.config import EARLY_FAKE_SAMPLE_PCT, PUMP_TRADES, TRADE_GATE_M5_TXNS, TRADE_MAX_PAGES
+from tracker.config import (EARLY_FAKE_SAMPLE_PCT, PUMP_TRADES, TRADE_AGES_MIN, TRADE_GATE_M5_TXNS, TRADE_MAX_PAGES,
+                            TRADE_RETRY_S)
 
 PROGRAM = {"pump": "c", "pump_amm": "a", "pump-amm": "a"}     # c = bonding curve, a = PumpSwap after graduation
 
@@ -21,27 +22,32 @@ def slot_key(slot_index_id):
 
 
 def in_sample(mint):
-    """A fixed ~1-in-5 sample of coins (same answer every time for the same coin)."""
+    """A fixed ~1-in-10 sample of coins (same answer every time for the same coin)."""
     return int(hashlib.sha1(mint.encode()).hexdigest(), 16) % 100 < EARLY_FAKE_SAMPLE_PCT
 
 
-def fetch_reason(coin):
-    """Why this coin's trades are worth a download now, or None. Saved with the trades, so the lab can tell
-    busy coins from the 'early fake' comparison sample."""
+def fetch_reason(coin, age_min=TRADE_AGES_MIN[0]):
+    """Why this coin's trades are worth a download at this age, or None. Saved with the trades, so the lab can
+    tell busy coins from the 'early fake' comparison sample.
+
+    10 min (the full grab): busy, organic graduate, or (1 in 10) a coin that was busy earlier but is quiet now.
+    60 min (top-up): only coins still busy, or organic graduates still trading. Copycat instant coins never."""
+    if coin.get("instant"):
+        return None
     m5 = coin.get("last_m5") or 0
+    first = age_min == TRADE_AGES_MIN[0]
     if m5 >= TRADE_GATE_M5_TXNS:
         return "busy"
-    if coin.get("migrated") and not coin.get("instant"):
+    if coin.get("migrated") and (first or m5 > 0):
         return "graduated"
-    if (coin.get("trade_fetches") or 0) > 0 and m5 > 0:
-        return "tracked"
-    if (coin.get("peak_m5") or 0) >= TRADE_GATE_M5_TXNS and in_sample(coin.get("mint") or ""):
+    if (first and not coin.get("trade_fetches") and (coin.get("peak_m5") or 0) >= TRADE_GATE_M5_TXNS
+            and in_sample(coin.get("mint") or "")):
         return "sample"                                # busy earlier, quiet now: a fake start to compare against
     return None
 
 
-def gate(coin):
-    return fetch_reason(coin) is not None
+def gate(coin, age_min=TRADE_AGES_MIN[0]):
+    return fetch_reason(coin, age_min) is not None
 
 
 def fetch_new_trades(http, mint, last_slot, max_pages=TRADE_MAX_PAGES):
@@ -88,7 +94,7 @@ def save_trades(store, mint, age_min, trades, complete, pages, now, why=None):
 
 def trade_job(store, http, mint, age_min):
     c = store.coin(mint)
-    why = fetch_reason(c) if c else None
+    why = fetch_reason(c, age_min) if c else None
     if why is None:
         store.finish(mint, "trades", age_min, 3)
         return
@@ -97,8 +103,8 @@ def trade_job(store, http, mint, age_min):
         return
     trades, complete, pages = fetch_new_trades(http, mint, c["last_slot"])
     if not complete and pages < TRADE_MAX_PAGES:
-        # a page failed: saving the newer part would move last_slot past trades we never got
-        store.finish(mint, "trades", age_min, 4)
+        # a page failed: saving the newer part would move last_slot past trades we never got -> retry the whole grab
+        store.reschedule(mint, "trades", age_min, store.clock() + TRADE_RETRY_S)
         return
     save_trades(store, mint, age_min, trades, complete, pages, time.time(), why=why)
     store.finish(mint, "trades", age_min, 2)

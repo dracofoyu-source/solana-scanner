@@ -150,6 +150,9 @@ def test_old_db_gets_new_column():
     old.execute("CREATE TABLE coins(mint TEXT PRIMARY KEY, created REAL, last_m5 INTEGER)")
     old.execute("INSERT INTO coins VALUES('m', 1.0, 7)"); old.commit(); old.close()
     s = Store(pathlib.Path(d.name))
+    assert s.coin("m")["peak_m5"] == 7               # seeded from the last snapshot so the early peak isn't lost
+    s.close()
+    s = Store(pathlib.Path(d.name))                  # second start: nothing to add, values kept
     s.update_coin("m", peak_m5=9)
     assert s.coin("m")["peak_m5"] == 9 and s.coin("m")["last_m5"] == 7
     s.close()
@@ -161,7 +164,7 @@ def test_skip_obsolete_ages():
         s.schedule("m", "trades", a, a * 60.0)
     s.take_due("trades", 200.0, 10)                        # ages 2 left "queued"
     assert s.skip_obsolete("trades", [10, 60]) == 2
-    assert dict(s.db.execute("SELECT age_min, state FROM checkpoints").fetchall()) == {2: 3, 5: 3, 10: 0, 60: 0}
+    assert dict(s.db.execute("SELECT age_min, state FROM checkpoints").fetchall()) == {2: 5, 5: 5, 10: 0, 60: 0}
     s.close()
 
 
