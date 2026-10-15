@@ -7,6 +7,7 @@ The database is opened read-only per request; with WAL, the tracker's writes nev
 import json
 import re
 import socket
+import sys
 import sqlite3
 import threading
 import time
@@ -23,6 +24,15 @@ class _Server(ThreadingHTTPServer):
     # http.server sets SO_REUSEADDR, which on Windows lets a second program bind a port already in use.
     allow_reuse_address = False
     daemon_threads = True
+    log = staticmethod(print)
+
+    def handle_error(self, request, client_address):
+        """A browser dropping a connection is normal: say nothing. Anything else: one log line, no traceback
+        (stderr goes to tracker.err, which the health check watches for real crashes)."""
+        e = sys.exc_info()[1]
+        if isinstance(e, (ConnectionError, TimeoutError)):
+            return
+        self.log(f"api request error {type(e).__name__}: {str(e)[:150]}")
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):          # Windows: refuse to share the port
@@ -56,11 +66,16 @@ def coin_info(db_path, mint, now):
         if c is None:
             return {"known": False, "mint": mint}
         c = dict(c)
-        snaps = db.execute("SELECT COUNT(*) FROM checkpoints WHERE mint=? AND kind='dex' AND state=2",
-                           (mint,)).fetchone()[0]
+        snaps = c.get("snaps")
+        if not snaps:                                  # older database without the counter
+            snaps = db.execute("SELECT COUNT(*) FROM checkpoints WHERE mint=? AND kind='dex' AND state=2",
+                               (mint,)).fetchone()[0]
+        rows = db.execute("SELECT * FROM grades WHERE mint=? ORDER BY audit, moment", (mint,)).fetchall()
+        normal = [g for g in rows if not g["audit"]]
         grades = [{"moment": g["moment"], "runner": bool(g["runner"]), "mins_to_10x": g["mins_to_10x"],
-                   "peak_x": round(g["peak"] / g["entry"], 2) if g["entry"] else None, "p24": g["p24"]}
-                  for g in db.execute("SELECT * FROM grades WHERE mint=? AND audit=0 ORDER BY moment", (mint,))]
+                   "peak_x": round(g["peak"] / g["entry"], 2) if g["entry"] else None, "p24": g["p24"],
+                   "audit": bool(g["audit"])}
+                  for g in (normal or rows)]           # weekly spot-check grades only when there's nothing else
     finally:
         db.close()
     return {"known": True, "mint": mint, "name": c.get("name"), "symbol": c.get("symbol"), "created": c["created"],
@@ -71,7 +86,7 @@ def coin_info(db_path, mint, now):
             "grades": grades}
 
 
-def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None):
+def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, log=print):
     stats = stats if stats is not None else {"requests": 0}
 
     class Handler(BaseHTTPRequestHandler):
@@ -84,15 +99,22 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None):
             self.end_headers()
             self.wfile.write(data)
 
+        def _host_ok(self):
+            # DNS rebinding: a web page can point its own name at 127.0.0.1 -- only accept our own address.
+            port = self.server.server_address[1]
+            return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
         def do_GET(self):  # noqa: N802 -- http.server's naming
             stats["requests"] = stats.get("requests", 0) + 1
+            if not self._host_ok():
+                return self._send(403, {"error": "forbidden"})
             path = urlsplit(self.path).path
             try:
                 if path == "/api/status":
                     return self._send(200, status_info(db_path, clock()))
                 if path.startswith("/api/coin/"):
                     mint = path[len("/api/coin/"):]
-                    if not MINT_RE.match(mint):
+                    if not MINT_RE.fullmatch(mint):
                         return self._send(400, {"error": "not a Solana coin address"})
                     return self._send(200, coin_info(db_path, mint, clock()))
                 return self._send(404, {"error": "unknown path"})
@@ -107,7 +129,9 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None):
         def log_message(self, *args):       # keep the tracker's log clean
             pass
 
-    return _Server((host, port), Handler)
+    server = _Server((host, port), Handler)
+    server.log = log
+    return server
 
 
 class ApiThread(threading.Thread):
@@ -124,7 +148,7 @@ class ApiThread(threading.Thread):
         failing = False
         while not self.stop.is_set():
             try:
-                server = make_server(self.db_path, self.port_wanted, stats=self.stats)
+                server = make_server(self.db_path, self.port_wanted, stats=self.stats, log=self.log)
             except OSError as e:
                 self.stats["bind_failures"] += 1
                 if not failing:

@@ -35,6 +35,7 @@ def apply_snapshot(store, mint, age_min, pairs, now):
         return
     fields = {"last_m5": _txns(pairs, "m5"), "last_h1": _txns(pairs, "h1"), "last_snap": now}
     fields["peak_m5"] = max(coin.get("peak_m5") or 0, fields["last_m5"])      # busiest 5 minutes seen so far
+    fields["snaps"] = (coin.get("snaps") or 0) + 1         # durable: checkpoint rows are pruned after 2 days
     mc = max(((p.get("mc") or p.get("fdv") or 0) for p in pairs), default=0)
     if mc:
         lo = coin["snap_lo_mc"]

@@ -149,4 +149,13 @@ def test_peak_m5_kept():
     s.close()
 
 
+
+def test_snapshot_counter():
+    d, s = mk()
+    apply_snapshot(s, "m", 1, [pair(3000, m5=4)], 60.0)
+    apply_snapshot(s, "m", 3, [], 180.0)                       # an empty answer is still a snapshot taken
+    assert s.coin("m")["snaps"] == 2
+    s.close()
+
+
 if __name__ == "__main__": run(globals())

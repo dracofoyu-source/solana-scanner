@@ -3,6 +3,12 @@
 (() => {
   const BOX_ID = "runner-tracker-box";
   let current = null;
+  const timers = [];
+
+  function reloaded() {                           // the extension was updated/reloaded: this page's copy is orphaned
+    timers.forEach(clearInterval);
+    render(boxLines({ reloaded: true }));
+  }
 
   function render(lines) {
     let box = document.getElementById(BOX_ID);
@@ -32,6 +38,7 @@
 
   function refresh() {
     if (!current) return;
+    if (!chrome.runtime || !chrome.runtime.id) return reloaded();
     const mint = current;
     try {
       chrome.runtime.sendMessage({ type: "coin", mint }, (resp) => {
@@ -39,7 +46,7 @@
         if (mint === current) render(boxLines(resp));
       });
     } catch (e) {
-      render(boxLines({ ok: false }));             // extension was reloaded: this page needs a refresh
+      reloaded();
     }
   }
 
@@ -57,6 +64,5 @@
   }
 
   check();
-  setInterval(check, 1000);
-  setInterval(refresh, 30000);
+  timers.push(setInterval(check, 1000), setInterval(refresh, 30000));
 })();

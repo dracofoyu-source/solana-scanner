@@ -11,17 +11,21 @@ function gradeLine(c) {
   if (c.graded === 2) return "24 h grade: history incomplete";
   if (c.graded === 1) {
     if (!c.grades.length) return "24 h grade: never traded";
+    const what = c.grades.every((g) => g.audit) ? "24 h spot-check grade" : "24 h grade";
     const ran = c.grades.find((g) => g.runner);
     if (ran) {
-      return `24 h grade: ran 10x after the ${ran.moment}-min mark, in ${Math.round(ran.mins_to_10x)} min (best ${ran.peak_x}x)`;
+      return `${what}: ran 10x after the ${ran.moment}-min mark, in ${Math.round(ran.mins_to_10x)} min (best ${ran.peak_x}x)`;
     }
     const g = c.grades[0];
-    return `24 h grade: no 10x (best ${g.peak_x}x after the ${g.moment}-min mark)`;
+    return `${what}: no 10x (best ${g.peak_x}x after the ${g.moment}-min mark)`;
   }
-  return c.age_min > 26 * 60 ? "24 h grade: not graded (it stayed quiet)" : "24 h grade: comes 25.5 h after launch";
+  if (c.age_min <= 26 * 60) return "24 h grade: comes 25.5 h after launch";
+  // graduated or busy coins are graded (retries run until 80 h); only coins that never did anything are skipped
+  return c.graduated_at || c.trades_saved > 0 ? "24 h grade: not done yet" : "24 h grade: not graded (it stayed quiet)";
 }
 
 function boxLines(resp) {
+  if (resp && resp.reloaded) return ["Extension was updated -- refresh this page"];
   if (!resp || !resp.ok) return ["Tracker not running"];
   const c = resp.data;
   if (!c || !c.known) {

@@ -20,7 +20,7 @@ COIN_TYPES = {"mint": "TEXT PRIMARY KEY", "created": "REAL", "creator": "TEXT", 
               "migrated": "REAL", "dead": "INTEGER DEFAULT 0", "last_m5": "INTEGER", "last_h1": "INTEGER",
               "last_snap": "REAL", "snap_lo_mc": "REAL", "x2_seen": "INTEGER DEFAULT 0", "last_slot": "INTEGER",
               "trade_fetches": "INTEGER DEFAULT 0", "trades_saved": "INTEGER DEFAULT 0", "graded": "INTEGER DEFAULT 0",
-              "source": "TEXT DEFAULT 'live'", "peak_m5": "INTEGER"}
+              "source": "TEXT DEFAULT 'live'", "peak_m5": "INTEGER", "snaps": "INTEGER DEFAULT 0"}
 COIN_COLS = tuple(COIN_TYPES)
 GRADE_COLS = ("alertable", "entry", "peak", "runner", "mins_to_10x", "dip", "p24", "coarse", "graduated", "instant",
               "audit")
@@ -60,6 +60,9 @@ class Store:
                 self.db.execute(f"ALTER TABLE coins ADD COLUMN {col} {typ}")
                 if col == "peak_m5" and "last_m5" in have:  # best guess so far, so young coins keep their early peak
                     self.db.execute("UPDATE coins SET peak_m5=last_m5")
+                if col == "snaps":                           # count what the (not yet pruned) checkpoints still show
+                    self.db.execute("UPDATE coins SET snaps=(SELECT COUNT(*) FROM checkpoints k WHERE k.mint=coins.mint "
+                                    "AND k.kind='dex' AND k.state=2)")
         self.db.execute("CREATE INDEX IF NOT EXISTS coins_created ON coins(created)")
         self.buf = {}
 

@@ -168,4 +168,20 @@ def test_skip_obsolete_ages():
     s.close()
 
 
+
+def test_new_snaps_column_seeded_from_checkpoints():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    old = sqlite3.connect(pathlib.Path(d.name) / "tracker.db")
+    old.execute("CREATE TABLE coins(mint TEXT PRIMARY KEY, created REAL, last_m5 INTEGER)")
+    old.execute("CREATE TABLE checkpoints(mint TEXT, kind TEXT, age_min REAL, due REAL, deadline REAL, state INTEGER DEFAULT 0, "
+                "PRIMARY KEY(mint, kind, age_min))")
+    old.execute("INSERT INTO coins VALUES('m', 1.0, 7)")
+    old.executemany("INSERT INTO checkpoints(mint, kind, age_min, due, state) VALUES('m','dex',?,?,?)",
+                    [(1, 60.0, 2), (3, 180.0, 2), (5, 300.0, 0)])
+    old.commit(); old.close()
+    s = Store(pathlib.Path(d.name))
+    assert s.coin("m")["snaps"] == 2
+    s.close()
+
+
 if __name__ == "__main__": run(globals())

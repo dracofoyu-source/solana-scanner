@@ -45,6 +45,9 @@ test("incomplete, never traded, stayed quiet", () => {
   assert.ok(boxLines({ ok: true, data: { ...base, graded: 2, age_min: 1600 } }).includes("24 h grade: history incomplete"));
   assert.ok(boxLines({ ok: true, data: { ...base, graded: 1, age_min: 1600, grades: [] } }).includes("24 h grade: never traded"));
   assert.ok(boxLines({ ok: true, data: { ...base, graded: 0, age_min: 1600 } }).includes("24 h grade: not graded (it stayed quiet)"));
+  // a coin that is a grading candidate (graduated / trades saved) but isn't graded yet must not say "stayed quiet"
+  assert.ok(boxLines({ ok: true, data: { ...base, graded: 0, age_min: 1600, graduated_at: 1240 } }).includes("24 h grade: not done yet"));
+  assert.ok(boxLines({ ok: true, data: { ...base, graded: 0, age_min: 1600, trades_saved: 300 } }).includes("24 h grade: not done yet"));
   assert.ok(boxLines({ ok: true, data: { ...base, age_min: 3 * 24 * 60 } }).includes("Launched 3 days ago"));
 });
 
@@ -57,4 +60,14 @@ test("pop-up status lines", () => {
       last_launch: 1000, now: 1090 } }),
     ["Tracker is running", "Coins in the last hour: 1300", "Coins in the last 24 h: 8800",
      "Coins recorded in total: 9000", "Last launch seen: 2 min ago"]);
+});
+
+test("spot-check (audit) grades are labelled as such", () => {
+  const audited = { ...base, age_min: 2400, graded: 1, grades: [
+    { moment: 2, runner: false, mins_to_10x: null, peak_x: 3, p24: 0.2, audit: true }] };
+  assert.ok(boxLines({ ok: true, data: audited }).includes("24 h spot-check grade: no 10x (best 3x after the 2-min mark)"));
+});
+
+test("extension updated: tell the owner to refresh, not that the tracker stopped", () => {
+  assert.deepStrictEqual(boxLines({ ok: false, reloaded: true }), ["Extension was updated -- refresh this page"]);
 });
