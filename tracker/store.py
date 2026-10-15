@@ -60,11 +60,15 @@ class Store:
                 self.db.execute(f"ALTER TABLE coins ADD COLUMN {col} {typ}")
                 if col == "peak_m5" and "last_m5" in have:  # best guess so far, so young coins keep their early peak
                     self.db.execute("UPDATE coins SET peak_m5=last_m5")
-                if col == "snaps":                           # count what the (not yet pruned) checkpoints still show
-                    self.db.execute("UPDATE coins SET snaps=(SELECT COUNT(*) FROM checkpoints k WHERE k.mint=coins.mint "
-                                    "AND k.kind='dex' AND k.state=2)")
         self.db.execute("CREATE INDEX IF NOT EXISTS coins_created ON coins(created)")
         self.buf = {}
+        if self.meta_get("snaps_seeded") is None:
+            # One pass over the done snapshots (a per-coin subquery took minutes on the live DB and stalled the
+            # start-up); runs once, also when an earlier start added the column but was stopped mid-seeding.
+            counts = self.db.execute("SELECT mint, COUNT(*) FROM checkpoints WHERE kind='dex' AND state=2 "
+                                     "GROUP BY mint").fetchall()
+            self._many("UPDATE coins SET snaps=? WHERE mint=?", [(n, m) for m, n in counts])
+            self.meta_set("snaps_seeded", 1)
 
     def _many(self, sql, rows):
         """executemany in one transaction; a failure rolls back so the connection isn't left mid-transaction."""

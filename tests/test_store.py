@@ -3,6 +3,7 @@ import gzip
 import json
 import sqlite3
 import tempfile
+import time
 from datetime import datetime, timezone
 from tests._t import run
 from tracker.store import Store
@@ -181,6 +182,45 @@ def test_new_snaps_column_seeded_from_checkpoints():
     old.commit(); old.close()
     s = Store(pathlib.Path(d.name))
     assert s.coin("m")["snaps"] == 2
+    s.close()
+
+
+
+def _old_db(path, coins, per_coin):
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE coins(mint TEXT PRIMARY KEY, created REAL, last_m5 INTEGER)")
+    old.execute("CREATE TABLE checkpoints(mint TEXT, kind TEXT, age_min REAL, due REAL, deadline REAL, state INTEGER DEFAULT 0, "
+                "PRIMARY KEY(mint, kind, age_min))")
+    old.execute("CREATE INDEX ck_due ON checkpoints(kind, state, due)")
+    old.executemany("INSERT INTO coins VALUES(?, 1.0, 0)", [(f"c{i}",) for i in range(coins)])
+    old.executemany("INSERT INTO checkpoints(mint, kind, age_min, due, state) VALUES(?, 'dex', ?, ?, 2)",
+                    [(f"c{i}", a, float(i * 100 + a)) for i in range(coins) for a in range(per_coin)])
+    old.commit(); old.close()
+
+
+def test_snaps_seeding_is_fast_on_a_real_sized_db():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    _old_db(pathlib.Path(d.name) / "tracker.db", 3000, 50)          # 150,000 checkpoint rows, like the live DB
+    t = time.time()
+    s = Store(pathlib.Path(d.name))
+    took = time.time() - t
+    assert s.coin("c7")["snaps"] == 50
+    assert took < 3, f"upgrade took {took:.1f}s"
+    s.close()
+
+
+def test_snaps_seeded_once_even_if_column_already_exists():
+    # the live DB got the column, then the slow seeding was interrupted: seed on the next start, then never again
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    _old_db(pathlib.Path(d.name) / "tracker.db", 3, 4)
+    raw = sqlite3.connect(pathlib.Path(d.name) / "tracker.db")
+    raw.execute("ALTER TABLE coins ADD COLUMN snaps INTEGER DEFAULT 0"); raw.commit(); raw.close()
+    s = Store(pathlib.Path(d.name))
+    assert s.coin("c1")["snaps"] == 4
+    s.update_coin("c1", snaps=9)                                     # live counting continues
+    s.close()
+    s = Store(pathlib.Path(d.name))
+    assert s.coin("c1")["snaps"] == 9                                # not re-seeded
     s.close()
 
 
