@@ -88,7 +88,10 @@ spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from th
 5. [x] Draft design + 7 AM questions -> DESIGN-DRAFT.md (update its numbers with step 4 results).
 Session jobs (15 Oct 06:00): one-shot 5f8dca26 at 07:02 asks the 7 AM questions; aac21480 hourly at :47 = recorder
 health only (no questions). The old half-hourly auto-continue ce170b05 was deleted.
-6. [x] Questions asked + answered (~06:30). NEXT: present the design in sections -> approval -> written spec
+6. [x] Questions asked + answered (~06:30). Design parts 1-3 approved (owner: tracker NEVER trades; work only on the
+       tracker; add a Chrome/Edge extension = card + extension). Spec written:
+       docs/superpowers/specs/2026-10-15-solana-runner-tracker-design.md -> waiting for the owner's read/OK, then
+       writing-plans (phase 1 = data foundation). NEXT: present the design in sections -> approval -> written spec
        (docs/superpowers/specs/) -> owner review -> writing-plans.
    Old note: 7 AM: tell the owner what ran overnight (recorder = spike, easy to stop/delete), ask the questions one at a
        time, present the design.

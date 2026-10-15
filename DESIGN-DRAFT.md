@@ -1,3 +1,5 @@
+> **Replaced on 15 Oct 2026 by `docs/superpowers/specs/2026-10-15-solana-runner-tracker-design.md`.** Kept for history.
+
 # Solana runner scanner — DRAFT design (for the owner's review at 7 AM, 15 Oct 2026)
 
 Status: **draft, not approved.** Only the overnight recorder (a test run, `spike/recorder.py`) exists. After you
