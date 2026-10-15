@@ -1,8 +1,9 @@
 """Incremental trade saver: newest-first pages from pump.fun, stopping at the last trade already saved."""
+import hashlib
 import time
 from datetime import datetime
 
-from tracker.config import PUMP_TRADES, TRADE_GATE_M5_TXNS, TRADE_MAX_PAGES
+from tracker.config import EARLY_FAKE_SAMPLE_PCT, PUMP_TRADES, TRADE_GATE_M5_TXNS, TRADE_MAX_PAGES
 
 PROGRAM = {"pump": "c", "pump_amm": "a", "pump-amm": "a"}     # c = bonding curve, a = PumpSwap after graduation
 
@@ -19,11 +20,28 @@ def slot_key(slot_index_id):
     return int((slot_index_id or "0")[:18])
 
 
-def gate(coin):
+def in_sample(mint):
+    """A fixed ~1-in-5 sample of coins (same answer every time for the same coin)."""
+    return int(hashlib.sha1(mint.encode()).hexdigest(), 16) % 100 < EARLY_FAKE_SAMPLE_PCT
+
+
+def fetch_reason(coin):
+    """Why this coin's trades are worth a download now, or None. Saved with the trades, so the lab can tell
+    busy coins from the 'early fake' comparison sample."""
     m5 = coin.get("last_m5") or 0
-    return (m5 >= TRADE_GATE_M5_TXNS
-            or bool(coin.get("migrated") and not coin.get("instant"))
-            or ((coin.get("trade_fetches") or 0) > 0 and m5 > 0))
+    if m5 >= TRADE_GATE_M5_TXNS:
+        return "busy"
+    if coin.get("migrated") and not coin.get("instant"):
+        return "graduated"
+    if (coin.get("trade_fetches") or 0) > 0 and m5 > 0:
+        return "tracked"
+    if (coin.get("peak_m5") or 0) >= TRADE_GATE_M5_TXNS and in_sample(coin.get("mint") or ""):
+        return "sample"                                # busy earlier, quiet now: a fake start to compare against
+    return None
+
+
+def gate(coin):
+    return fetch_reason(coin) is not None
 
 
 def fetch_new_trades(http, mint, last_slot, max_pages=TRADE_MAX_PAGES):
@@ -53,14 +71,14 @@ def _ts(iso):
     return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp())
 
 
-def save_trades(store, mint, age_min, trades, complete, pages, now):
+def save_trades(store, mint, age_min, trades, complete, pages, now, why=None):
     ids = store.wallet_ids([t.get("userAddress") or "" for t in trades])
     rows = [[_ts(t["timestamp"]), wid, "b" if t.get("type") == "buy" else "s", float(t.get("amountSol") or 0),
              float(t.get("baseAmount") or 0), float(t.get("priceSol") or 0),
              program_code(t.get("program")), slot_key(t.get("slotIndexId"))]
             for t, wid in zip(trades, ids)]
     store.append("trades", {"mint": mint, "age": age_min, "fetched": now, "pages": pages, "complete": complete,
-                            "new": rows}, now)
+                            "why": why, "new": rows}, now)
     c = store.coin(mint) or {}
     last = max([c.get("last_slot") or 0] + [r[7] for r in rows]) or None
     store.update_coin(mint, last_slot=last, trade_fetches=(c.get("trade_fetches") or 0) + 1,
@@ -70,7 +88,8 @@ def save_trades(store, mint, age_min, trades, complete, pages, now):
 
 def trade_job(store, http, mint, age_min):
     c = store.coin(mint)
-    if c is None or not gate(c):
+    why = fetch_reason(c) if c else None
+    if why is None:
         store.finish(mint, "trades", age_min, 3)
         return
     if not store.disk_ok():
@@ -81,5 +100,5 @@ def trade_job(store, http, mint, age_min):
         # a page failed: saving the newer part would move last_slot past trades we never got
         store.finish(mint, "trades", age_min, 4)
         return
-    save_trades(store, mint, age_min, trades, complete, pages, time.time())
+    save_trades(store, mint, age_min, trades, complete, pages, time.time(), why=why)
     store.finish(mint, "trades", age_min, 2)

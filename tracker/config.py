@@ -19,11 +19,12 @@ SNAPSHOT_AGES_MIN = [1, 2, 3, 5, 10, 15, 30, 60, 120, 240, 480, 1440]
 BATCH_WAIT_S = 20                 # a DexScreener batch waits at most this long to fill up to 30 coins
 DEAD_AT_MIN, DEAD_H1_TXNS = 60, 5  # at 60 min, < 5 trades in the last hour = dead: no later snapshots
 
-TRADE_AGES_MIN = [2, 5, 10, 15, 30, 60]
+TRADE_AGES_MIN = [10, 60]          # owner 15 Oct: one full grab at 10 min (6% of coins still busy, all 11 runners)
 TRADE_DELAY_S = 40                # trade fetch runs after that age's snapshot has had time to land
 TRADE_GATE_M5_TXNS = 30           # 15 Oct data: all 11 runners had >= 35 trades/5 min at age 3 min
 TRADE_MAX_PAGES = 40              # 100 trades a page, newest first
-TRADE_DEADLINE_S = {2: 300, 5: 300, 10: 300, 15: 300, 30: 900, 60: 900}
+TRADE_DEADLINE_S = {10: 900, 60: 1800}
+EARLY_FAKE_SAMPLE_PCT = 20        # also grab 1 in 5 coins that were busy earlier but are quiet at 10 min
 
 INSTANT_SOL = 80                  # creator bought (almost) the whole 85-SOL curve in the launch transaction
 INSTANT_MIGRATE_S = 5

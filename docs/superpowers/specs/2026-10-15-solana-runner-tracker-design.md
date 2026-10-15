@@ -61,6 +61,12 @@ offline lab scripts. Pieces (each a module with one job, testable on its own):
 | `extension/` | Chrome/Edge Manifest V3 extension | api |
 | Candle card | Small owner-only card in Candle's `dashboard.py` (bot repo), filled from the tracker API | api |
 
+**Changed 15 Oct (owner, after the side-by-side mid-check):** fetching at 2/5/10/15/30/60 min overloaded pump.fun's
+budget (39-100% of fetches expired). Trades are now fetched ONCE at 10 min (the coin's full history from launch;
+~6% of coins are still busy then, including all 11 overnight runners) plus a 60-min top-up for coins still trading,
+plus a fixed 1-in-5 sample of "early fakes" (busy earlier, quiet at 10 min). Each saved fetch records its reason
+(busy / graduated / tracked / sample). Live 2-5 min data for alerts comes from the paid shortlist feed (stage 3).
+
 **Trade-saver gate** (keeps pump.fun <= 20/min): a coin gets trade fetches at age A only if its newest DexScreener
 snapshot shows >= 10 trades in the last 5 min, or it graduated organically, or it is already being tracked and had
 trades since the last fetch. Younger coins first. Thresholds are settings; the lab measures how many runners the gate

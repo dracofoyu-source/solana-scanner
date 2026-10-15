@@ -4,7 +4,7 @@ import json
 import tempfile
 from tests._t import run
 from tracker.store import Store
-from tracker.trades import fetch_new_trades, gate, program_code, save_trades, slot_key, trade_job
+from tracker.trades import fetch_new_trades, fetch_reason, gate, in_sample, program_code, save_trades, slot_key, trade_job
 
 
 def tr(slot, wallet="W", side="buy", ts=1792030000):
@@ -147,6 +147,36 @@ def test_program_codes():
 
 def test_gate_threshold_is_30():
     assert gate(coin(last_m5=29)) is False and gate(coin(last_m5=30)) is True
+
+
+
+def test_fetch_reason_cases():
+    inside = next(f"s{i}" for i in range(1000) if in_sample(f"s{i}"))
+    outside = next(f"s{i}" for i in range(1000) if not in_sample(f"s{i}"))
+    assert fetch_reason(coin(mint="x", last_m5=40)) == "busy"
+    assert fetch_reason(coin(mint="x", migrated=5.0)) == "graduated"
+    assert fetch_reason(coin(mint="x", trade_fetches=1, last_m5=2)) == "tracked"
+    assert fetch_reason(coin(mint=inside, peak_m5=60, last_m5=4)) == "sample"      # busy earlier, quiet now
+    assert fetch_reason(coin(mint=outside, peak_m5=60, last_m5=4)) is None
+    assert fetch_reason(coin(mint=inside, peak_m5=12, last_m5=4)) is None          # never busy: not a fake start
+    assert fetch_reason(coin(mint="x", last_m5=3)) is None
+
+
+def test_sample_is_about_one_in_five_and_stable():
+    share = sum(in_sample(f"mint{i}") for i in range(5000)) / 5000
+    assert 0.17 < share < 0.23
+    assert in_sample("mint7") == in_sample("mint7")
+
+
+def test_trade_job_tags_reason():
+    d, s = mk(clock=lambda: 1792030000.0)
+    s.update_coin("m", last_m5=50)
+    s.schedule("m", "trades", 10, 1.0)
+    trade_job(s, PagedHttp([([tr(3), tr(2)], False)]), "m", 10)
+    s.flush()
+    row = json.loads(gzip.open(next((pathlib.Path(d.name) / "trades").glob("*.gz")), "rt").readline())
+    assert row["why"] == "busy" and row["age"] == 10
+    s.close()
 
 
 if __name__ == "__main__": run(globals())

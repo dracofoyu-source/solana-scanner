@@ -139,4 +139,14 @@ def test_success_writes_rows_and_finishes():
     s.close()
 
 
+
+def test_peak_m5_kept():
+    d, s = mk()
+    apply_snapshot(s, "m", 3, [pair(3000, m5=40)], 180.0)
+    apply_snapshot(s, "m", 10, [pair(2000, m5=3)], 600.0)
+    c = s.coin("m")
+    assert (c["last_m5"], c["peak_m5"]) == (3, 40)
+    s.close()
+
+
 if __name__ == "__main__": run(globals())
