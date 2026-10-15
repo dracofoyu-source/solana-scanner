@@ -1,0 +1,49 @@
+# Solana runner scanner — progress (resume from here)
+
+## >>> RESUME HERE <<<
+Owner, 14 Oct 2026 ~21:20 EDT: "scan solana coins ... a coin tracking bot that scans coins and tries to predict future
+runners. You can take as long as you want, even months." Then: "ill be going to sleep so ask questions at 7am".
+
+**Decisions so far (owner, 14 Oct):**
+- Purpose: **"Prove it and alert me"** — record coins, test predictions honestly on unseen coins, alert the owner.
+  The alert log itself is the forward test (each alert frozen at send time, graded later).
+- Runner = **10x within 24 h after the alert**, measured from a price a buyer could really get a bit after the alert.
+
+**Process (brainstorming skill, architectural path):** questions → approaches → design → written spec → owner review →
+writing-plans. NOTHING beyond the spike recorder is built until the owner approves the design + spec.
+Owner is new to coding: plain-language choices, no TODO(human) code asks. Questions wait until 7 AM.
+
+**Running now:** `spike/recorder.py` (started 14 Oct 21:36 EDT, hidden; real pid in spike/recorder.pid; log
+spike/recorder.out). Watch-only, no wallet. Restart command (PowerShell, from this folder):
+`Start-Process python -ArgumentList '-u','spike\recorder.py' -WindowStyle Hidden -RedirectStandardOutput spike\recorder.out -RedirectStandardError spike\recorder.err`
+(rename the old .out first). It rebuilds pending snapshots from the last 25 h of events on start.
+
+## Data source facts (probed 14 Oct)
+- PumpPortal websocket `wss://pumpportal.fun/api/data`: subscribeNewToken + subscribeMigration are FREE (creator wallet,
+  initial buy, name/symbol/metadata uri, curve state). Per-coin trade streams need an API key funded with >= 0.02 SOL
+  (owner's decision — Claude can't create accounts or move money).
+- ~30 launches/min at night (~40k/day); only ~20% of mints end in "pump" now; all pool "pump". Migrations -> "pump-amm".
+- pump.fun `swap-api.pump.fun/v2/coins/{mint}/candles?interval=1m&limit<=1000&currency=USD|SOL&createdTs=<ms>` — free
+  1-min OHLCV (returns the latest `limit` candles). `/v2/coins/{mint}/trades?limit=100&cursor=0&minSolAmount=0` — free,
+  newest first, `pagination.nextCursor`/`hasMore`; each trade has wallet, side, SOL, tokens, price, program, tx.
+  Rate limit header: 1,000 requests/min per IP. We use <= 60/min. History stays available -> features can be rebuilt
+  later from trades (only the mint list must be caught live).
+- pump.fun `frontend-api-v3 /coins?...` list is behind a Cloudflare bot check (403) — do NOT bypass.
+- DexScreener `tokens/v1/solana/{<=30 mints}` indexes pump.fun curve pairs from minute 1 (dexId "pumpfun").
+  Shared IP with Candle's bot -> recorder stays <= 15 calls/min.
+- GeckoTerminal works (new_pools, pumpswap pools); slow limits — use only for checks.
+- Disk: C: had 15 GB free (94% used). Recorder writes gzip; stops trade capture below 5 GB free.
+- SOL ~ $104 on 14 Oct.
+
+## Overnight checklist
+1. [x] Probe data sources (above).
+2. [x] Spike recorder running + committed (f67d9c9).
+3. [x] Research what's publicly known -> research/notes.md (speed = best public clue; predictable != profitable;
+       out-of-sample collapse 0.86 -> 0.46; label from full history; ~1 in 20 alerts must 10x to break even).
+4. [ ] Base-rate check: `python spike/base_rate.py 400 3` after ~01:30 EDT and `python spike/base_rate.py 600 6`
+       after ~05:30 (script tested 21:45 on young coins; works). Also: after 22:40 confirm data/trades/ got rows
+       (first coins hit 60 min ~22:37), note file sizes per hour -> MB/day; note graduations among recorded coins
+       (4 of the first 178 graduated within minutes = probably insta-bundled launches; check).
+5. [x] Draft design + 7 AM questions -> DESIGN-DRAFT.md (update its numbers with step 4 results).
+6. [ ] 7 AM: tell the owner what ran overnight (recorder = spike, easy to stop/delete), ask the questions one at a
+       time, present the design.
