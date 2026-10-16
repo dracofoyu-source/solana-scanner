@@ -9,6 +9,7 @@ touches money. Claude never sees your bot token; you paste it into a file yourse
 3. Left menu: **Bot**.
    - Under **Privileged Gateway Intents**, switch ON **Message Content Intent** and click **Save Changes**. The bot
      needs it to see coin addresses in messages.
+   - Switch OFF **Public Bot** and save: otherwise anyone could add your bot to their own server.
    - Click **Reset Token**, then **Copy**. This is the bot's password: never share it, never post it anywhere.
 4. On your PC, make the folder `solana-scanner\discord_bot\secrets` and in it a text file `token.txt`. Paste the token
    as its only line and save. (This folder is never uploaded or shared.)
@@ -16,8 +17,9 @@ touches money. Claude never sees your bot token; you paste it into a file yourse
 ## 2. Invite the bot to your server
 1. Left menu: **OAuth2** -> **URL Generator**.
 2. Scopes: tick **bot**.
-3. Bot permissions: tick **View Channels**, **Send Messages**, **Embed Links**, **Read Message History** and
-   **Manage Messages**. The last one lets it remove coin addresses posted outside #coin-scan.
+3. Bot permissions: tick **View Channels**, **Send Messages**, **Embed Links**, **Read Message History**,
+   **Manage Messages** (to remove coin addresses posted outside #coin-scan) and **Pin Messages** (to pin the two
+   notes).
 4. Open the URL at the bottom, choose your Candle server and click **Authorize**.
 
 ## 3. Channels and the Premium role (in your Discord server)
@@ -31,13 +33,20 @@ touches money. Claude never sees your bot token; you paste it into a file yourse
 
 ## 4. Settings file
 Copy `discord_bot\config.example.json` to `discord_bot\config.json`, then change the names to match your server
-(channel names without the #). `guild` can stay empty while the bot is in only your server.
+EXACTLY, emojis and dashes included (channel names without the #). `guild` can stay empty while the bot is in only
+your server.
+- At start the bot writes a checklist to `data\discord\bot.out` ("channels basic=ok ...").
+- If it can't find your scan channel, scanning and the address guard stay OFF until the name is fixed. That way it
+  never removes addresses in the wrong place.
 
 ## 5. Check, dry run, then live
 In PowerShell, in the `solana-scanner` folder:
 - `python -m discord_bot --check`: every line should say [ok].
 - Dry run: `powershell -ExecutionPolicy Bypass -File start_discord.ps1 -TestChannel`. It posts and scans ONLY in
   `#bot-test`, and removes coin addresses ONLY in `#bot-test-guard`. Your real channels are not touched.
+  - To see the guard work, post a coin address in `#bot-test-guard` from a SECOND Discord account that is not an
+    admin or mod (let it see that channel). The server owner and the exempt roles are never removed.
+  - On your phone, check that the coin address in a post can be copied (it is sent as plain text above each card).
 - When the dry run looks right: `powershell -ExecutionPolicy Bypass -File stop_discord.ps1`, then
   `powershell -ExecutionPolicy Bypass -File start_discord.ps1` (live).
 - Logs: `data\discord\bot.out` (a status line every 10 minutes) and `data\discord\bot.err`.

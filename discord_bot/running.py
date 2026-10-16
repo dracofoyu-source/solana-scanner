@@ -31,6 +31,10 @@ class RunningQueue:
         self.q = [(t, c) for t, c in self.q if c["mint"] != mint]
         self.last_post = now
 
+    def drop(self, mint):
+        """Take a coin off the queue without marking it posted (it no longer qualifies, or nobody has its price)."""
+        self.q = [(t, c) for t, c in self.q if c["mint"] != mint]
+
     def rejected(self, mint, now):
         """Discord refused the post: keep the coin at the front so it is tried again (unless it goes stale)."""
         hit = [(t, c) for t, c in self.q if c["mint"] == mint]

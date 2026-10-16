@@ -32,9 +32,10 @@ class Rules:
     scan_channel: str
     exempt_roles: set = field(default_factory=set)
     bot_channels: set = field(default_factory=set)
+    notice: str = texts.NOTICE_USE_SCAN
 
 
-def decide(msg, rules, scan, known, user_limit, now):
+def decide(msg, rules, scan, known, user_limit, now, note_limit=None):
     """Actions: ("reply", embed) / ("note", text) / ("delete",) / ("notice", text, ttl_s)."""
     if msg.is_dm or msg.is_webhook or msg.is_system or msg.author_is_bot:
         return []
@@ -48,12 +49,13 @@ def decide(msg, rules, scan, known, user_limit, now):
         out = []
         for a in addrs:
             if not user_limit.allow(msg.author_id, now):
-                out.append(("note", texts.NOTE_SCAN_LIMIT))
+                if note_limit is None or note_limit.allow(msg.author_id, now):   # one polite note per minute
+                    out.append(("note", texts.NOTE_SCAN_LIMIT))
                 break
             out.append(("reply", scan(a)))
         return out
     if msg.author_is_owner or msg.role_names & rules.exempt_roles:
         return []
     if any(known(a) for a in addrs):
-        return [("delete",), ("notice", texts.NOTICE_USE_SCAN, NOTICE_TTL_S)]
+        return [("delete",), ("notice", rules.notice, NOTICE_TTL_S)]
     return []

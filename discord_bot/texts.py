@@ -1,6 +1,7 @@
 """Everything the bot writes. Embeds are plain dicts {"title", "fields": [(name, value)], "footer"} so they can be tested
 without Discord. Rules (spec §2): every post carries its honest label, and no text names or links another brand."""
 import math
+import re
 import time
 
 LABEL_RUNNING = "Already moving -- not a prediction. Not financial advice."
@@ -18,6 +19,20 @@ PIN_BASIC = ("**#basic -- what this channel is**\n"
 PIN_PREMIUM = ("**#premium -- what this channel is**\n"
                "No proven callouts yet. The tracker's honest tests start ~23 Oct; we only post callouts that passed them, "
                "with their real test record, losses included. Not financial advice.")
+
+
+_URL = re.compile(r"(https?://\S+|www\.\S+|\S+\.(com|xyz|io|net|org|gg|app|fun|wtf|me|co)\b\S*)", re.I)
+_MARKUP = re.compile(r"[\[\]()*_`~|>#@<\\\r\n\t]")
+
+
+def clean_name(s, cap=32, fallback="Unnamed coin"):
+    """Coin names and tickers are chosen by anonymous launchers: strip links, other brands' names, Discord markdown
+    and mentions, and cap the length, so a name can never carry a scam link or break the brand rule."""
+    s = _URL.sub(" ", str(s or ""))
+    for w in BANNED_WORDS:
+        s = re.sub(re.escape(w), " ", s, flags=re.I)
+    s = re.sub(r"\s+", " ", _MARKUP.sub(" ", s)).strip()
+    return s[:cap].strip() or fallback
 
 
 def _num(x):
@@ -59,7 +74,7 @@ def _yes(v):
 
 
 def running_post(coin):
-    name, sym = coin.get("name") or "Unknown", coin.get("symbol") or "?"
+    name, sym = clean_name(coin.get("name")), clean_name(coin.get("symbol"), cap=10, fallback="?")
     return {"title": f"Running now: {name} (${sym})",
             "fields": [("Contract address", coin["mint"]), ("1h change", pct(coin.get("change_h1"))),
                        ("Market cap", money(coin.get("mc"))), ("1h volume", money(coin.get("vol_h1"))),
@@ -73,8 +88,8 @@ def scan_reply(mint, tracker, dex, notes, now=None):
     now = now or time.time()
     t = tracker if tracker and tracker.get("known") else {}
     d = dex or {}
-    name = d.get("name") or t.get("name") or "Unknown coin"
-    sym = d.get("symbol") or t.get("symbol")
+    name = clean_name(d.get("name") or t.get("name"), fallback="Unknown coin")
+    sym = clean_name(d.get("symbol") or t.get("symbol"), cap=10, fallback="") or None
     created = t.get("created") or ((_num(d.get("pc")) or 0) / 1000 or None)
     fields = [("Contract address", mint)]
     if d:
@@ -86,6 +101,11 @@ def scan_reply(mint, tracker, dex, notes, now=None):
     if created:
         fields.append(("Age", age((now - created) / 60)))
     fields.append(("Tracker", "saw it launch" if t else "not seen by the tracker"))
+    if t:
+        grad, born = _num(t.get("graduated_at")), _num(t.get("created"))
+        fields.append(("Graduated", f"yes, {age((grad - born) / 60)} after launch" if grad and born else "no"))
+        fields.append(("Activity", f"peak {int(_num(t.get('peak_m5')) or 0)} trades / 5 min, "
+                                   f"{int(_num(t.get('last_h1')) or 0)} in the last hour"))
     if notes:
         fields.append(("Notes", "\n".join(notes)))
     return {"title": f"{name} (${sym})" if sym else name, "fields": fields, "footer": LABEL_SCAN}

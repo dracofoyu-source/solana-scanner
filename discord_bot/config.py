@@ -46,7 +46,7 @@ def load_config(bot_dir=BOT_DIR):
 
 def load_token(bot_dir=BOT_DIR):
     path = Path(bot_dir) / "secrets" / "token.txt"
-    token = path.read_text(encoding="utf-8").strip() if path.exists() else ""
+    token = path.read_text(encoding="utf-8-sig").strip() if path.exists() else ""    # Notepad may add a BOM
     if not token:
         raise ConfigError("Put the bot token in discord_bot/secrets/token.txt")
     return token

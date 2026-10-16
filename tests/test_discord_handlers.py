@@ -65,4 +65,13 @@ def test_thread_counts_as_parent():
     assert go(msg(PUMP, channel="thread-2", parent_channel="general"))[0] == ("delete",)
 
 
+def test_scan_note_once_per_window():
+    lim, notes = PerKeyLimit(5, 60), PerKeyLimit(1, 60)
+    for w in WALLETS[:5]:
+        decide(msg(w), RULES, scan=lambda a: {"title": a}, known=lambda a: True, user_limit=lim, now=T, note_limit=notes)
+    first = decide(msg(WALLETS[5]), RULES, scan=lambda a: {}, known=lambda a: True, user_limit=lim, now=T, note_limit=notes)
+    second = decide(msg(WALLET), RULES, scan=lambda a: {}, known=lambda a: True, user_limit=lim, now=T + 1, note_limit=notes)
+    assert first == [("note", texts.NOTE_SCAN_LIMIT)] and second == []          # one polite note, not one per message
+
+
 if __name__ == "__main__": run(globals())

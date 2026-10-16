@@ -39,8 +39,10 @@ class FakeTracker:
 
 
 class FakeDex:
+    """Live numbers re-checked right before a post: still rising, big enough."""
     def lookup(self, mint):
-        return None, "missing"
+        return {"name": "Coin", "symbol": "C", "mc": 30000.0, "vol": {"h1": 9000.0}, "chg": {"m5": 4.0, "h1": 160.0},
+                "pc": (T - 1200) * 1000, "dex": "pumpfun"}, "ok"
 
 
 def coin(i):
@@ -51,6 +53,8 @@ def coin(i):
 def runner(coins, test_mode=False):
     d, root = cfg_dir()
     r = Runner(load_config(root), State(root / "state.db"), FakeTracker(coins), FakeDex(), test_mode=test_mode)
+    r.configure({"basic": "basic", "premium": "premium", "coin_scan": "coin-scan", "test": "bot-test",
+                 "test_guard": "bot-test-guard"})          # channel ids (here equal to the names), as on_ready does
     return d, r
 
 

@@ -48,4 +48,20 @@ def test_scan_reply_content():
     assert "runner" not in text_of(texts.scan_reply(PUMP, TRACKER, DEX, [])).lower()   # never outcomes
 
 
+def test_hostile_names_cleaned():
+    evil = dict(COIN, name="GMGN claim http://free-sol.xyz now!!\n@everyone **FREE**", symbol="[x](http://a.b)")
+    for e in (texts.running_post(evil), texts.scan_reply(PUMP, None, dict(DEX, name=evil["name"], symbol=evil["symbol"]), [])):
+        title = e["title"].lower()
+        assert not [w for w in texts.BANNED_WORDS if w in title], title
+        assert not set("[]*_`~|>\n@") & set(e["title"]) and len(e["title"]) <= 64, e["title"]   # "($SYM)" is ours
+    assert texts.clean_name("") == "Unnamed coin" and texts.clean_name("Salute Face") == "Salute Face"
+
+
+def test_scan_shows_graduation_and_activity():
+    f = dict(texts.scan_reply(PUMP, dict(TRACKER, graduated_at=TRACKER["created"] + 900), DEX, [], now=TRACKER["created"] + 1800)["fields"])
+    assert f["Graduated"] == "yes, 15 min after launch" and f["Activity"] == "peak 120 trades / 5 min, 300 in the last hour"
+    g = dict(texts.scan_reply(PUMP, dict(TRACKER, graduated_at=None), DEX, [])["fields"])
+    assert g["Graduated"] == "no"
+
+
 if __name__ == "__main__": run(globals())
