@@ -1,16 +1,25 @@
 # Solana runner scanner — progress (resume from here)
 
-## >>> RESUME HERE <<<  (updated 15 Oct 2026 08:35 EDT)
-**Stage 1 (data foundation) is BUILT, reviewed and merged to master (6550644 + 538f379).** Spec:
-docs/superpowers/specs/2026-10-15-solana-runner-tracker-design.md; plan + ledger (every ruling, review fixes, 12 deferred
-minors): docs/superpowers/plans/2026-10-15-stage1-*.md. 86 tests: `python tests/run_all.py`.
-**Running now (Task 10 side by side, started 15 Oct 08:26 EDT):** the tracker (`start_tracker.ps1` / `stop_tracker.ps1`,
-data + log in data/v1/, pid data/v1/tracker.pid) AND the spike recorder with its trade capture PAUSED (spike/pause_trades
-exists -- keep it until switchover, so both don't share pump.fun's ~20 req/min).
-Session jobs: 4338f085 hourly :47 health check (both programs, no questions); 3bbdc979 one-shot 15 Oct 14:43 mid-check
-(`python tests/compare_with_spike.py`); f76d88af one-shot 16 Oct 10:53 final check + switchover (stop spike, stop
-tracker, `python -m tracker.importer data`, start tracker, update WATCHDOG.md + AFTER-RESTART.md). Session jobs die with
-the session -- if gone, do these by hand.
+## >>> RESUME HERE <<<  (updated 16 Oct 2026 12:10 EDT)
+**STAGE 1 DONE -- the tracker replaced the spike on 16 Oct 12:01 EDT (owner-approved plan, Task 10).**
+- **Running now:** ONLY the tracker. `start_tracker.ps1` / `stop_tracker.ps1`; data + logs in data/v1/; pid in
+  data/v1/tracker.pid (pid 23664 since 12:01).
+- **The spike recorder is RETIRED.** It was stopped, its files imported (37 coins, 477 migrations, 5,371 snapshots),
+  and spike/pause_trades removed. Never restart it.
+- **Final check (16 Oct 11:51, 27.4 h side by side):** launches 26,671 vs 26,617 (0.20%, PASS); graduations 917 vs 916
+  (0.11%, PASS); 1,994 coins graded; 13.3 pump.fun calls/min.
+- **Feed outage 07:45-11:35 EDT:** PumpPortal answered HTTP 502 and BOTH programs missed every launch for ~3.8 h (the
+  gap is excluded from the comparison). It reconnected by itself. Expect such gaps; the lab's time split copes.
+- **Grader bug fixed in the same restart (owner OK):** pump.fun sends some candles with high/low = null. 51 coins'
+  grading had crashed since 15 Oct 19:12. Fix 131fab3 rebuilds high/low from open/close. The 22 coins whose 24 h grade
+  had been dropped were re-queued (no deadline, like every grade5m job).
+- **Session job:** d2916296 hourly :47 tracker-only health check (the owner chose hourly; it dies with the session and
+  lapses after 7 days -- re-create it with the prompt in WATCHDOG.md section 3 / AFTER-RESTART.md).
+- Workspace WATCHDOG.md section 3 and AFTER-RESTART.md now have the tracker's lines.
+
+**Stage 1 (data foundation) history:** built, reviewed and merged 15 Oct (6550644 + 538f379). Spec:
+docs/superpowers/specs/2026-10-15-solana-runner-tracker-design.md; plan + ledger:
+docs/superpowers/plans/2026-10-15-stage1-*.md. Tests: `python tests/run_all.py`.
 **Task 10 mid-check (15 Oct 14:43, 6.2 h):** launches 8,254 vs 8,251 (0.04%, PASS), graduations 259 = 259 (PASS),
 19.3 pump.fun calls/min, 4 x 429, 2 real errors (PumpPortal blips, auto-reconnected). BUT trade fetches dropped:
 2 min 39%, 5 min 89%, 10-60 min 99-100% -> only ~2 min of trades for most busy coins.
