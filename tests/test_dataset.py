@@ -6,7 +6,7 @@ import tempfile
 from datetime import datetime, timezone
 import pandas as pd
 from tests._t import run
-from tracker.dataset import CLUE_COLUMNS, COLUMNS, _read, build_dataset, load_snaps, load_trades
+from tracker.dataset import CLUE_COLUMNS, COLUMNS, _read, build_dataset, grade_times, load_snaps, load_trades, seen_times
 from tracker.features import clues
 from tracker.store import Store
 
@@ -260,6 +260,17 @@ def test_money_columns_and_quiet_count():
     assert pd.isna(r2["meta_migrated_s"])
     assert row("I", 2)["meta_migrated_s"] == 0.2
     assert summary["quiet_skipped"] == 3 and not (df["mint"] == mint("W")).any()
+
+
+def test_grade_and_seen_times():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    root = pathlib.Path(d.name)
+    m = mint("R")
+    gz(root / "candles" / "2026-10-17.jsonl.gz", [{"mint": m, "interval": "1m", "fetched": DAY0 + 54000, "candles": []},
+                                                  {"mint": m, "interval": "5m", "fetched": DAY0 + 92000, "candles": []}])
+    assert grade_times(root) == {m: DAY0 + 92000}
+    fetches = [(640, True, 10, "busy"), (3640, True, 60, "busy")]
+    assert seen_times([(100, 1, "b"), (700, 2, "b")], fetches) == [640, 3640]
 
 
 if __name__ == "__main__": run(globals())

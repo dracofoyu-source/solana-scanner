@@ -13,6 +13,7 @@ downloaded trades are complete from launch to T. `meta_weight` says how many coi
 10 for a sampled early fake, 0 for a coin that was due a 10-minute download and has none, 1 otherwise.
 """
 import argparse
+import bisect
 import collections
 import csv
 import gzip
@@ -169,6 +170,27 @@ def load_snaps(data_dir, mints, days=None, problems=None):
     return {m: sorted(v.values(), key=lambda s: s["ts"]) for m, v in out.items()}
 
 
+def grade_times(data_dir):
+    """{mint: when its grade was written}: the grader writes grades right after a coin's 5-minute candle download."""
+    out = {}
+    for path in _files(data_dir, "candles"):
+        for r in _read(path):
+            m, t = r.get("mint"), r.get("fetched")
+            if r.get("interval") == "5m" and m and isinstance(t, (int, float)):
+                out[m] = min(t, out.get(m, t))
+    return out
+
+
+def seen_times(trades, fetches):
+    """For each trade, the first download at or after it (when the tracker could have known it); None if none."""
+    times = sorted(f[0] for f in fetches)
+    out = []
+    for x in trades:
+        i = bisect.bisect_left(times, x[0])
+        out.append(times[i] if i < len(times) else None)
+    return out
+
+
 # ---------------------------------------------------------------- what each row may know
 def is_old(coin, trades, snaps):
     """True when the coin existed well before the launch the feed reported (an established token, not a new coin).
@@ -290,6 +312,7 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
 
     ctx = Context()
     runners = {m for m, gs in grades.items() if any(g["runner"] and not g["audit"] for g in gs.values()) and m in by_mint}
+    gtimes = grade_times(data_dir)
     rdays = {_day(by_mint[m]["created"] + k * 86400) for m in runners for k in (0, 1)}
     rtrades, _ = load_trades(data_dir, runners, rdays, problems)
     for m in runners:
@@ -298,7 +321,8 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
             continue
         early = {x[1] for x in rtrades.get(m, []) if x[2] == "b" and x[0] <= c["created"] + EARLY_BUYER_S
                  and x[1] != c["creator_wallet"]}
-        ctx.add_runner(c["created"], early, c.get("creator"))
+        ctx.add_runner(c["created"], early, c.get("creator"),       # unknown grade time: the give-up time (later)
+                       visible_at=gtimes.get(m, c["created"] + GRADE_GIVE_UP_H * 3600))
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -368,7 +392,8 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
             if c.get("migrated") and not c.get("instant"):
                 ctx.add_graduation(c.get("creator"), c["migrated"])   # at() only counts graduations before each launch
             if c["created"] >= start - 3600 and trades.get(c["mint"]):
-                ctx.add_trades(c["mint"], trades[c["mint"]])
+                ctx.add_trades(c["mint"], trades[c["mint"]],
+                           seen_at=seen_times(trades[c["mint"]], tmeta.get(c["mint"], {}).get("fetches", [])))
         out.writerows(rows)
         n_rows = sum(labels.values())
     os.replace(part, out_path)                                 # a crash never leaves a half file under the real name

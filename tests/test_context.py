@@ -54,4 +54,20 @@ def test_proven_wallets_only_after_grade_time():
     assert later["proven_wallets"] == {11, 12} and later["creator_runners"] == 1
 
 
+def test_runner_visible_at_real_grade_time():
+    c = Context()
+    c.add_runner(T, {11}, "R", visible_at=T + 40 * 3600)     # the grade really landed 40 h after launch
+    assert c.at(coin("early", T + 30 * 3600))["proven_wallets"] == set()
+    later = c.at(coin("later", T + 41 * 3600, creator="R"))
+    assert later["proven_wallets"] == {11} and later["creator_runners"] == 1
+
+
+def test_trades_enter_bot_window_when_downloaded():
+    c = Context()
+    for i in range(5):                                   # wallet 9 trades 5 coins, but they're downloaded at T + 500
+        c.add_trades(f"m{i}", [(T - 1000 + i, 9, "b", 1.0, 1.0, 1e-8, "c", 1)], seen_at=[T + 500])
+    assert 9 not in c.at(coin("new", T))["bot_wallets"]
+    assert 9 in c.at(coin("newer", T + 600))["bot_wallets"]
+
+
 if __name__ == "__main__": run(globals())
