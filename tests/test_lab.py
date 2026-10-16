@@ -107,4 +107,45 @@ def test_registered_ideas():
     assert len(lab.tries()) == (10 * 3 + 9) * 3                      # rank ideas x 3 cut-offs + the others, x 3 moments
 
 
+def _split_synth(seed, days, per_day, moment=2):
+    c = lab.counted(make_rows(seed=seed, days=days, per_day=per_day))
+    c = c[c["moment"] == moment]
+    k = lab.cuts(c)
+    return lab.period(c, k["learn"]), lab.period(c, k["checkA"])
+
+
+def test_models_find_planted_signal():
+    learn, check_a = _split_synth(1, 12, 6000)
+    models = lab.fit_models(learn)
+    group_a = lab.group(check_a, "trade")
+    base = lab.base_rate(group_a[group_a["meta_trades_ok"] == 1])
+    for name in ("lr", "gb"):
+        assert not isinstance(models[name], str), models[name]
+        idea = lab.Idea(f"H13{name}", "score", "high", "trade")
+        thr = lab.fit_threshold(learn.assign(score=lab.model_scores(models[name], learn)), idea, 0.05)
+        scored = check_a.assign(score=lab.model_scores(models[name], check_a))
+        mm = lab.metrics(scored, lab.alert_mask(scored, idea, thr))
+        assert mm["hit"] >= (3 if name == "gb" else 2) * base, (name, mm["hit"], base)   # a line can't follow a step
+
+
+def test_single_class_not_trainable():
+    learn, _ = _split_synth(2, 2, 400)
+    models = lab.fit_models(learn.assign(runner=0))
+    assert all(isinstance(v, str) and v.startswith("not trainable") for v in models.values()), models
+
+
+def test_models_never_see_missing_trade_clue_rows():
+    learn, check_a = _split_synth(1, 4, 3000)
+    models = lab.fit_models(learn)
+    s = lab.model_scores(models["lr"], check_a)
+    outside = (check_a["meta_trades_ok"] != 1) | (check_a["busy_by_t"] != 1)
+    assert s[outside].isna().all() and s[~outside].notna().all() and outside.any()
+
+
+def test_pick_on_a():
+    assert lab.pick_on_a({"hit": 0.1, "pnl_usd": 5}, {"hit": 0.2, "pnl_usd": -9}) == "gb"
+    assert lab.pick_on_a({"hit": 0.1, "pnl_usd": 5}, {"hit": 0.1, "pnl_usd": 4}) == "lr"
+    assert lab.pick_on_a({"hit": None, "pnl_usd": 0}, {"hit": 0.01, "pnl_usd": -1}) == "gb"
+
+
 if __name__ == "__main__": run(globals())

@@ -6,8 +6,15 @@ check B (last 20%). Reads a dataset file only (tracker/dataset.py); writes only 
 """
 from typing import NamedTuple
 
+import numpy as np
 import pandas as pd
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
+from tracker.dataset import CLUE_COLUMNS
 from tracker.money import paper_trade
 
 SPLIT = (0.6, 0.2, 0.2)
@@ -181,3 +188,58 @@ def verdict(mA, mB, threshold=0.0):
         return "pass"
     broken = _broken(mA) | _broken(mB)
     return "too few alerts" if broken == {"count"} else "fail"
+
+
+# ---------------------------------------------------------------- H13: the combined models
+def _model_rows(rows):
+    """The only rows a model sees: busy by T with complete trades (whether trades are missing is never a signal)."""
+    return rows[(rows["busy_by_t"] == 1) & (rows["meta_trades_ok"] == 1)]
+
+
+def _signed_log(X):
+    """sign(x) * log(1 + |x|): SOL amounts, counts and seconds are long-tailed; a straight line fits them on a log scale."""
+    return np.sign(X) * np.log1p(np.abs(X))
+
+
+def fit_models(learn_rows):
+    """{"lr": logistic regression, "gb": gradient boosting}, trained on learn-period rows only, fixed settings (no
+    tuning on the checks). A model that can't be trained is the string "not trainable: <reason>"."""
+    rows = _model_rows(learn_rows)
+    X, y, w = rows[list(CLUE_COLUMNS)].astype(float), rows["runner"].astype(int), rows["meta_weight"].astype(float)
+    makers = {"lr": lambda: Pipeline([("log", FunctionTransformer(_signed_log)),
+                                      ("impute", SimpleImputer(strategy="median", add_indicator=True)),
+                                      ("scale", StandardScaler()), ("model", LogisticRegression(max_iter=2000))]),
+              "gb": lambda: HistGradientBoostingClassifier(max_iter=200, learning_rate=0.05, max_leaf_nodes=15,
+                                                           l2_regularization=1.0, random_state=0)}
+    out = {}
+    for name, make in makers.items():
+        if len(rows) == 0 or y.nunique() < 2:
+            out[name] = f"not trainable: {'no rows' if len(rows) == 0 else 'only one outcome in the learn period'}"
+            continue
+        model = make()
+        try:
+            if name == "lr":
+                model.fit(X, y, model__sample_weight=w)
+            else:
+                model.fit(X, y, sample_weight=w)
+        except ValueError as e:
+            out[name] = f"not trainable: {e}"
+            continue
+        out[name] = model
+    return out
+
+
+def model_scores(model, rows):
+    """Runner probability for rows a model may score; NaN elsewhere (those rows are never alerted by H13)."""
+    out = pd.Series(float("nan"), index=rows.index)
+    ok = _model_rows(rows)
+    if isinstance(model, str) or not len(ok):
+        return out
+    out.loc[ok.index] = model.predict_proba(ok[list(CLUE_COLUMNS)].astype(float))[:, 1]
+    return out
+
+
+def pick_on_a(mA_lr, mA_gb):
+    """The model carried to check B: the higher hit rate on check A, then the higher paper profit, then "lr"."""
+    key = lambda mm: (mm["hit"] if mm["hit"] is not None else -1.0, mm["pnl_usd"])   # noqa: E731
+    return "gb" if key(mA_gb) > key(mA_lr) else "lr"

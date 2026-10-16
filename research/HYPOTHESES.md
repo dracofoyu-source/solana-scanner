@@ -104,6 +104,13 @@ counted rows.
 | H12 | Creator track record | `creator_graduated`, `creator_runners`, `creator_launches` | a creator with **past graduations or runners** -> more runners; **many launches and none graduated** -> fewer | Serial launchers spray coins; a proven creator has an audience |
 | H13 | Combined model | all clues above + `creator_buy_sol`, `price_x`, `mc_usd`, `liq_usd`, `m5_txns`, `h1_vol`, `chg_m5`, `boosted`, `graduated_by_t` | the model's score: **higher** -> more runners | Logistic regression and gradient boosting (scikit-learn), one model per moment, trained on the learn period only |
 
+H13 model settings (fixed 16 Oct, chosen on made-up coins only, before any real results):
+- **Logistic regression:** every clue goes through sign(x)·log(1+|x|), then a median fill with "was missing" flags,
+  then scaling. A missing value here is always one known at T, e.g. the coin hadn't reached 20 SOL yet. Rows without
+  trade data never reach the models.
+- **Gradient boosting:** 200 rounds, learning rate 0.05, 15 leaves, L2 = 1.0.
+- **Both:** rows weighted by `meta_weight`; trained only on trade-group rows with complete trades.
+
 For H13 the threshold is the score cut-off that gives the top 1% on the learn period, with 0.1% and 5% also reported.
 The model with the better result on check A is the one carried to check B. If that model then fails on check B, the
 other model is NOT tried there (that would be a second look).
