@@ -6,6 +6,14 @@ from discord_bot.config import BOT_DIR, ConfigError, load_config, load_token
 from discord_bot.sources import TrackerClient
 
 
+def utf8_output(*streams):
+    """Channel names carry emojis. Started hidden on Windows, Python writes its log in the old Windows code page,
+    which can't hold them, and the first such line would crash the bot -- so write UTF-8 instead."""
+    for s in streams or (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def check(bot_dir):
     ok = True
     try:
@@ -38,6 +46,7 @@ def main(argv=None):
     ap.add_argument("--test-channel", action="store_true", help="dry run: only the two private test channels")
     ap.add_argument("--dir", default=str(BOT_DIR), help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    utf8_output()
     if a.check:
         return 0 if check(a.dir) else 1
     from discord_bot.app import main as run_bot

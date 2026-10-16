@@ -37,10 +37,11 @@ class Runner:
         self.cache = TtlCache(SCAN_CACHE_S)
         self.user_limit = PerKeyLimit(SCANS_PER_MIN, 60)
         self.note_limit = PerKeyLimit(1, 60)
-        self.counts = {"posts": 0, "scans": 0, "removals": 0}
+        self.counts = {"posts": 0, "scans": 0, "removals": 0, "verified": 0, "unverified": 0}
         self.tracker_up = None
         self.last_error = None
         self.ids, self.rules = {}, None
+        self.gate_on = False                            # set by app.py once the ✅ gate's message and role are found
 
     def configure(self, ids, notice=None):
         """ids: {"basic", "premium", "coin_scan", "test", "test_guard"} -> channel id (str) or None if not found."""
@@ -110,6 +111,9 @@ class Runner:
     def removed(self):
         self.counts["removals"] += 1
 
+    def role_changed(self, given):
+        self.counts["verified" if given else "unverified"] += 1
+
     def _scan(self, mint, now):
         self.counts["scans"] += 1
         return scan_info(mint, self.tracker, self.dex, self.cache, now)
@@ -118,4 +122,5 @@ class Runner:
         up = {None: "unknown", True: "up", False: "offline"}[self.tracker_up]
         return (f"status posts={self.counts['posts']} scans={self.counts['scans']} removals={self.counts['removals']} "
                 f"queue={len(self.queue)} tracker={up} guard={'on' if self.rules else 'OFF'} "
-                f"test_mode={self.test_mode} last_error={self.last_error}")
+                f"gate={'on' if self.gate_on else 'OFF'} verified={self.counts['verified']} "
+                f"unverified={self.counts['unverified']} test_mode={self.test_mode} last_error={self.last_error}")

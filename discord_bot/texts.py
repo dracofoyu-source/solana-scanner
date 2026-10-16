@@ -11,12 +11,16 @@ NOTE_SCAN_LIMIT = "Easy -- 5 scans a minute. Try again shortly."
 NOT_FOUND = "Not a coin I can find (it may be a wallet address, or too new for price data yet)."
 BANNED_WORDS = ("gmgn", "pump.fun", "dexscreener", "kyberswap", "honeypot", "http")
 
-PIN_BASIC = ("**#basic -- what this channel is**\n"
+VERIFY_MESSAGE = ("**Welcome to Candled!**\n"
+                  "Please read the rules, then press the ✅ below to verify yourself. Verifying unlocks the "
+                  "server's channels.\n"
+                  "(Changed your mind? Remove your ✅ and the access is taken away again.)")
+PIN_BASIC = ("**Running now -- what this channel is**\n"
              "Coins that are ALREADY rising fast (the biggest 1-hour rise among today's busy new coins), posted once each "
              "as they appear. They are not predictions: by the time a coin is here it has already moved, and most "
              "memecoins fall back. Callouts will only appear here after an idea passes Candle's honest tests. "
              "Not financial advice.")
-PIN_PREMIUM = ("**#premium -- what this channel is**\n"
+PIN_PREMIUM = ("**Premium -- what this channel is**\n"
                "No proven callouts yet. The tracker's honest tests start ~23 Oct; we only post callouts that passed them, "
                "with their real test record, losses included. Not financial advice.")
 

@@ -20,6 +20,20 @@ class Config:
     guild: str | None = None                  # server name or id; may be left out while the bot is in one server
     test_channel: str | None = None           # dry run: posts and scans happen only here
     test_guard_channel: str | None = None     # dry run: the CA guard acts only here
+    verify_channel: str | None = None         # the ✅ gate: where the verify message goes (None = no gate)
+    verify_role: str | None = None            # ... and the role a ✅ gives
+
+
+def _verify(raw):
+    """The optional "verify": {"channel": ..., "role": ...} section -> (channel, role), or (None, None) if absent."""
+    v = raw.get("verify")
+    if not v:
+        return None, None
+    channel = v.get("channel") if isinstance(v, dict) else None
+    role = v.get("role") if isinstance(v, dict) else None
+    if not (isinstance(channel, str) and channel.strip() and isinstance(role, str) and role.strip()):
+        raise ConfigError('discord_bot/config.json: "verify" needs both "channel" and "role" (see discord_bot/README.md)')
+    return channel.strip().lstrip("#"), role.strip()
 
 
 def load_config(bot_dir=BOT_DIR):
@@ -37,11 +51,17 @@ def load_config(bot_dir=BOT_DIR):
             node = node.get(part) if isinstance(node, dict) else None
         if not isinstance(node, str) or not node.strip():
             raise ConfigError(f"discord_bot/config.json is missing {name} (see discord_bot/README.md)")
+    verify_channel, verify_role = _verify(raw)
+    exempt_roles = set(raw.get("exempt_roles") or [])
+    if verify_role and (verify_role == raw["premium_role"].strip() or verify_role in exempt_roles):
+        raise ConfigError(f'discord_bot/config.json: "verify" role {verify_role!r} is the Premium or an exempt role -- '
+                          f"anyone clicking the checkmark would get it; use the ordinary member role")
     return Config(channels={k: raw["channels"][k].strip().lstrip("#") for k in ("basic", "premium", "coin_scan")},
                   premium_role=raw["premium_role"].strip(), exempt_roles=set(raw.get("exempt_roles") or []),
                   guild=(str(raw["guild"]).strip() or None) if raw.get("guild") else None,
                   test_channel=(raw.get("test_channel") or "").strip().lstrip("#") or None,
-                  test_guard_channel=(raw.get("test_guard_channel") or "").strip().lstrip("#") or None)
+                  test_guard_channel=(raw.get("test_guard_channel") or "").strip().lstrip("#") or None,
+                  verify_channel=verify_channel, verify_role=verify_role)
 
 
 def load_token(bot_dir=BOT_DIR):
