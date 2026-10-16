@@ -52,6 +52,19 @@ data problems). Every label was still `pending` (grades start on the evening of 
   - it gives **at least 1 runner in 20 alerts**, with **at least 30 alerts** in each check period, AND
   - the **paper money test doesn't lose money**. Each alert is a $50 paper buy at the entry price, with pump.fun's
     real fees and curve slippage. It sells at 10x, or at the 24 h price (0 if the coin is dead or can't be sold).
+    The exact money rules (written 16 Oct, before any results; code: `tracker/money.py`):
+    - **Size:** $50 in total per alert, at the SOL price from the coin's snapshot at T. That covers the buy, its fee
+      and the network cost.
+    - **Buy:** at the grade's entry price (the 1-minute close at T + 1 min).
+    - **Sell:** a runner sells at exactly 10x entry at the minute it got there; anything else sells at its 24 h price.
+    - **Pools:** bonding curve (30 virtual SOL / 1.073B tokens), or PumpSwap (84.985 SOL / 206.9M tokens) once the
+      coin has graduated by that minute. The pool's depth follows from the price, so the $50 order's own price slip
+      is included.
+    - **Fees:** curve 1.25%; PumpSwap 1.25% down to 0.30% by market cap (pump.fun's fee page, dated 8 Oct 2026),
+      plus 0.0002 SOL network cost per transaction.
+    - **Total loss (-$50)** for an alert on a coin with no grade (`assumed_no`) or no 24 h price: the cautious
+      choice, since we can't see what it would have sold for.
+    - The profit is weighted like everything else (a weight-10 row is 10 alerts).
   - If the top 2 coins make more than half of the paper profit, the result is flagged **lottery** on the card.
 - **No passing threshold means no alerts.** The card then says so. A near miss is still a miss.
 - **Many tries:** about 13 ideas x 3 moments is ~40 tries, so one of them can look good by luck. The two separate check
