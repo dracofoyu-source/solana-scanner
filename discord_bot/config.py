@@ -52,6 +52,10 @@ def load_config(bot_dir=BOT_DIR):
         if not isinstance(node, str) or not node.strip():
             raise ConfigError(f"discord_bot/config.json is missing {name} (see discord_bot/README.md)")
     verify_channel, verify_role = _verify(raw)
+    exempt_roles = set(raw.get("exempt_roles") or [])
+    if verify_role and (verify_role == raw["premium_role"].strip() or verify_role in exempt_roles):
+        raise ConfigError(f'discord_bot/config.json: "verify" role {verify_role!r} is the Premium or an exempt role -- '
+                          f"anyone clicking the checkmark would get it; use the ordinary member role")
     return Config(channels={k: raw["channels"][k].strip().lstrip("#") for k in ("basic", "premium", "coin_scan")},
                   premium_role=raw["premium_role"].strip(), exempt_roles=set(raw.get("exempt_roles") or []),
                   guild=(str(raw["guild"]).strip() or None) if raw.get("guild") else None,

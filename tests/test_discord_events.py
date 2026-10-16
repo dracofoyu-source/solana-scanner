@@ -86,8 +86,9 @@ class Chan:
 
 
 class Role:
-    def __init__(self, rid, name, position):
+    def __init__(self, rid, name, position, **perms):
         self.id, self.name, self.position = rid, name, position
+        self.permissions = types.SimpleNamespace(**perms)
 
 
 def default_roles():
@@ -95,12 +96,14 @@ def default_roles():
 
 
 class Member:
-    def __init__(self, uid, roles=(), bot=False):
-        self.id, self.bot, self.roles, self.calls = uid, bot, list(roles), []
+    def __init__(self, uid, roles=(), bot=False, exc=None):
+        self.id, self.bot, self.roles, self.calls, self.exc = uid, bot, list(roles), [], exc
 
     async def add_roles(self, role, reason=None):
-        self.roles.append(role)
         self.calls.append(("add", role.name))
+        if self.exc:
+            raise self.exc
+        self.roles.append(role)
 
     async def remove_roles(self, role, reason=None):
         self.roles = [r for r in self.roles if r.id != role.id]
@@ -196,9 +199,12 @@ def server(**kw):
     return Guild(99, chans, **kw.get("guild", {})), {c.name: c for c in chans}
 
 
+BOT_ID = 900
+
+
 class HBot(app.Bot):
     guilds = property(lambda s: [s._g])
-    user = property(lambda s: "bot#0")
+    user = property(lambda s: types.SimpleNamespace(id=BOT_ID, name="bot"))
 
 
 async def booted(runner, guild):
@@ -554,6 +560,108 @@ def test_no_gate_without_settings():
         return len(ch["rules"].sent), r.status_line(T)
     sent, status = arun(go())
     assert sent == 0 and "gate=OFF" in status
+
+
+def test_gate_catches_up_after_reconnect():
+    fast()
+
+    async def go():
+        sam = Member(7)
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(guild={"members": [sam]})
+        b = await gated(r, g)
+        gate_msgs(ch)[0].reactions = [Reaction(CHECK, [sam])]                 # clicked while the PC slept
+        await b.on_ready()                                                     # Discord's fresh READY after the gap
+        await b.gate_task
+        return sam.calls, len(gate_msgs(ch))
+    assert arun(go()) == ([("add", "member")], 1)
+
+
+def test_gate_catch_up_stops_at_first_refusal():
+    fast()
+
+    async def go():
+        people = [Member(i, exc=forbidden()) for i in (7, 8, 9)]
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(guild={"members": people})
+        msg = await ch["rules"].send(texts.VERIFY_MESSAGE)
+        r.state.put("gate_message:80", str(msg.id))
+        msg.reactions = [Reaction(CHECK, people)]
+        LOGS.clear()
+        await gated(r, g)
+        return sum(len(p.calls) for p in people)
+    assert arun(go()) == 1                                                     # one refused try, not one per person
+    assert any("stopped" in line for line in LOGS), LOGS
+
+
+def test_gate_deleted_role_is_reported():
+    fast()
+
+    async def go():
+        sam = Member(7, exc=not_found())                                       # Discord: Unknown Role
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(guild={"members": [sam]})
+        b = await gated(r, g)
+        await b.on_raw_reaction_add(click(g, gate_msgs(ch)[0].id, 7, member=sam))
+        return r.last_error
+    assert "verify role" in (arun(go()) or "")
+
+
+def test_gate_setup_crash_is_logged_and_off():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=GATE)
+        r.state.get = lambda key: (_ for _ in ()).throw(RuntimeError("disk"))
+        g, ch = server()
+        LOGS.clear()
+        await gated(r, g)
+        return r.status_line(T)
+    assert "gate=OFF" in arun(go())
+    assert any("disk" in line and "gate is OFF" in line for line in LOGS), LOGS
+
+
+def test_gate_repairs_itself_while_running():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=GATE)
+        g, ch = server()
+        b = await gated(r, g)
+        first = gate_msgs(ch)[0]
+        first.bot_reactions = []                                               # someone removed the bot's ✅
+        await b.on_raw_reaction_remove(click(g, first.id, BOT_ID))
+        await b.gate_task
+        readded = first.bot_reactions == [CHECK]
+        first.bot_reactions = []                                               # "Remove All Reactions"
+        await b.on_raw_reaction_clear(types.SimpleNamespace(guild_id=g.id, message_id=first.id, channel_id=80))
+        await b.gate_task
+        recleared = first.bot_reactions == [CHECK]
+        first.deleted = True                                                   # the message was deleted
+        await b.on_raw_message_delete(types.SimpleNamespace(guild_id=g.id, message_id=first.id, channel_id=80))
+        await b.gate_task
+        new = gate_msgs(ch)
+        sam = Member(7)
+        g.members[7] = sam
+        await b.on_raw_reaction_add(click(g, new[0].id, 7, member=sam))       # clicks on the new message work
+        return readded, recleared, len(new), new[0].id != first.id, sam.calls
+    assert arun(go()) == (True, True, 1, True, [("add", "member")])
+
+
+def test_gate_refuses_powerful_role():
+    fast()
+
+    async def go():
+        sam = Member(7)
+        d, r = make_runner([], conf=GATE)
+        roles = [Role(1, "@everyone", 0), Role(2, "Candled BOT", 5), Role(3, "member", 3, manage_messages=True)]
+        g, ch = server(guild={"members": [sam], "roles": roles})
+        LOGS.clear()
+        b = await gated(r, g)
+        await b.on_raw_reaction_add(click(g, 1, 7, member=sam))
+        return len(ch["rules"].sent), sam.calls
+    assert arun(go()) == (0, [])
+    assert any("moderator" in line and "gate is OFF" in line for line in LOGS), LOGS
 
 
 def test_post_uses_fresh_numbers():

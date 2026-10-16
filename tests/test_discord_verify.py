@@ -61,6 +61,18 @@ def test_config_verify_section():
             assert "verify" in str(e)
 
 
+def test_gate_never_gives_premium_or_exempt_roles():
+    for role in ("Premium", "Mod"):                                         # a typo must not hand out paid access
+        try:
+            load_config(conf(exempt_roles=["Mod"], verify={"channel": "rules", "role": role}))
+            raise AssertionError(f"accepted {role}")
+        except ConfigError as e:
+            assert "verify" in str(e) and role in str(e)
+    assert verify.unsafe_role(RoleInfo(3, "member", 3)) is None
+    problem = verify.unsafe_role(RoleInfo(3, "member", 3, powerful=True))
+    assert "moderator" in problem and "'member'" in problem
+
+
 def test_state_remembers_values():
     path = pathlib.Path(tempfile.mkdtemp()) / "state.db"
     s = State(path)

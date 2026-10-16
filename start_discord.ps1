@@ -35,4 +35,4 @@ if ($TestChannel) { $pyArgs += '--test-channel' }
 Start-Process python -ArgumentList $pyArgs -WorkingDirectory $root -WindowStyle Hidden `
     -RedirectStandardOutput $out -RedirectStandardError $err
 Start-Sleep -Seconds 10
-Get-Content $out -TotalCount 10
+Get-Content $out -TotalCount 10 -Encoding UTF8    # the bot writes UTF-8 (emoji channel names)

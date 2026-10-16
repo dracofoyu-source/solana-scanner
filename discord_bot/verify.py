@@ -9,11 +9,16 @@ from dataclasses import dataclass
 EMOJI = "✅"   # ✅
 
 
+POWERFUL = ("administrator", "manage_guild", "manage_roles", "manage_channels", "manage_messages", "kick_members",
+            "ban_members", "moderate_members")
+
+
 @dataclass(frozen=True)
 class RoleInfo:
     id: int
     name: str
     position: int
+    powerful: bool = False          # has any POWERFUL permission
 
 
 def pick_role(roles, name):
@@ -25,6 +30,13 @@ def pick_role(roles, name):
     if len(same) > 1:
         return None, f"{len(same)} roles are named {name!r} -- rename all but one so the bot knows which to give"
     return same[0], None
+
+
+def unsafe_role(role):
+    """A safety rail: anyone can click ✅, so the gate never hands out a role with admin or moderator powers."""
+    if role.powerful:
+        return f"role {role.name!r} has admin or moderator powers -- the gate only gives an ordinary role"
+    return None
 
 
 def permission_problem(role, bot_top_position, bot_can_manage_roles):
