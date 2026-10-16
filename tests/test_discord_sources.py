@@ -94,7 +94,7 @@ def test_tracker_garbage_is_offline():
     off = TrackerClient(session=Session({"/api/": requests.ConnectionError("down")}))
     emb = scan_info(PUMP, off, dex, TtlCache(60), T)
     notes = dict(emb["fields"]).get("Notes", "")
-    assert "the tracker is offline right now" in notes and dict(emb["fields"])["Market cap"] == "$42.0K"
+    assert "the tracker is offline right now" in notes and "MC $42.0K" in dict(emb["fields"])["Market"]
 
 
 def test_scan_info_notes():

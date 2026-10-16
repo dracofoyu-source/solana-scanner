@@ -2,7 +2,6 @@
 without Discord. Rules (spec §2): every post carries its honest label, and no text names or links another brand."""
 import math
 import re
-import time
 
 LABEL_RUNNING = "Already moving -- not a prediction. Not financial advice. No auto-trading."
 LABEL_SCAN = "Information, not a prediction. Not financial advice."
@@ -81,6 +80,10 @@ def _yes(v):
     return "yes" if v else "no"
 
 
+def plural(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
 def price(x):
     """Memecoin prices are tiny: show 4 significant digits ($0.00004724), normal prices with cents ($1.50)."""
     x = _num(x)
@@ -97,6 +100,46 @@ def _cap(text, limit=1024):
 
 def _bullets(lines, empty):
     return _cap("\n".join(f"• {x}" for x in lines)) if lines else empty
+
+
+def milestone_reply(m, ref, px):
+    return f"\U0001f680 **{m}x** since this post: {price(ref)} → {price(px)}. Not financial advice."
+
+
+def drop_reply(ref, px):
+    return f"\U0001f4c9 **Down 50%** since this post: {price(ref)} → {price(px)}."
+
+
+def day_reply(last, best, fresh=True):
+    if last is None:
+        return "\U0001f552 **24 h result:** no price data (no trading or price left)."
+    tail = "" if fresh else " -- last price seen"
+    return (f"\U0001f552 **24 h result: {pct((last - 1) * 100)}** (best seen at a 5-min check: "
+            f"{pct(((best or last) - 1) * 100)}){tail}. Not financial advice.")
+
+
+STATS_DESC = ("Every post counts, losses included. Shares are of posts whose 24 h is over. Prices are checked every "
+              "5 minutes, so short spikes between checks are missed.")
+BAND_NAMES = {"STRONG": "STRONG (75+)", "MIXED": "MIXED (50-74)", "WEAK": "WEAK (under 50)",
+              "PARTIAL": "PARTIAL (no safety data)"}
+
+
+def _stats_lines(b):
+    head = f"{b['posts']} posts ({b['finished']} finished, {b['open']} still inside their first 24 h)"
+    if not b["finished"]:
+        return head + "\nNo finished posts yet."
+    lines = [head, f"Reached 2x: {b['x2']}% | 5x: {b['x5']}% | 10x: {b['x10']}%",
+             f"Fell 50%: {b['drop50']}% | Median 24 h result: {pct(b['median'])}"]
+    if b["no_price"]:
+        lines.append(f"{b['no_price']} had no price left at 24 h")
+    return "\n".join(lines)
+
+
+def stats_card(st):
+    fields = [("Last 7 days", _stats_lines(st["week"])), ("All time", _stats_lines(st["all"]))]
+    fields += [(f"Score {BAND_NAMES[k]}", _stats_lines(b)) for k, b in st["bands"].items() if b["posts"]]
+    return {"title": "Candle bot: the whole record", "description": STATS_DESC, "color": 0xF7931A, "fields": fields,
+            "footer": "Running-now posts are already moving -- not predictions. Not financial advice."}
 
 
 def coin_card(kind, mint, c):
@@ -152,13 +195,15 @@ def coin_card(kind, mint, c):
     elif not facts.get("seen"):
         fields.append(("Candle tracker", "Not seen launching by the tracker."))
     else:
-        parts = [f"Saw it launch {age((c['now'] - facts['created']) / 60)} ago"]
-        if facts.get("graduated_at"):
-            parts.append(f"graduated {age((facts['graduated_at'] - facts['created']) / 60)} after launch")
+        born, grad = _num(facts.get("created")), _num(facts.get("graduated_at"))
+        parts = [f"Saw it launch {age((c['now'] - born) / 60)} ago" if born else "Saw it launch"]
+        if grad and born:
+            parts.append(f"graduated {age((grad - born) / 60)} after launch")
         if isinstance(facts.get("creator_launches_24h"), int):
-            parts.append(f"creator launched {facts['creator_launches_24h']} coins in 24 h")
+            parts.append(f"creator launched {plural(facts['creator_launches_24h'], 'coin')} in 24 h")
         same = facts.get("same_name_1h")
-        parts.append(f"{same} other coins used this name in the last hour" if same else "no copycat names this hour")
+        parts.append(f"{plural(same, 'other coin')} used this name in the last hour" if same
+                     else "no copycat names this hour")
         if tr.get("peak_m5"):
             parts.append(f"peak {int(_num(tr['peak_m5']) or 0)} trades / 5 min")
         fields.append(("Candle tracker", " | ".join(parts)))
@@ -180,41 +225,3 @@ def coin_card(kind, mint, c):
         fields.append(("Notes", _cap("\n".join(c["notes"]))))
     return {"title": title[:256], "description": DESC_SCORE if d else "", "color": sc["color"] if d else None,
             "fields": fields, "footer": LABEL_RUNNING if kind == "post" else LABEL_SCAN}
-
-
-def running_post(coin):
-    name, sym = clean_name(coin.get("name")), clean_name(coin.get("symbol"), cap=10, fallback="?")
-    return {"title": f"Running now: {name} (${sym})",
-            "fields": [("Contract address", coin["mint"]), ("1h change", pct(coin.get("change_h1"))),
-                       ("Market cap", money(coin.get("mc"))), ("1h volume", money(coin.get("vol_h1"))),
-                       ("Age", age(coin.get("age_min"))), ("Graduated", _yes(coin.get("graduated")))],
-            "footer": LABEL_RUNNING}
-
-
-def scan_reply(mint, tracker, dex, notes, now=None):
-    """tracker: the tracker's /api/coin answer (or None); dex: the best DexScreener pair, compacted, plus name/symbol
-    (or None); notes: plain lines. Never shows grades or 'ran' outcomes -- a scan is information, not a scorecard."""
-    now = now or time.time()
-    t = tracker if tracker and tracker.get("known") else {}
-    d = dex or {}
-    name = clean_name(d.get("name") or t.get("name"), fallback="Unknown coin")
-    sym = clean_name(d.get("symbol") or t.get("symbol"), cap=10, fallback="") or None
-    created = t.get("created") or ((_num(d.get("pc")) or 0) / 1000 or None)
-    fields = [("Contract address", mint)]
-    if d:
-        fields += [("Market cap", money(d.get("mc") or d.get("fdv"))), ("Liquidity", money(d.get("liq"))),
-                   ("1h volume", money((d.get("vol") or {}).get("h1"))), ("5m change", pct((d.get("chg") or {}).get("m5"))),
-                   ("1h change", pct((d.get("chg") or {}).get("h1"))),
-                   ("Socials", str(len(d["soc"])) if isinstance(d.get("soc"), list) else "n/a"),
-                   ("Website", _yes((_num(d.get("web")) or 0) > 0))]
-    if created:
-        fields.append(("Age", age((now - created) / 60)))
-    fields.append(("Tracker", "saw it launch" if t else "not seen by the tracker"))
-    if t:
-        grad, born = _num(t.get("graduated_at")), _num(t.get("created"))
-        fields.append(("Graduated", f"yes, {age((grad - born) / 60)} after launch" if grad and born else "no"))
-        fields.append(("Activity", f"peak {int(_num(t.get('peak_m5')) or 0)} trades / 5 min, "
-                                   f"{int(_num(t.get('last_h1')) or 0)} in the last hour"))
-    if notes:
-        fields.append(("Notes", "\n".join(notes)))
-    return {"title": f"{name} (${sym})" if sym else name, "fields": fields, "footer": LABEL_SCAN}

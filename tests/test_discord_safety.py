@@ -46,6 +46,13 @@ def test_pools_left_out_of_holders():
     assert c["top1"] < 3 and c["on_curve"] is True and parse_report(AMM)["on_curve"] is False
 
 
+def test_pool_size_for_liquidity_and_buy_size():
+    s, c = parse_report(AMM), parse_report(CURVE)
+    assert abs(s["pool_quote_usd"] - 4156.12) < 0.01 and abs(c["pool_quote_usd"] - 4249.23) < 0.01   # biggest pool
+    assert abs(s["liq_usd"] - (4156.12 + 5386.11 + 0.26)) < 0.05 and abs(c["liq_usd"] - 8250.86) < 0.05
+    assert parse_report(dict(AMM, totalMarketLiquidity=12038.78))["liq_usd"] == 12038.78   # the report's own total
+
+
 def test_report_facts():
     s = parse_report(AMM)
     assert s["mint_off"] is True and s["freeze_off"] is True and s["lp_locked_pct"] == 100

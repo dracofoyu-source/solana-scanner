@@ -14,7 +14,41 @@ class State:
         with self.lock:
             self.db.execute("CREATE TABLE IF NOT EXISTS posted(mint TEXT PRIMARY KEY, ts REAL)")
             self.db.execute("CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS tracked(message_id TEXT PRIMARY KEY, mint TEXT, channel TEXT, "
+                            "posted REAL, ref_px REAL, ref_mc REAL, score INTEGER, band TEXT, hit TEXT DEFAULT '', "
+                            "best REAL, last REAL, final REAL, done INTEGER DEFAULT 0, checked REAL DEFAULT 0)")
             self.db.commit()
+
+    TRACKED_FIELDS = ("hit", "best", "last", "final", "done", "checked")
+
+    def add_tracked(self, message_id, mint, channel, posted, ref_px, ref_mc, score, band):
+        with self.lock:
+            self.db.execute("INSERT OR IGNORE INTO tracked(message_id, mint, channel, posted, ref_px, ref_mc, score, "
+                            "band) VALUES(?,?,?,?,?,?,?,?)", (message_id, mint, channel, posted, ref_px, ref_mc, score,
+                                                              band))
+            self.db.commit()
+
+    def update_tracked(self, message_id, **fields):
+        cols = [k for k in fields if k in self.TRACKED_FIELDS]
+        if not cols:
+            return
+        with self.lock:
+            self.db.execute(f"UPDATE tracked SET {', '.join(f'{c}=?' for c in cols)} WHERE message_id=?",
+                            [fields[c] for c in cols] + [message_id])
+            self.db.commit()
+
+    def _rows(self, sql, args=()):
+        with self.lock:
+            cur = self.db.execute(sql, args)
+            names = [d[0] for d in cur.description]
+            return [dict(zip(names, r)) for r in cur.fetchall()]
+
+    def active_tracked(self):
+        """Posts still inside their 24 h, least recently checked first (a busy round can't starve the same ones)."""
+        return self._rows("SELECT * FROM tracked WHERE done=0 ORDER BY checked, posted")
+
+    def all_tracked(self):
+        return self._rows("SELECT * FROM tracked ORDER BY posted")
 
     def get(self, key):
         with self.lock:

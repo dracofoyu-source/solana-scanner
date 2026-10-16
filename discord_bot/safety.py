@@ -36,6 +36,12 @@ def parse_report(r):
     locked = [x for x in locked if x is not None]
     supply = _num((r.get("token") or {}).get("supply"))
     creator = _num(r.get("creatorBalance"))
+    sides = [((m.get("lp") or {}).get("quoteUSD"), (m.get("lp") or {}).get("baseUSD")) for m in markets]
+    quotes = [_num(q) for q, _ in sides if _num(q)]
+    # DexScreener often has no liquidity for launch-style pools; the report does. On the launch curve its pool sides
+    # already include the curve's built-in reserves (both sides are worth about the same), which is what the price
+    # moves against -- so the buy-size estimate can use the biggest pool's quote side as it is.
+    liq = _num(r.get("totalMarketLiquidity")) or (sum((_num(q) or 0) + (_num(b) or 0) for q, b in sides) or None)
     return {"mint_off": r.get("mintAuthority") is None, "freeze_off": r.get("freezeAuthority") is None,
             "lp_locked_pct": max(locked) if locked else None,
             "on_curve": bool(markets) and all(m.get("marketType") == "pump_fun" for m in markets),
@@ -43,6 +49,7 @@ def parse_report(r):
             "holders": int(r["totalHolders"]) if _num(r.get("totalHolders")) is not None else None,
             "linked": int(r["graphInsidersDetected"]) if _num(r.get("graphInsidersDetected")) is not None else None,
             "creator_pct": creator / supply * 100 if creator is not None and supply else None,
+            "liq_usd": liq, "pool_quote_usd": max(quotes) if quotes else None,
             "dangers": [str(x.get("name")) for x in r.get("risks") or []
                         if isinstance(x, dict) and x.get("level") == "danger" and x.get("name")]}
 

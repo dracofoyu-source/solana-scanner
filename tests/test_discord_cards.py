@@ -54,6 +54,19 @@ def test_partial_and_missing_parts():
     assert dict(clean["fields"])["Risk flags"] == texts.NO_FLAGS
 
 
+def test_real_world_gaps_filled():
+    no_liq = dict(D, liq=None)                                                # DexScreener often has no liquidity here
+    e, _ = build("post", PUMP, no_liq, dict(SAFE, liq_usd=17800, pool_quote_usd=10000), "ok", FACTS, T)
+    f = dict(e["fields"])
+    assert "Liq $17.8K (37.7% of MC)" in f["Market"] and "about 2.0%" in f["Buy size"]   # from the safety report
+    one = build("post", PUMP, D, dict(SAFE, linked=1), "ok", dict(FACTS, creator_launches_24h=1, same_name_1h=1), T)[0]
+    g = dict(one["fields"])
+    assert "creator launched 1 coin in 24 h" in g["Candle tracker"] and "1 other coin used" in g["Candle tracker"]
+    assert "1 linked-wallet flag" in g["Risk flags"] and "1 linked-wallet flags" not in g["Risk flags"]
+    why = g["Why it's here"].split("\n")
+    assert "Buy share" in why[0] or "Volume" in why[0] or "Active" in why[0]   # momentum first, like the example
+
+
 def test_scan_card():
     e, meta = build("scan", PUMP, D, SAFE, "ok", {"seen": False}, T, notes=["graduated"],
                     tracker={"known": True, "peak_m5": 120, "last_h1": 300})
@@ -61,6 +74,8 @@ def test_scan_card():
     assert e["title"].startswith("Playground ($PLAY) | ") and e["footer"] == texts.LABEL_SCAN
     assert "Result tracking" not in f and f["Notes"] == "graduated" and "What stands out" in f
     assert "not seen" in f["Candle tracker"].lower() and "links not shown" in f["Socials"]
+    bare, _ = build("scan", PUMP, D, None, "error", None, T, tracker={"known": True, "mint": PUMP})   # no launch time
+    assert dict(bare["fields"])["Candle tracker"].startswith("Saw it launch")
     nothing, _ = build("scan", PUMP, None, None, "missing", None, T, notes=[texts.NOT_FOUND])
     assert dict(nothing["fields"]).get("Notes") == texts.NOT_FOUND and "Market" not in dict(nothing["fields"])
 

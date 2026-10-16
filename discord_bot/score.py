@@ -4,7 +4,7 @@ guess (spec 2026-10-16-discord-cards-design.md §2); /stats shows how each band 
 Also: plain risk flags and a buy-size estimate. Pure functions: no network, no Discord."""
 import math
 
-from discord_bot.texts import clean_name, money
+from discord_bot.texts import clean_name, money, plural
 
 STRONG, MIXED = 75, 50
 LOOK = {"STRONG": ("\U0001f7e2", 0x2ECC71), "MIXED": ("\U0001f7e1", 0xF1C40F), "WEAK": ("\U0001f534", 0xE74C3C),
@@ -82,10 +82,10 @@ def score(d, safety):
         safe += add(_tier(-top10 if top10 is not None else None, [(-25, 8), (-40, 4)]),
                     f"Top-10 wallets hold {top10 or 0:.0f}% (pools left out)")
         safe += add(5 if linked == 0 else 2 if isinstance(linked, int) and linked <= 3 else 0,
-                    "No linked-wallet flags" if linked == 0 else f"Only {linked} linked-wallet flags")
+                    "No linked-wallet flags" if linked == 0 else f"Only {plural(linked, 'linked-wallet flag')}")
     total = momentum + market + safe if safe is not None else None
     label = "PARTIAL" if total is None else "STRONG" if total >= STRONG else "MIXED" if total >= MIXED else "WEAK"
-    reasons = [r for _, r in sorted(earned, key=lambda x: -x[0])][:MAX_REASONS]
+    reasons = [r for _, r in earned][:MAX_REASONS]          # momentum, then market, then safety -- like the example
     return {"total": total, "momentum": momentum, "market": market, "safety": safe, "label": label,
             "emoji": LOOK[label][0], "color": LOOK[label][1], "reasons": reasons}
 
@@ -114,7 +114,7 @@ def risk_flags(d, safety, facts, age_min):
     if s.get("freeze_off") is False:
         out.append("Freeze authority is ON (wallets can be frozen)")
     if isinstance(s.get("linked"), int) and s["linked"] > 0:
-        out.append(f"{s['linked']} linked-wallet flags")
+        out.append(plural(s["linked"], "linked-wallet flag"))
     out += [f"Safety report: {clean_name(x, cap=60, fallback='danger flag')}" for x in s.get("dangers") or []]
     launches, same = t.get("creator_launches_24h"), t.get("same_name_1h")
     if isinstance(launches, int) and launches >= 5:
@@ -124,9 +124,13 @@ def risk_flags(d, safety, facts, age_min):
     return out
 
 
-def buy_impact(d, usd=100):
-    """About how much a buy of `usd` moves the price, in %, for a pool holding `liq` dollars (half on each side)."""
-    liq = _get(d or {}, "liq")
-    if not liq or liq <= 0:
+def buy_impact(d, usd=100, quote_usd=None):
+    """About how much a buy of `usd` moves the price, in %: a constant-product pool whose quote side holds
+    `quote_usd` dollars (from the safety report), else half of the pair's `liq`."""
+    q = _f(quote_usd)
+    if not q:
+        liq = _get(d or {}, "liq")
+        q = liq / 2 if liq and liq > 0 else None
+    if not q or q <= 0:
         return None
-    return ((1 + usd / (liq / 2)) ** 2 - 1) * 100
+    return ((1 + usd / q) ** 2 - 1) * 100

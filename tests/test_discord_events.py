@@ -71,12 +71,16 @@ class Chan:
         for p in list(self.pinned):
             yield p
 
-    async def send(self, content=None, embed=None, delete_after=None):
+    async def send(self, content=None, embed=None, delete_after=None, reference=None, mention_author=None):
         if self.send_exc:
             raise self.send_exc
         m = Sent(self, content, embed)
+        m.reference = reference
         self.sent.append(m)
         return m
+
+    def get_partial_message(self, mid):
+        return types.SimpleNamespace(to_reference=lambda fail_if_not_exists=True: ("ref", mid, fail_if_not_exists))
 
     async def fetch_message(self, mid):
         m = next((s for s in self.sent if s.id == mid and not s.deleted), None)
@@ -176,7 +180,7 @@ class FreshDex:
     def lookup(self, mint):
         if self.status != "ok":
             return None, self.status
-        return {"name": "Fresh Coin", "symbol": "FRSH", "mc": self.mc, "fdv": self.mc, "liq": 20000.0,
+        return {"name": "Fresh Coin", "symbol": "FRSH", "px": "0.001", "mc": self.mc, "fdv": self.mc, "liq": 20000.0,
                 "vol": {"h1": 50000.0}, "chg": {"m5": 10.0, "h1": self.h1}, "pc": (T - 1800) * 1000, "dex": "pumpfun",
                 "soc": [], "web": 0}, "ok"
 
@@ -186,9 +190,18 @@ def coin(i, mint=None):
             "change_h1": 150, "change_m5": 5, "vol_h1": 5000, "graduated": False}
 
 
-def make_runner(coins, dex=None, test_mode=False, conf=CONF):
+class FakePrices:
+    def __init__(self, factor):
+        self.factor = factor
+
+    def prices(self, mints):
+        return {m: 0.001 * self.factor for m in mints}
+
+
+def make_runner(coins, dex=None, test_mode=False, conf=CONF, prices=None):
     d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-    r = Runner(conf, State(pathlib.Path(d.name) / "state.db"), FakeTracker(coins), dex or FreshDex(), test_mode=test_mode)
+    r = Runner(conf, State(pathlib.Path(d.name) / "state.db"), FakeTracker(coins), dex or FreshDex(), test_mode=test_mode,
+               prices=prices)
     r.configure({"basic": "10", "premium": "20", "coin_scan": "30", "test": "50", "test_guard": "60"})   # as on_ready does
     return d, r
 
@@ -205,6 +218,9 @@ BOT_ID = 900
 class HBot(app.Bot):
     guilds = property(lambda s: [s._g])
     user = property(lambda s: types.SimpleNamespace(id=BOT_ID, name="bot"))
+
+    async def sync_commands(self):                                             # never talk to the real Discord
+        self.synced = True
 
 
 async def booted(runner, guild):
@@ -664,10 +680,97 @@ def test_gate_refuses_powerful_role():
     assert any("moderator" in line and "gate is OFF" in line for line in LOGS), LOGS
 
 
+async def until(cond, timeout=3.0):
+    """Wait for the bot's background loop instead of betting on one fixed sleep (a busy PC is slower)."""
+    for _ in range(int(timeout / 0.02)):
+        if cond():
+            return
+        await asyncio.sleep(0.02)
+
+
+def test_post_is_tracked_and_reply_goes_under_it():
+    fast()
+
+    async def go():
+        d, r = make_runner([coin(1)], prices=FakePrices(2.5))
+        g, ch = server()
+        b = await booted(r, g)
+        await until(lambda: any(m.reference is not None for m in ch["basic"].sent))   # post, then the price round
+        b.rounds_task.cancel()
+        post = next(m for m in ch["basic"].sent if m.embed is not None)
+        tracked = r.state.all_tracked()
+        replies = [m for m in ch["basic"].sent if m.reference is not None]
+        return post, tracked, replies
+    post, tracked, replies = arun(go())
+    assert len(tracked) == 1 and tracked[0]["message_id"] == str(post.id) and tracked[0]["ref_px"] == 0.001
+    assert len(replies) == 1 and "2x" in replies[0].content and replies[0].reference == ("ref", post.id, False)
+
+
+class Interaction:
+    def __init__(self, channel_id):
+        self.channel_id, self.calls = channel_id, []
+        outer = self
+
+        class Response:
+            async def defer(self, ephemeral=False, thinking=False):
+                outer.calls.append(("defer", ephemeral, thinking))
+
+            async def send_message(self, content=None, ephemeral=False):
+                outer.calls.append(("message", content, ephemeral))
+
+        class Followup:
+            async def send(self, embed=None, ephemeral=False):
+                outer.calls.append(("followup", embed.title, ephemeral))
+        self.response, self.followup = Response(), Followup()
+
+
+def test_stats_private_and_deferred():
+    fast()
+
+    async def go():
+        d, r = make_runner([])
+        r.state.add_tracked("m1", "MINT1", "10", T, 1.0, 1e4, 80, "STRONG")
+        g, ch = server()
+        b = await booted(r, g)
+        b.rounds_task.cancel()
+        live = Interaction(40)
+        await b.answer_stats(live)
+        d2, rt = make_runner([], test_mode=True)
+        bt = await booted(rt, g)
+        bt.rounds_task.cancel()
+        wrong, right = Interaction(40), Interaction(50)
+        await bt.answer_stats(wrong)
+        await bt.answer_stats(right)
+        return live.calls, wrong.calls, right.calls
+    live, wrong, right = arun(go())
+    assert live == [("defer", True, True), ("followup", "Candle bot: the whole record", True)]
+    assert wrong[0][0] == "message" and "Test mode" in wrong[0][1] and wrong[0][2] is True
+    assert right[-1] == ("followup", "Candle bot: the whole record", True)
+
+
+def test_commands_sync_failure_is_logged():
+    fast()
+
+    async def go():
+        d, r = make_runner([])
+        g, ch = server()
+        b = await booted(r, g)
+        b.rounds_task.cancel()
+
+        async def refuse(guild=None):
+            raise forbidden()
+        b.tree.sync = refuse
+        LOGS.clear()
+        await app.Bot.sync_commands(b)
+    arun(go())
+    assert any("/stats" in line and "applications.commands" in line for line in LOGS), LOGS
+
+
 def test_post_uses_fresh_numbers():
     d, r = make_runner([coin(1)], dex=FreshDex(h1=300.0, mc=99000.0))
     post = r.tick(T)[0]
-    assert dict(post[2]["fields"])["Market cap"] == "$99.0K" and dict(post[2]["fields"])["1h change"] == "+300%"
+    f = dict(post[2]["fields"])
+    assert "MC $99.0K" in f["Market"] and "1h +300%" in f["Buying pressure"]
     d2, r2 = make_runner([coin(1)], dex=FreshDex(h1=5.0))                    # no longer rising: dropped, not posted
     assert r2.tick(T) == [] and len(r2.queue) == 0
     d3, r3 = make_runner([coin(1)], dex=FreshDex(status="busy"))             # no budget: wait, keep it queued
