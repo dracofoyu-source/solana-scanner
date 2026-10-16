@@ -67,8 +67,18 @@ data problems). Every label was still `pending` (grades start on the evening of 
     - The profit is weighted like everything else (a weight-10 row is 10 alerts).
   - If the top 2 coins make more than half of the paper profit, the result is flagged **lottery** on the card.
 - **No passing threshold means no alerts.** The card then says so. A near miss is still a miss.
-- **Many tries:** about 13 ideas x 3 moments is ~40 tries, so one of them can look good by luck. The two separate check
-  periods are the guard against that. The report lists every try, including the failures.
+- **Many tries:** the exact list (16 Oct, `tracker.lab.tries()`) is:
+  - 10 ranked clues (H1, H2a, H2b, H3, H4a, H4b, H5, H7a, H7b, H8) x 3 cut-offs (top 1%, 0.1%, 5%);
+  - 9 yes/no clues (H6, H9, H10a, H10b, H11a, H11b, H11c, H12a, H12b), one try each;
+  - so 39 tries x 3 moments = **117 tries**, plus the H13 models (2 models x 3 cut-offs x 3 moments on check A, then
+    the better one per moment and cut-off on check B: 9 more).
+
+  With that many tries, some will look good by luck. The two separate check periods are the guard against that. The
+  report lists every try, including the failures and the "no data" ones.
+- **Ties:** when many coins share the threshold value (e.g. most have 0 snipers), all of them are alerted, so a "top
+  1%" try can alert far more than 1%. The report shows the real share.
+- **Yes/no clues** alert every coin with that value. H12c (serial launchers: 5+ earlier launches, none graduated) is
+  expected to run LESS: it is reported as a warning and never alerts.
 - **Never used:** date, hour, weekday or anything else calendar-based.
 
 ## Ideas (one line each: name -- clue(s) -- direction expected -- why)

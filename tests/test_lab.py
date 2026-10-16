@@ -40,4 +40,71 @@ def test_groups():
     assert (lab.group(c, "trade")["busy_by_t"] == 1).all() and len(lab.group(c, "all")) == len(c)
 
 
+def rows_with(clue, values, weights=None, runner=None, **extra):
+    n = len(values)
+    d = {clue: values, "meta_weight": weights or [1] * n, "runner": runner or [0] * n, "label_status": ["graded"] * n,
+         "moment": [2] * n, "mins_to_10x": [30.0] * n, "meta_entry_sol": [3e-8] * n, "meta_p24_x": [0.5] * n,
+         "meta_migrated_s": [float("nan")] * n, "meta_sol_usd": [150.0] * n}
+    d.update(extra)
+    return pd.DataFrame(d)
+
+
+def m(alerts_raw=40, hit=0.1, pnl=10.0):
+    return {"alerts_raw": alerts_raw, "hit": hit, "pnl_usd": pnl}
+
+
+def test_threshold_weighted_quantile():
+    hi = lab.Idea("Hx", "n_buyers", "high", "trade")
+    r = rows_with("n_buyers", list(range(1, 101)))
+    assert lab.fit_threshold(r, hi, 0.05) == 96
+    r2 = rows_with("n_buyers", list(range(1, 101)), weights=[1] * 99 + [10])
+    assert lab.fit_threshold(r2, hi, 0.05) == 100
+    assert lab.alert_mask(r, hi, 96).sum() == 5
+
+
+def test_ties_report_true_share():
+    lo = lab.Idea("H7a", "snipers_2s", "low", "trade")
+    r = rows_with("snipers_2s", [0] * 900 + list(range(1, 101)))
+    thr = lab.fit_threshold(r, lo, 0.01)
+    assert thr == 0
+    a = lab.metrics(r, lab.alert_mask(r, lo, thr))
+    assert a["share"] >= 0.9 and a == lab.metrics(r, lab.alert_mask(r, lo, thr))
+
+
+def test_all_missing_clue_reports_no_data():
+    idea = lab.Idea("H9", "proven_buyers", "ge1", "trade")
+    r = rows_with("proven_buyers", [float("nan")] * 50)
+    assert lab.fit_threshold(r, idea, 0.01) is None
+    mm = lab.metrics(r, lab.alert_mask(r, idea, None))
+    assert lab.verdict(mm, mm, threshold=None) == "no data" and not lab.passes(mm, mm)
+
+
+def test_empty_period_fails_cleanly():
+    r = rows_with("n_buyers", []).astype({"n_buyers": float})
+    mm = lab.metrics(r, pd.Series([], dtype=bool))
+    assert mm["alerts_raw"] == 0 and mm["hit"] is None and mm["pnl_usd"] == 0 and mm["base"] is None
+    assert not lab.passes(mm, mm) and lab.verdict(mm, mm) == "too few alerts"
+
+
+def test_one_heavy_runner_is_lottery():
+    r = rows_with("n_buyers", list(range(30)), weights=[1] * 29 + [10], runner=[0] * 29 + [1])
+    mm = lab.metrics(r, pd.Series([True] * 30))
+    assert mm["alerts_raw"] == 30 and mm["hit"] >= 0.05 and mm["pnl_usd"] > 0 and mm["lottery"]
+
+
+def test_bar_rules():
+    assert lab.passes(m(30, 0.05, 0.0), m(30, 0.05, 0.0))
+    assert not lab.passes(m(29), m()) and not lab.passes(m(hit=0.049), m()) and not lab.passes(m(), m(pnl=-0.01))
+    assert lab.verdict(m(29), m()) == "too few alerts" and lab.verdict(m(hit=0.049), m()) == "fail"
+    assert lab.verdict(m(), m()) == "pass" and lab.verdict(m(29, hit=0.01), m()) == "fail"
+
+
+def test_registered_ideas():
+    ids = [i.id for i in lab.IDEAS]
+    assert len(ids) == len(set(ids)) == 20 and lab.CUTOFFS == (0.01, 0.001, 0.05)
+    assert {i.group for i in lab.IDEAS if i.id[:3] in ("H1", "H2a", "H3", "H5", "H9")} <= {"trade"}
+    assert all(i.group == "all" for i in lab.IDEAS if i.id.startswith(("H10", "H11", "H12")))
+    assert len(lab.tries()) == (10 * 3 + 9) * 3                      # rank ideas x 3 cut-offs + the others, x 3 moments
+
+
 if __name__ == "__main__": run(globals())
