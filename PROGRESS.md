@@ -48,7 +48,17 @@ their 1-minute grading window (16.5 h) isn't missed: 7,421 spike-only coins, 66,
 656 of 1,431 grading candidates still get 1-min grades, the rest 5-min. Tomorrow's switchover import continues from
 the saved per-file line counts (nothing doubled). Tracker down ~1 min.
 
-**Next after switchover:** stage 2 (clues + lab) needs its own plan (writing-plans) from spec section 14.2.
+**Stage 2a (clues + dataset) BUILT 15 Oct on branch `stage2a` (worktree .worktrees/stage2a; owner: "Yes, build it"):**
+plan + ledger (every ruling): docs/superpowers/plans/2026-10-15-stage2a-clues-dataset.md,
+.superpowers/sdd/2026-10-15-stage2a-clues-dataset/progress.md. `tracker/features.py` (clues at T = 2/5/10 min, no
+look-ahead), `tracker/context.py` (creator history, same-name buzz, bot wallets, proven wallets only after the runner's
+grade existed), `tracker/dataset.py` (`python -m tracker.dataset --from 2026-10-15 --to 2026-10-16` ->
+data/lab/dataset_<from>_<to>.csv.gz; read-only on the tracker's data). 15 Oct build: 70,072 rows, 23,492 coins,
+3,919 with trades (96.9% complete), 56 s, 1.32 GB peak; all labels still `pending` (grades start 16 Oct evening).
+Found: the launch feed sometimes reports OLD tokens as new (USDC, JUP, PUMP... 90 on 15 Oct) -> label `not_new`, kept
+out of tests and context. Ideas registered BEFORE results: research/HYPOTHESES.md (H1-H13, the bar, the time split).
+Next: fresh review of the branch, then merge (owner OK). **Stage 2b** (the honest tests, the bar, past_alerts.csv for
+the practice trader) waits for ~7 days of grades, i.e. ~23 Oct.
 
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
 15 Oct; its spec: Claude Workspace\practice-trader\docs\superpowers\specs\2026-10-15-practice-trader-design.md). That
