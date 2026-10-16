@@ -15,6 +15,8 @@ TRADE_KEYS = ("n_trades", "n_buys", "n_sells", "n_buyers", "n_sellers", "sol_in"
               "top5_share", "top10_share", "creator_sold", "creator_sold_share", "snipers_2s", "sniper_sol_share",
               "bot_trade_share", "proven_buyers") + tuple(f"secs_to_sol{s}" for s in SOL_LEVELS)
 CTX_KEYS = ("creator_launches", "creator_graduated", "creator_runners", "same_name_1h", "same_name_6h")
+SNAP_KEYS = ("mc_usd", "liq_usd", "m5_txns", "h1_vol", "chg_m5", "socials", "has_web", "boosted")
+COIN_KEYS = ("instant", "graduated_by_t", "creator_buy_sol")
 
 
 def _f(x):
@@ -83,7 +85,7 @@ def _best_pair(pairs):
 
 
 def _snap_clues(snaps, t_end):
-    out = dict.fromkeys(("mc_usd", "liq_usd", "m5_txns", "h1_vol", "chg_m5", "socials", "has_web", "boosted"))
+    out = dict.fromkeys(SNAP_KEYS)
     seen = [s for s in snaps or [] if s.get("ts") is not None and s["ts"] <= t_end]
     if not seen:
         return out

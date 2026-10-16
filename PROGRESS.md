@@ -53,12 +53,18 @@ plan + ledger (every ruling): docs/superpowers/plans/2026-10-15-stage2a-clues-da
 .superpowers/sdd/2026-10-15-stage2a-clues-dataset/progress.md. `tracker/features.py` (clues at T = 2/5/10 min, no
 look-ahead), `tracker/context.py` (creator history, same-name buzz, bot wallets, proven wallets only after the runner's
 grade existed), `tracker/dataset.py` (`python -m tracker.dataset --from 2026-10-15 --to 2026-10-16` ->
-data/lab/dataset_<from>_<to>.csv.gz; read-only on the tracker's data). 15 Oct build: 70,072 rows, 23,492 coins,
-3,919 with trades (96.9% complete), 56 s, 1.32 GB peak; all labels still `pending` (grades start 16 Oct evening).
-Found: the launch feed sometimes reports OLD tokens as new (USDC, JUP, PUMP... 90 on 15 Oct) -> label `not_new`, kept
-out of tests and context. Ideas registered BEFORE results: research/HYPOTHESES.md (H1-H13, the bar, the time split).
-Next: fresh review of the branch, then merge (owner OK). **Stage 2b** (the honest tests, the bar, past_alerts.csv for
-the practice trader) waits for ~7 days of grades, i.e. ~23 Oct.
+data/lab/dataset_<from>_<to>.csv.gz; read-only on the tracker's data). Build over all days so far (14-16 Oct):
+76,429 rows, 25,559 coins, 38 s, 1.18 GB peak (rows are written day by day); all labels still `pending` (grades start
+16 Oct evening).
+Fresh review (opus) found the trade clues leaked the future: whether a coin HAS trades depends on the 10-min download
+rule (busy at 10 min), and many 15 Oct downloads were cut short. Fixed: trade clues at T only for coins busy by T
+(`busy_by_t`), launched after the 15 Oct 19:50 UTC schedule change (`meta_era` v2), with complete trades from launch
+to T; `meta_weight` = 10 for the 1-in-10 early-fake sample, 0 for early fakes outside it. 14-15 Oct (era v1) is kept
+for checks only. Also fixed: repeat bot trades kept, power-cut gzip files read safely.
+Found: the launch feed sometimes reports OLD tokens as new (USDC, JUP, PUMP... 92 so far) -> label `not_new`, kept
+out of tests and context. Ideas registered BEFORE results: research/HYPOTHESES.md (H1-H13, the bar, the time split,
+the weights, the trade group). Next: merge (owner OK). **Stage 2b** (the honest tests, the bar, past_alerts.csv for
+the practice trader) waits for ~7 days of v2 grades, i.e. ~23 Oct.
 
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
 15 Oct; its spec: Claude Workspace\practice-trader\docs\superpowers\specs\2026-10-15-practice-trader-design.md). That

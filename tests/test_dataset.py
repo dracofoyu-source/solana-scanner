@@ -1,20 +1,21 @@
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import gzip
 import json
+import random
 import tempfile
 from datetime import datetime, timezone
 import pandas as pd
 from tests._t import run
-from tracker.dataset import build_dataset, load_snaps, load_trades
+from tracker.dataset import CLUE_COLUMNS, COLUMNS, _read, build_dataset, load_snaps, load_trades
 from tracker.features import clues
 from tracker.store import Store
 
-DAY0 = datetime(2026, 10, 14, tzinfo=timezone.utc).timestamp()
+DAY0 = datetime(2026, 10, 16, tzinfo=timezone.utc).timestamp()      # after the 15 Oct trade-schedule change (era v2)
 NOW = DAY0 + 3 * 86400
 
 
 def mint(tag):
-    return (tag + "1" * 44)[:44]
+    return (tag + "1" * 44)[:44]                                    # in the 1-in-10 sample: A, F, L, U, Y
 
 
 def day(ts):
@@ -27,13 +28,19 @@ def gz(path, rows):
         f.writelines(json.dumps(r) + "\n" for r in rows)
 
 
-def tr(created, sec, wallet, side="b", sol=1.0, tokens=100.0):
-    return [int(created + sec), wallet, side, sol, tokens, 1e-8 * (1 + sec / 100), "c", int((sec + 5) * 1000)]
+def tr(created, sec, wallet, side="b", sol=1.0, tokens=100.0, slot=None):
+    return [int(created + sec), wallet, side, sol, tokens, 1e-8 * (1 + sec / 100), "c",
+            slot if slot is not None else int((sec + 5) * 1000)]
+
+
+def fetch(m, created, trades, age=10, at=640, complete=True, why="busy"):
+    return {"mint": m, "age": age, "fetched": created + at, "complete": complete, "why": why, "new": trades}
 
 
 def snap_row(m, created, sec, m5=40):
     return {"mint": m, "age": sec // 60, "ts": created + sec, "pairs": [{"dex": "pumpfun", "mc": 9000, "fdv": 9000,
-            "tx": {"m5": {"buys": m5, "sells": 1}}, "vol": {"h1": 500}, "chg": {"m5": 3}, "web": 0, "soc": [], "boost": None}]}
+            "tx": {"m5": {"buys": m5, "sells": 1}}, "vol": {"h1": 500}, "chg": {"m5": 3}, "web": 0, "soc": [], "boost": None,
+            "pc": (created - 0.5) * 1000}]}
 
 
 def grade(runner, coarse=0):
@@ -50,38 +57,59 @@ def fixture():
         "R": dict(created=t0, creator="CR", trades_saved=5, graded=1, peak_m5=80, trade_fetches=1),
         "N": dict(created=t0 + 60, creator="CR", trades_saved=5, graded=1, peak_m5=50, trade_fetches=1),
         "Q": dict(created=t0 + 120, creator="CQ", peak_m5=3),
-        "F": dict(created=t0 + 180, creator="CF", peak_m5=40),
+        "F": dict(created=t0 + 180, creator="CF", peak_m5=40),                     # early fake in the sample, fetch lost
         "I": dict(created=t0 + 240, creator="CI", instant=1, migrated=t0 + 240.2, peak_m5=0),
         "X": dict(created=t0 + 300, creator="CX", trades_saved=3, graded=2, peak_m5=60, trade_fetches=1),
         "P": dict(created=NOW - 3600, creator="CP", trades_saved=3, peak_m5=60, trade_fetches=1),
         "O": dict(created=t0 + 360, creator="CO", trades_saved=3, peak_m5=60, trade_fetches=1),   # old token, seen as new
         "U": dict(created=t0 + 420, creator="CU", peak_m5=60),                                     # old pair on DexScreener
+        "K": dict(created=t0 + 480, creator="CK", trades_saved=2, graded=1, peak_m5=41, trade_fetches=1),  # busy only at 10 min
+        "L": dict(created=t0 + 540, creator="CL", peak_m5=11),                                     # K's twin that faded
+        "A": dict(created=t0 + 600, creator="CA", trades_saved=2, graded=1, peak_m5=41, trade_fetches=1),  # sampled early fake
+        "B": dict(created=t0 + 660, creator="CB", peak_m5=41),                                     # early fake, not sampled
+        "C": dict(created=t0 + 720, creator="CC", trades_saved=2, graded=1, peak_m5=900, trade_fetches=1), # capped download
+        "G": dict(created=t0 + 780, creator="CG", trades_saved=2, graded=1, peak_m5=41, trade_fetches=1),  # covered to 5 min
     }
     for tag, c in coins.items():
         s.add_coin({"mint": mint(tag), "name": f"name {tag}", "symbol": tag, "sol_amount": 1.0, **c})
-    s.put_grade(mint("R"), 2, grade(1)); s.put_grade(mint("R"), 5, grade(1))
+    for tag in "RAKCG":
+        for m in (2, 5, 10):
+            s.put_grade(mint(tag), m, grade(1 if tag == "R" else 0))
     s.put_grade(mint("N"), 2, grade(0)); s.put_grade(mint("N"), 5, grade(0))
     ids = s.wallet_ids(["CR", "w1", "w2"])
     s.close()
     cr = coins["R"]["created"]
     # R's trades arrive in two fetches that overlap by one trade (10-min grab + 60-min top-up)
     gz(root / "trades" / f"{day(cr)}.jsonl.gz", [
-        {"mint": mint("R"), "age": 10, "fetched": cr + 640, "complete": True, "why": "busy",
-         "new": [tr(cr, -1, ids[0]), tr(cr, 20, ids[1]), tr(cr, 200, ids[2])]},
-        {"mint": mint("R"), "age": 60, "fetched": cr + 3640, "complete": True, "why": "busy",
-         "new": [tr(cr, 200, ids[2]), tr(cr, 900, ids[1], "s")]}])
-    for tag in ("N", "X", "P"):
+        fetch(mint("R"), cr, [tr(cr, -1, ids[0]), tr(cr, 20, ids[1]), tr(cr, 200, ids[2])]),
+        fetch(mint("R"), cr, [tr(cr, 200, ids[2]), tr(cr, 900, ids[1], "s")], age=60, at=3640)])
+    for tag in ("N", "X", "P", "K", "A", "G", "C"):
         c = coins[tag]["created"]
-        gz(root / "trades" / f"{day(c)}.jsonl.gz", [{"mint": mint(tag), "age": 10, "fetched": c + 640, "complete": True,
-                                                     "why": "busy", "new": [tr(c, -1, ids[0] if tag == "N" else 99), tr(c, 30, 5)]}])
+        rows = [tr(c, -1, ids[0] if tag == "N" else 99), tr(c, 30, 5)]
+        kw = {"why": "sample"} if tag == "A" else {"at": 300} if tag == "G" else {}
+        if tag == "C":                                                  # newest-first grab capped: its first 6.5 min are lost
+            rows, kw = [tr(c, 400, 5), tr(c, 500, 6)], {"complete": False}
+        gz(root / "trades" / f"{day(c)}.jsonl.gz", [fetch(mint(tag), c, rows, **kw)])
     c = coins["O"]["created"]                                          # traded 20 min before the "launch" we saw
-    gz(root / "trades" / f"{day(c)}.jsonl.gz", [{"mint": mint("O"), "age": 10, "fetched": c + 640, "complete": True,
-                                                 "why": "busy", "new": [tr(c, -1200, 7), tr(c, 30, 5)]}])
+    gz(root / "trades" / f"{day(c)}.jsonl.gz", [fetch(mint("O"), c, [tr(c, -1200, 7), tr(c, 30, 5)])])
+    quiet = {"Q": 2, "K": 10, "L": 10}
     for tag, c in coins.items():
-        row = snap_row(mint(tag), c["created"], 60, m5=2 if tag == "Q" else 40)
-        row["pairs"][0]["pc"] = (c["created"] - (400 * 86400 if tag == "U" else 0.5)) * 1000
+        row = snap_row(mint(tag), c["created"], 60, m5=quiet.get(tag, 40))
+        if tag == "U":
+            row["pairs"][0]["pc"] = (c["created"] - 400 * 86400) * 1000
         gz(root / "snapshots" / f"{day(c['created'])}.jsonl.gz", [row])
+    for tag, m5 in (("K", 40), ("L", 5), ("A", 3), ("B", 3)):          # the 10-minute snapshot
+        gz(root / "snapshots" / f"{day(coins[tag]['created'])}.jsonl.gz", [snap_row(mint(tag), coins[tag]["created"], 600, m5)])
     return d, root
+
+
+def built(**kw):
+    d, root = fixture()
+    out = root / "lab" / "ds.csv.gz"
+    summary = build_dataset(root, out, DAY0, NOW, now=NOW, **kw)
+    df = pd.read_csv(out)
+    row = lambda tag, m: df[(df["mint"] == mint(tag)) & (df["moment"] == m)].iloc[0]   # noqa: E731
+    return d, summary, df, row
 
 
 def test_trades_merged_once():
@@ -89,35 +117,79 @@ def test_trades_merged_once():
     trades, meta = load_trades(root, {mint("R")})
     assert len(trades[mint("R")]) == 4                                 # 5 rows saved, one overlap
     assert [x[0] for x in trades[mint("R")]] == sorted(x[0] for x in trades[mint("R")])
-    assert meta[mint("R")] == {"complete": True, "why": ["busy"]}
+    cr = DAY0 + 3600
+    assert meta[mint("R")]["why"] == ["busy"]
+    assert [(f[0], f[1], f[2]) for f in meta[mint("R")]["fetches"]] == [(cr + 640, True, 10), (cr + 3640, True, 60)]
+
+
+def test_repeat_trades_in_one_fetch_kept():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    root = pathlib.Path(d.name)
+    c = DAY0 + 3600
+    bot = [tr(c, 5, 42, slot=7001), tr(c, 5, 42, slot=7002), tr(c, 5, 42, slot=7003)]   # 3 identical bot buys, 1 second
+    gz(root / "trades" / f"{day(c)}.jsonl.gz", [fetch(mint("Z"), c, bot + [tr(c, 9, 1)]),
+                                                fetch(mint("Z"), c, [tr(c, 9, 1), tr(c, 700, 2)], age=60, at=3640)])
+    trades, _ = load_trades(root, {mint("Z")})
+    assert len(trades[mint("Z")]) == 5                                 # all 3 bot buys + 2, the overlap once
 
 
 def test_labels_and_rows():
-    d, root = fixture()
-    out = root / "lab" / "ds.csv.gz"
-    summary = build_dataset(root, out, DAY0, NOW, now=NOW)
-    df = pd.read_csv(out)
+    d, summary, df, row = built()
     lab = {(r["mint"][:1], r["moment"]): (r["label_status"], r["runner"]) for _, r in df.iterrows()}
     assert lab[("R", 2)] == ("graded", 1) and lab[("N", 2)] == ("graded", 0)
     assert lab[("Q", 2)][0] == "assumed_no" and lab[("Q", 2)][1] == 0
     assert lab[("F", 2)][0] == "unlabeled"                             # early fake never fetched or graded
     assert lab[("I", 2)][0] == "instant" and lab[("X", 2)][0] == "incomplete" and lab[("P", 2)][0] == "pending"
     assert summary["rows"] == len(df) and summary["labels"]["graded"] == len(df[df.label_status == "graded"])
-    assert set(df["moment"]) == {2, 5, 10}
-    r2 = df[(df["mint"] == mint("R")) & (df["moment"] == 2)].iloc[0]
-    assert r2["n_trades"] == 2 and r2["has_trades"] == 1 and r2["why"] == "busy"
+    assert set(df["moment"]) == {2, 5, 10} and list(df.columns) == COLUMNS and "has_trades" not in df.columns
+    r2 = row("R", 2)
+    assert r2["n_trades"] == 2 and r2["meta_why"] == "busy" and r2["meta_era"] == "v2"
 
 
 def test_old_tokens_marked_not_new():
-    d, root = fixture()
-    out = root / "lab" / "ds.csv.gz"
-    summary = build_dataset(root, out, DAY0, NOW, now=NOW)
-    df = pd.read_csv(out)
-    status = {r["mint"][:1]: r["label_status"] for _, r in df[df.moment == 2].iterrows()}
-    assert status["O"] == "not_new"                                    # first trade 20 min before the launch
-    assert status["U"] == "not_new"                                    # its DexScreener pair is 400 days old
-    assert status["R"] == "graded" and status["Q"] == "assumed_no"     # a pair made 0.5 s early is normal
+    d, summary, df, row = built()
+    assert row("O", 2)["label_status"] == "not_new"                    # first trade 20 min before the launch
+    assert row("U", 2)["label_status"] == "not_new"                    # its DexScreener pair is 400 days old
+    assert row("R", 2)["label_status"] == "graded" and row("Q", 2)["label_status"] == "assumed_no"
     assert summary["labels"]["not_new"] == len(df[df.label_status == "not_new"])
+
+
+def test_trade_clues_only_when_known_at_t():
+    d, summary, df, row = built()
+    assert pd.isna(row("K", 2)["n_trades"]) and pd.isna(row("L", 2)["n_trades"])    # twins at 2 min: no trade clues
+    assert row("K", 2)["busy_by_t"] == 0 and row("L", 2)["busy_by_t"] == 0
+    assert row("K", 10)["busy_by_t"] == 1 and row("K", 10)["n_trades"] == 2         # busy by 10 min: now they count
+    assert pd.isna(row("L", 10)["n_trades"])
+    assert row("R", 2)["busy_by_t"] == 1 and row("R", 2)["n_trades"] == 2
+
+
+def test_trade_clues_need_full_coverage():
+    d, summary, df, row = built()
+    for m in (2, 5, 10):                                               # capped grab: the coin's start is missing
+        assert pd.isna(row("C", m)["n_trades"]) and row("C", m)["meta_trades_ok"] == 0
+    assert row("G", 5)["n_trades"] == 2 and row("G", 5)["meta_trades_ok"] == 1     # fetched at 5 min: covers 2 and 5
+    assert pd.isna(row("G", 10)["n_trades"]) and row("G", 10)["meta_trades_ok"] == 0
+    assert pd.isna(row("Q", 2)["meta_trades_ok"])                      # not busy: not in the trade group at all
+
+
+def test_design_weights():
+    d, summary, df, row = built()
+    w = {tag: row(tag, 2)["meta_weight"] for tag in "RQKLAFBI"}
+    assert w == {"R": 1, "Q": 1, "K": 1, "L": 1, "A": 10, "F": 0, "B": 0, "I": 0}
+    assert row("A", 2)["n_trades"] == 2                                # the sampled early fake has its trades from launch
+    assert pd.isna(row("B", 2)["n_trades"]) and pd.isna(row("F", 2)["n_trades"])
+
+
+def test_old_era_has_no_trade_clues():
+    d, summary, df, row = built(v2_from=NOW + 1)                       # every coin launched before the schedule change
+    assert df["n_trades"].isna().all() and set(df["meta_era"]) == {"v1"} and (df["meta_weight"] == 0).all()
+
+
+def test_clue_columns_whitelist():
+    c = clues({"mint": "m", "created": 0}, [], [], {}, 2)
+    assert set(c) - {"t_min", "has_trades"} == set(CLUE_COLUMNS) - {"busy_by_t"}
+    assert not {"mint", "created", "moment", "label_status", "runner", "peak_x", "has_trades"} & set(CLUE_COLUMNS)
+    assert not [k for k in CLUE_COLUMNS if k.startswith("meta_")]
 
 
 def test_snapshots_slimmed_without_changing_clues():
@@ -139,12 +211,29 @@ def test_snapshots_slimmed_without_changing_clues():
     assert clues(coin, None, snaps[mint("S")], {}, 2) == clues(coin, None, [row], {}, 2)
 
 
+def test_damaged_gzip_member_skipped():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    rnd = random.Random(7)
+    member = lambda lo: gzip.compress(b"".join(                                         # noqa: E731
+        json.dumps({"i": i, "pad": "%040x" % rnd.getrandbits(160)}).encode() + b"\n" for i in range(lo, lo + 200)))
+    m1, m2, m3 = member(0), member(1000), member(2000)
+    for cut in [5] + [len(m2) * pct // 100 for pct in (3, 15, 40, 60, 85, 99)]:   # bytes of member 2 written before the cut
+        p = pathlib.Path(d.name) / f"c{cut}.jsonl.gz"
+        p.write_bytes(m1 + m2[:cut] + m3)                              # power cut mid-member, then the restart appends more
+        problems = {}
+        got = [r["i"] for r in _read(p, problems)]
+        assert got[:200] == list(range(200)) and got[-200:] == list(range(2000, 2200)), cut
+        mid = got[200:-200]
+        assert mid == list(range(1000, 1000 + len(mid))), cut          # a clean start of member 2, nothing made up
+        assert problems == {"damaged": 1}, (cut, problems)
+    p.write_bytes(m1 + m2[:len(m2) // 2])                              # cut in the last member: keep what was written
+    got = [r["i"] for r in _read(p)]
+    assert got[:200] == list(range(200)) and got[200:] == list(range(1000, 1000 + len(got) - 200)) and len(got) > 200
+
+
 def test_context_fed_in_launch_order():
-    d, root = fixture()
-    out = root / "lab" / "ds.csv.gz"
-    build_dataset(root, out, DAY0, NOW, now=NOW)
-    df = pd.read_csv(out)
-    n2 = df[(df["mint"] == mint("N")) & (df["moment"] == 2)].iloc[0]
+    d, summary, df, row = built()
+    n2 = row("N", 2)
     assert n2["creator_launches"] == 1                                 # R came first from the same creator
     assert n2["proven_buyers"] == 0                                    # R's grade wasn't known yet (25.5 h rule)
 

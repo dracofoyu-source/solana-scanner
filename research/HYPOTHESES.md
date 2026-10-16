@@ -13,10 +13,38 @@ data problems). Every label was still `pending` (grades start on the evening of 
   of the 1-minute candle at T+1 min (spec §8).
 - **The moments:** an alert can fire at T = 2, 5 or 10 minutes after launch. Each idea is tested at each moment
   separately, using only what was known at T (the dataset builder enforces this).
-- **The rows that count:** `graded` and `assumed_no` (a coin that was never a grading candidate counts as "did not
-  run", spec §8). Left out: `pending`, `incomplete`, `unlabeled` (early fakes that were never fetched), `not_new` (old
-  tokens the feed reported as new launches, such as USDC and JUP). `instant` coins (copycat coins that graduate in
-  their launch second) are reported on a separate line and are not part of the main tests: they have no trade data.
+- **The rows that count:** only coins launched after the 15 Oct trade-schedule change (`meta_era = v2`, from 15 Oct
+  19:50 UTC). The overnight spike and the old 2/5/10-minute schedule saved trades by different rules, so those rows
+  are kept in the file for checks only. Within v2, the labels that count are `graded` and `assumed_no` (a coin that
+  was never a grading candidate counts as "did not run", spec §8). Left out:
+  - `pending` and `incomplete`;
+  - `not_alertable`: graded, but the coin hadn't traded by T;
+  - `unlabeled`: early fakes that were never fetched;
+  - `not_new`: old tokens the feed reported as new launches, such as USDC and JUP.
+
+  `instant` coins (copycat coins that graduate in their launch second) are reported on a separate line and are not
+  part of the main tests: they have no trade data.
+- **Each row counts `meta_weight` times.** Stage 1 downloads trades at 10 min for every busy or graduated coin, but
+  only for a fixed 1 in 10 of the "early fakes" (busy earlier, quiet at 10 min). So:
+  - a sampled early fake stands for 10 coins (weight 10);
+  - an early fake outside the sample counts 0 times, even if it was graded some other way, because the sample already
+    stands for it. The same goes for a coin whose 10-minute download was lost.
+  - every other coin counts once.
+
+  Without the weights, the hardest "no" coins (fast starts that die) would be 90% missing, and hit rates would look
+  better than they are.
+- **Which coins a trade idea can alert on:** trade clues (H1-H9, and the trade part of H13) exist at moment T only for
+  coins that were **busy by T** (`busy_by_t = 1`: some snapshot by T showed 30+ trades in 5 minutes, or the coin had
+  graduated). The coin must also have its complete trade history from launch to T. This is the "trade group" at T.
+  A trade group coin whose download was incomplete (`meta_trades_ok = 0`) still counts but is never alerted.
+- **Whether a trade clue is missing is never used as a signal.** That fact depends on the download rule, not on the
+  coin. Models train and score only on rows whose trade clues are present; the other rows of the group count as "not
+  alerted". Missing snapshot clues are fine to use as they are: snapshots are taken on a fixed schedule, so whether
+  one exists is known at T.
+- **The only inputs a test may use** are the columns in `tracker.dataset.CLUE_COLUMNS`. Never `mint`, `created`, the
+  label columns or any `meta_` column.
+- **Base rate:** at each moment, the weighted share of runners among the rows that count in that idea's group. That is
+  the trade group for H1-H9 and H13, and all counted rows for H10-H12.
 - **The time split:** coins are ordered by launch time. The **learn period** is the first ~60% of days; **check A**
   is the next ~20%; **check B** is the last ~20%. Check A and check B **are not looked at** until the learn-period work
   is frozen: the idea, its threshold, the clue-code version and the git commit.
@@ -33,7 +61,9 @@ data problems). Every label was still `pending` (grades start on the evening of 
 ## Ideas (one line each: name -- clue(s) -- direction expected -- why)
 
 Each single-clue idea picks its threshold on the learn period only: the top 1% of coins by the clue in the expected
-direction, with the 0.1% and 5% cut-offs reported alongside. The threshold is then frozen and carried to the checks.
+direction, with the 0.1% and 5% cut-offs reported alongside. The ranking uses the weighted rows of that idea's group.
+The threshold is then frozen and carried to the checks. H1-H9 and H13 rank only the trade group; H10-H12 rank all
+counted rows.
 
 | # | Name | Clue(s) at T | Expected direction | Why we expect it |
 |---|------|--------------|--------------------|------------------|
@@ -69,8 +99,13 @@ Every coin's clues and label are in the dataset file, so any number can be re-ch
 
 - **The data is short.** Grades start on 16 Oct. About 7 days of grades are needed before the learn period is useful,
   and check A and check B each need at least 30 alerts.
-- **Trades are complete only for busy coins**: 30+ trades in the last 5 minutes at 10 min, graduates, and a 1-in-10
-  sample of early fakes. A quiet coin has no trade clues (`None`, never 0). The trade ideas (H1-H9) are therefore
-  really "among busy coins".
+- **Trades exist only for the trade group** (see the rules above). The trade ideas (H1-H9) are therefore really
+  "among coins already busy by T". In the 15-16 Oct v2 data that is about 19% of coins at 2 min and 26% at 5-10 min,
+  and most of them are early fakes, which is why the weights matter.
+- **Days 1-2 (14-15 Oct) are not used for tests**: they come before the trade-schedule change. The learn period
+  starts on 15 Oct at 19:50 UTC.
+- **About 1 busy coin a day has a capped download** (17 over 15-16 Oct: thousands of trades in 10 minutes, so the
+  newest-first download never reached the launch). Those coins have no trade clues and are never alerted by a trade
+  idea, so a few of the biggest coins can't be caught this way. Live alerts would need the paid trade feed for them.
 - **Old tokens in the launch feed:** the feed sometimes reports an established token as a new launch (87 on 15 Oct).
   They are labelled `not_new` and kept out of every test and out of the context (creator history, bot wallets).
