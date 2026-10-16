@@ -48,7 +48,7 @@ their 1-minute grading window (16.5 h) isn't missed: 7,421 spike-only coins, 66,
 656 of 1,431 grading candidates still get 1-min grades, the rest 5-min. Tomorrow's switchover import continues from
 the saved per-file line counts (nothing doubled). Tracker down ~1 min.
 
-**Stage 2a (clues + dataset) BUILT 15 Oct on branch `stage2a` (worktree .worktrees/stage2a; owner: "Yes, build it"):**
+**Stage 2a (clues + dataset) BUILT 15 Oct, MERGED to master 16 Oct (dbce827, owner: "Merge it in"):**
 plan + ledger (every ruling): docs/superpowers/plans/2026-10-15-stage2a-clues-dataset.md,
 docs/superpowers/plans/2026-10-15-stage2a-clues-dataset-ledger.md. `tracker/features.py` (clues at T = 2/5/10 min, no
 look-ahead), `tracker/context.py` (creator history, same-name buzz, bot wallets, proven wallets only after the runner's
@@ -63,7 +63,7 @@ to T; `meta_weight` = 10 for the 1-in-10 early-fake sample, 0 for early fakes ou
 for checks only. Also fixed: repeat bot trades kept, power-cut gzip files read safely.
 Found: the launch feed sometimes reports OLD tokens as new (USDC, JUP, PUMP... 92 so far) -> label `not_new`, kept
 out of tests and context. Ideas registered BEFORE results: research/HYPOTHESES.md (H1-H13, the bar, the time split,
-the weights, the trade group). Next: merge (owner OK). **Stage 2b** (the honest tests, the bar, past_alerts.csv for
+the weights, the trade group). **Stage 2b** (the honest tests, the bar, past_alerts.csv for
 the practice trader) waits for ~7 days of v2 grades, i.e. ~23 Oct.
 
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
