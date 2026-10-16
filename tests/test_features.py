@@ -19,7 +19,7 @@ def t(sec, wallet, side, sol, tokens, price=1e-8):
 # seconds after launch: the creator's own launch buy is stamped 1 s before the tracker heard of the launch
 TRADES = [
     t(-1, CREATOR, "b", 1.0, 1000, 1.0e-8),
-    t(1, 1, "b", 2.0, 1500, 1.2e-8),            # sniper: within 2 s of the first trade
+    t(0, 1, "b", 2.0, 1500, 1.2e-8),            # sniper: in the first 2 s (seconds t0 and t0+1) of the first trade
     t(30, 2, "b", 3.0, 1800, 1.5e-8),
     t(60, 3, "b", 1.5, 800, 1.8e-8),            # wallet 3 = bought earlier runners ("proven")
     t(90, 9, "s", 0.5, 300, 1.6e-8),            # wallet 9 = busy bot wallet
@@ -134,6 +134,31 @@ def test_no_look_ahead():
             cut_t = [x for x in trades if x[0] <= end]
             cut_s = [x for x in snaps if x["ts"] <= end]
             assert clues(coin, trades, snaps, CTX, m) == clues(coin, cut_t, cut_s, CTX, m)
+
+
+def test_odd_snapshot_values_become_none():
+    odd = [{"ts": C0 + 30, "pairs": [{"dex": "pumpfun", "mc": -5, "fdv": None, "liq": -1, "vol": {"h1": -3},
+                                       "chg": {"m5": -40}, "tx": {"m5": {"buys": "7", "sells": 1}}}]}]
+    c = clues(COIN, None, odd, {}, 2)
+    assert c["mc_usd"] is None and c["liq_usd"] is None and c["h1_vol"] is None
+    assert c["chg_m5"] == -40 and c["m5_txns"] is None
+    junk = [{"ts": C0 + 30, "pairs": [{"dex": "pumpfun", "mc": 100, "tx": "junk", "vol": [1], "chg": 5}]}]
+    j = clues(COIN, None, junk, {}, 2)                # no crash on non-dict values
+    assert j["m5_txns"] is None and j["h1_vol"] is None and j["chg_m5"] is None and j["mc_usd"] == 100
+
+
+def test_sniper_window_is_two_seconds():
+    tr = [t(0, 1, "b", 1.0, 100), t(1, 2, "b", 1.0, 100), t(2, 3, "b", 1.0, 100), t(30, 4, "b", 1.0, 100)]
+    assert clues({**COIN, "creator_wallet": 99}, tr, [], {}, 2)["snipers_2s"] == 2     # seconds t0 and t0+1 only
+
+
+def test_has_image():
+    def img(v):
+        pair = {"dex": "pumpfun", "mc": 100}
+        if v is not None:
+            pair["img"] = v
+        return clues(COIN, None, [{"ts": C0 + 30, "pairs": [pair]}], {}, 2)["has_image"]
+    assert img(True) == 1 and img(False) == 0 and img(None) is None
 
 
 if __name__ == "__main__": run(globals())

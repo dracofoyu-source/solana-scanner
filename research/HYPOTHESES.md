@@ -17,7 +17,7 @@ data problems). Every label was still `pending` (grades start on the evening of 
   19:50 UTC). The overnight spike and the old 2/5/10-minute schedule saved trades by different rules, so those rows
   are kept in the file for checks only. Within v2, the labels that count are `graded` and `assumed_no` (a coin that
   was never a grading candidate counts as "did not run", spec §8). Left out:
-  - `pending` and `incomplete`;
+  - `pending`, `incomplete` and `grade_failed` (a candidate whose grade never came);
   - `not_alertable`: graded, but the coin hadn't traded by T;
   - `unlabeled`: early fakes that were never fetched;
   - `not_new`: old tokens the feed reported as new launches, such as USDC and JUP.
@@ -77,7 +77,7 @@ counted rows.
 | H8 | Few bots | `bot_trade_share` | **lower** share of trades from wallets trading 5+ coins an hour -> more runners | Bot-heavy trading predicts lower odds (published) |
 | H9 | Proven buyers | `proven_buyers` | **1 or more** wallets that bought a past runner early -> more runners | They found winners before. Only counted once that runner's grade existed |
 | H10 | Original, not a copy | `same_name_1h`, `same_name_6h` | **no** same-name launch in the last hour -> more runners | Copycats of a trending name usually die |
-| H11 | Socials | `socials`, `has_web` | **has** socials or a website -> more runners | A little effort from the creator. Weak: cheap to fake |
+| H11 | Socials | `socials`, `has_web`, `has_image` (added 16 Oct, before any results) | **has** socials, a website or an image -> more runners | A little effort from the creator. Weak: cheap to fake |
 | H12 | Creator track record | `creator_graduated`, `creator_runners`, `creator_launches` | a creator with **past graduations or runners** -> more runners; **many launches and none graduated** -> fewer | Serial launchers spray coins; a proven creator has an audience |
 | H13 | Combined model | all clues above + `creator_buy_sol`, `price_x`, `mc_usd`, `liq_usd`, `m5_txns`, `h1_vol`, `chg_m5`, `boosted`, `graduated_by_t` | the model's score: **higher** -> more runners | Logistic regression and gradient boosting (scikit-learn), one model per moment, trained on the learn period only |
 

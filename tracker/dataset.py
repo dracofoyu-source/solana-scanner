@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from tracker.config import DATA_DIR, EARLY_FAKE_SAMPLE_PCT, TRADE_AGES_MIN, TRADE_GATE_M5_TXNS
+from tracker.config import DATA_DIR, EARLY_FAKE_SAMPLE_PCT, GRADE_GIVE_UP_H, TRADE_AGES_MIN, TRADE_GATE_M5_TXNS
 from tracker.context import Context
 from tracker.features import COIN_KEYS, CTX_KEYS, LAB_MOMENTS, SNAP_KEYS, TRADE_KEYS, clues
 from tracker.grader import is_candidate
@@ -45,7 +45,9 @@ FIRST_FETCH_MIN = TRADE_AGES_MIN[0]
 
 CLUE_COLUMNS = COIN_KEYS + CTX_KEYS + TRADE_KEYS + SNAP_KEYS + ("busy_by_t",)   # the only columns a test may learn from
 COLUMNS = (["mint", "created", "moment", "label_status", "runner", "peak_x", "mins_to_10x", "coarse",
-            "meta_era", "meta_weight", "meta_trades_ok", "meta_why"] + list(CLUE_COLUMNS))
+            "meta_era", "meta_weight", "meta_trades_ok", "meta_why",
+            "meta_entry_sol", "meta_p24_x", "meta_migrated_s", "meta_sol_usd"] + list(CLUE_COLUMNS))
+SOL_USD_RANGE = (20, 2000)      # px/pxn of a SOL-quoted pair = the SOL price; a USDC-quoted pair gives ~1 and is skipped
 COIN_COLS = "mint, created, creator, name, symbol, sol_amount, instant, migrated, graded, peak_m5, trades_saved, x2_seen"
 
 
@@ -153,7 +155,8 @@ def _slim(p):
     return {"dex": sys.intern(p["dex"]) if isinstance(p.get("dex"), str) else p.get("dex"),
             "mc": p.get("mc"), "fdv": p.get("fdv"), "liq": p.get("liq"), "pc": p.get("pc"),
             "tx": sub("tx", "m5"), "vol": sub("vol", "h1"), "chg": sub("chg", "m5"),
-            "soc": p.get("soc"), "web": p.get("web"), "boost": p.get("boost")}
+            "soc": p.get("soc"), "web": p.get("web"), "boost": p.get("boost"), "img": p.get("img"),
+            "px": p.get("px"), "pxn": p.get("pxn")}
 
 
 def load_snaps(data_dir, mints, days=None, problems=None):
@@ -230,11 +233,25 @@ def label_for(coin, grades, moment, now, old=False):
         return ("graded",) + info
     if coin.get("graded") == 1:
         return ("not_alertable", None, None, None, None)     # graded, but it hadn't traded by T
-    if is_candidate(coin):
-        return ("pending", None, None, None, None)           # candidate whose grade hasn't landed yet
+    if is_candidate(coin):                                   # candidate whose grade hasn't landed (yet)
+        late = now > coin["created"] + (GRADE_GIVE_UP_H + 2) * 3600
+        return ("grade_failed" if late else "pending", None, None, None, None)
     if (coin.get("peak_m5") or 0) >= TRADE_GATE_M5_TXNS:
         return ("unlabeled", None, None, None, None)         # early fake outside the sample: outcome unknown
     return ("assumed_no", 0, None, None, None)
+
+
+def sol_usd(snaps, t_end):
+    """The SOL price in dollars from the latest snapshot by t_end (priceUsd / priceNative of a SOL-quoted pair)."""
+    seen = [s for s in snaps or [] if s["ts"] <= t_end]
+    for p in (max(seen, key=lambda s: s["ts"])["pairs"] if seen else []):
+        try:
+            v = float(p.get("px")) / float(p.get("pxn"))
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if SOL_USD_RANGE[0] <= v <= SOL_USD_RANGE[1]:
+            return round(v, 4)
+    return None
 
 
 # ---------------------------------------------------------------- the build
@@ -264,13 +281,17 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
     finally:
         db.close()
     by_mint = {c["mint"]: c for c in coins}
+    by_day = collections.defaultdict(set)
+    for c in coins:
+        by_day[_day(c["created"])].add(c["mint"])
     for c in coins:
         c["creator_wallet"] = wid.get(c.get("creator"))
     problems = {}
 
     ctx = Context()
     runners = {m for m, gs in grades.items() if any(g["runner"] and not g["audit"] for g in gs.values()) and m in by_mint}
-    rtrades, _ = load_trades(data_dir, runners, problems=problems)
+    rdays = {_day(by_mint[m]["created"] + k * 86400) for m in runners for k in (0, 1)}
+    rtrades, _ = load_trades(data_dir, runners, rdays, problems)
     for m in runners:
         c = by_mint[m]
         if is_old(c, rtrades.get(m), None):
@@ -283,7 +304,7 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
     out_path.parent.mkdir(parents=True, exist_ok=True)
     part = Path(str(out_path) + ".part")
     labels, runners_by_m, eras, trade_rows = (collections.Counter() for _ in range(4))
-    n_rows = n_window = n_with_trades = n_old = n_capped = 0
+    n_rows = n_window = n_with_trades = n_old = n_capped = n_quiet = 0
     rows, loaded_day = [], None
     trades, tmeta, snaps = {}, {}, {}
     with gzip.open(part, "wt", encoding="utf-8", newline="") as f:
@@ -296,7 +317,7 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
                     out.writerows(rows)                         # one day at a time: rows never pile up in memory
                     rows.clear()
                     days = {d, _day(c["created"] + 86400)}
-                    mints = {x["mint"] for x in coins if _day(x["created"]) == d}
+                    mints = by_day[d]
                     trades, tmeta = load_trades(data_dir, mints, days, problems)
                     snaps = load_snaps(data_dir, mints, days, problems)
                     loaded_day = d
@@ -322,8 +343,10 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
                     capped |= in_group and not ok
                     cl_ = clues(c, tr if ok else None, sn, known, m)
                     if not cl_["has_trades"] and not any(s["ts"] <= t_end for s in sn):
+                        n_quiet += 1
                         continue                               # nothing seen by T: not alertable
                     status, runner, peak_x, mins, coarse = label_for(c, grades.get(c["mint"], {}), m, now, old)
+                    g = grades.get(c["mint"], {}).get(m) or {}
                     cl_.pop("t_min")
                     cl_.pop("has_trades")
                     labels[status] += 1
@@ -333,6 +356,10 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
                                  "runner": runner, "peak_x": peak_x, "mins_to_10x": mins, "coarse": coarse,
                                  "meta_era": era, "meta_weight": weight, "meta_trades_ok": int(ok) if in_group else None,
                                  "meta_why": ",".join(tmeta.get(c["mint"], {}).get("why", [])) or None,
+                                 "meta_entry_sol": g.get("entry"), "meta_p24_x": g.get("p24"),
+                                 "meta_migrated_s": round(c["migrated"] - c["created"], 3)
+                                 if c.get("migrated") is not None else None,
+                                 "meta_sol_usd": sol_usd(sn, t_end),
                                  "busy_by_t": int(busy), **cl_})
                 n_capped += capped
             if old:
@@ -348,7 +375,7 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
     return {"rows": n_rows, "labels": dict(labels), "runners": {m: n for m, n in sorted(runners_by_m.items()) if n},
             "coins": n_window, "coins_not_new": n_old, "coins_by_era": dict(eras), "coins_with_trades": n_with_trades,
             "rows_with_trade_clues": dict(sorted(trade_rows.items())), "coins_trades_incomplete": n_capped,
-            "damaged_file_parts": problems.get("damaged", 0), "seconds": round(time.time() - t_begin, 1)}
+            "quiet_skipped": n_quiet, "damaged_file_parts": problems.get("damaged", 0), "seconds": round(time.time() - t_begin, 1)}
 
 
 def main(argv=None):

@@ -40,6 +40,7 @@ def fetch(m, created, trades, age=10, at=640, complete=True, why="busy"):
 def snap_row(m, created, sec, m5=40):
     return {"mint": m, "age": sec // 60, "ts": created + sec, "pairs": [{"dex": "pumpfun", "mc": 9000, "fdv": 9000,
             "tx": {"m5": {"buys": m5, "sells": 1}}, "vol": {"h1": 500}, "chg": {"m5": 3}, "web": 0, "soc": [], "boost": None,
+            "px": "0.0015", "pxn": "0.00001",
             "pc": (created - 0.5) * 1000}]}
 
 
@@ -69,6 +70,8 @@ def fixture():
         "B": dict(created=t0 + 660, creator="CB", peak_m5=41),                                     # early fake, not sampled
         "C": dict(created=t0 + 720, creator="CC", trades_saved=2, graded=1, peak_m5=900, trade_fetches=1), # capped download
         "G": dict(created=t0 + 780, creator="CG", trades_saved=2, graded=1, peak_m5=41, trade_fetches=1),  # covered to 5 min
+        "V": dict(created=t0 + 840, creator="CV", trades_saved=1, peak_m5=41, trade_fetches=1),  # candidate, never graded
+        "W": dict(created=t0 + 900, creator="CW", peak_m5=0),                                     # nothing ever seen
     }
     for tag, c in coins.items():
         s.add_coin({"mint": mint(tag), "name": f"name {tag}", "symbol": tag, "sol_amount": 1.0, **c})
@@ -94,6 +97,8 @@ def fixture():
     gz(root / "trades" / f"{day(c)}.jsonl.gz", [fetch(mint("O"), c, [tr(c, -1200, 7), tr(c, 30, 5)])])
     quiet = {"Q": 2, "K": 10, "L": 10}
     for tag, c in coins.items():
+        if tag == "W":
+            continue
         row = snap_row(mint(tag), c["created"], 60, m5=quiet.get(tag, 40))
         if tag == "U":
             row["pairs"][0]["pc"] = (c["created"] - 400 * 86400) * 1000
@@ -205,7 +210,7 @@ def test_snapshots_slimmed_without_changing_clues():
     gz(root / "snapshots" / f"{day(created)}.jsonl.gz", [row])
     snaps = load_snaps(root, {mint("S")})
     pairs = snaps[mint("S")][0]["pairs"]
-    assert set(pairs[1]) == {"dex", "mc", "fdv", "liq", "pc", "tx", "vol", "chg", "soc", "web", "boost"}
+    assert set(pairs[1]) == {"dex", "mc", "fdv", "liq", "pc", "tx", "vol", "chg", "soc", "web", "boost", "img", "px", "pxn"}
     assert pairs[1]["tx"] == {"m5": {"buys": 30, "sells": 9}} and pairs[1]["vol"] == {"h1": 2000} and len(pairs) == 2
     coin = {"mint": mint("S"), "created": created}
     assert clues(coin, None, snaps[mint("S")], {}, 2) == clues(coin, None, [row], {}, 2)
@@ -236,6 +241,25 @@ def test_context_fed_in_launch_order():
     n2 = row("N", 2)
     assert n2["creator_launches"] == 1                                 # R came first from the same creator
     assert n2["proven_buyers"] == 0                                    # R's grade wasn't known yet (25.5 h rule)
+
+
+def test_grade_failed_label():
+    d, summary, df, row = built()
+    assert row("V", 2)["label_status"] == "pending"                    # 71 h old: its grade may still come
+    d, root = fixture()
+    out = root / "lab" / "late.csv.gz"
+    build_dataset(root, out, DAY0, NOW, now=NOW + 20 * 3600)
+    late = pd.read_csv(out)
+    assert late[(late["mint"] == mint("V")) & (late["moment"] == 2)].iloc[0]["label_status"] == "grade_failed"
+
+
+def test_money_columns_and_quiet_count():
+    d, summary, df, row = built()
+    r2 = row("R", 2)
+    assert r2["meta_entry_sol"] == 1.0 and r2["meta_p24_x"] == 0.5 and r2["meta_sol_usd"] == 150.0
+    assert pd.isna(r2["meta_migrated_s"])
+    assert row("I", 2)["meta_migrated_s"] == 0.2
+    assert summary["quiet_skipped"] == 3 and not (df["mint"] == mint("W")).any()
 
 
 if __name__ == "__main__": run(globals())
