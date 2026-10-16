@@ -71,6 +71,12 @@ learn / check A / check B, the bar, paper money test, past_alerts.csv) and check
 results are looked at until ~23 Oct; also fix the deferred review minors. Health checks: "Keep hourly" (also after the
 switchover; tracker-only once the spike recorder is stopped).
 
+**Owner, 16 Oct ~08:00 -- Discord:** wants the tracker connected to a Discord channel **for Candle customers**, built
+**after the tester** (design it with the owner first: brainstorming). Options explained: a one-way webhook (simplest)
+or a full bot with commands (/coin, /running). Customer-facing rules: honest labels ("already moving -- not a
+prediction"), no profit claims, prediction alerts only after an idea passes the bar; the webhook URL / bot token is a
+secret kept in a local file, never in git; the tracker still never trades.
+
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
 15 Oct; its spec: Claude Workspace\practice-trader\docs\superpowers\specs\2026-10-15-practice-trader-design.md). That
 project only READS our files (tracker.db opened read-only) and paper-trades our alerts; it never writes here or trades.
