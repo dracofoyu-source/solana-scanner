@@ -50,7 +50,7 @@ the saved per-file line counts (nothing doubled). Tracker down ~1 min.
 
 **Stage 2a (clues + dataset) BUILT 15 Oct on branch `stage2a` (worktree .worktrees/stage2a; owner: "Yes, build it"):**
 plan + ledger (every ruling): docs/superpowers/plans/2026-10-15-stage2a-clues-dataset.md,
-.superpowers/sdd/2026-10-15-stage2a-clues-dataset/progress.md. `tracker/features.py` (clues at T = 2/5/10 min, no
+docs/superpowers/plans/2026-10-15-stage2a-clues-dataset-ledger.md. `tracker/features.py` (clues at T = 2/5/10 min, no
 look-ahead), `tracker/context.py` (creator history, same-name buzz, bot wallets, proven wallets only after the runner's
 grade existed), `tracker/dataset.py` (`python -m tracker.dataset --from 2026-10-15 --to 2026-10-16` ->
 data/lab/dataset_<from>_<to>.csv.gz; read-only on the tracker's data). Build over all days so far (14-16 Oct):
