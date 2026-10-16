@@ -98,6 +98,17 @@ or a full bot with commands (/coin, /running). Customer-facing rules: honest lab
 prediction"), no profit claims, prediction alerts only after an idea passes the bar; the webhook URL / bot token is a
 secret kept in a local file, never in git; the tracker still never trades.
 
+**Discord bot BUILT 16 Oct (branch `discord-bot`; owner: "Looks right, write the spec" / "Approved, plan it" / "Yes, build
+it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/superpowers/plans/2026-10-16-discord-bot.md.
+- **What it does:** #basic gets one post per new Running-now coin ("Already moving -- not a prediction"); #premium gets a
+  pinned "no proven callouts yet" note; posting a CA in #coin-scan gets a scan reply; anywhere else a known coin
+  address is removed and the poster pointed to #coin-scan.
+- **Code:** `discord_bot/` (`python -m discord_bot`, `start_discord.ps1` / `stop_discord.ps1`; data in data/discord/).
+- **Waiting on the owner** (Task 6): the Discord setup in `discord_bot/README.md` -- the bot token goes in
+  `discord_bot/secrets/token.txt` (owner only; git-ignored), plus config.json. Then the dry run with
+  `start_discord.ps1 -TestChannel`, which only touches #bot-test and #bot-test-guard.
+- **Later:** callouts with stage 3; automatic Premium via Candle account sign-in once accounts are live.
+
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
 15 Oct; its spec: Claude Workspace\practice-trader\docs\superpowers\specs\2026-10-15-practice-trader-design.md). That
 project only READS our files (tracker.db opened read-only) and paper-trades our alerts; it never writes here or trades.
