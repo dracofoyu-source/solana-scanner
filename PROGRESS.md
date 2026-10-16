@@ -72,7 +72,7 @@ results are looked at until ~23 Oct; also fix the deferred review minors. Health
 switchover; tracker-only once the spike recorder is stopped).
 
 **Stage 2b tester BUILT 16 Oct (branch `stage2b`, worktree .worktrees/stage2b; owner: "Build the tester" + "Yes, build
-it"):** plan docs/superpowers/plans/2026-10-16-stage2b-tester.md. Made-up coins only so far.
+it"):** plan + ledger docs/superpowers/plans/2026-10-16-stage2b-tester{,-ledger}.md. Made-up coins only so far; 10 made-up runs with nothing planted: 0 false passes.
 - **Code:** `tracker/money.py` (paper $50 trades), `tracker/synth.py` (made-up coins), `tracker/lab.py` (learn ->
   freeze -> check, the bar + "3+ winning coins" (owner) + a "not luck" check, lottery flag, report,
   past_alerts.csv for the practice trader). Fresh review (opus): no leaks found; fixes landed: the freeze covers the
