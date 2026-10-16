@@ -66,6 +66,11 @@ out of tests and context. Ideas registered BEFORE results: research/HYPOTHESES.m
 the weights, the trade group). **Stage 2b** (the honest tests, the bar, past_alerts.csv for
 the practice trader) waits for ~7 days of v2 grades, i.e. ~23 Oct.
 
+**Owner, 16 Oct ~07:00:** while grades build up, "Build the tester" -- write the stage-2b test code (walk-forward
+learn / check A / check B, the bar, paper money test, past_alerts.csv) and check it ONLY on made-up coins; no real
+results are looked at until ~23 Oct; also fix the deferred review minors. Health checks: "Keep hourly" (also after the
+switchover; tracker-only once the spike recorder is stopped).
+
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
 15 Oct; its spec: Claude Workspace\practice-trader\docs\superpowers\specs\2026-10-15-practice-trader-design.md). That
 project only READS our files (tracker.db opened read-only) and paper-trades our alerts; it never writes here or trades.
