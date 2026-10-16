@@ -55,6 +55,17 @@ def test_parse_candles():
     assert parse_candles(rows) == [(60.0, 1.0, 1.0, 1.0, 1.0), (120.0, 1.0, 3.0, 0.5, 2.0)]
 
 
+def test_parse_candles_with_empty_values():
+    # seen live 16 Oct: pump.fun sends some candles with high/low = null (open == close); 51 coins' grading crashed
+    rows = [{"timestamp": 60000, "open": "2", "high": None, "low": None, "close": "3", "volume": "0.19"},
+            {"timestamp": 120000, "open": None, "high": "5", "low": "1", "close": "4", "volume": "1"},
+            {"timestamp": 180000, "open": "4", "high": "nan", "low": "", "close": "4", "volume": "1"},
+            {"timestamp": None, "open": "1", "high": "1", "low": "1", "close": "1", "volume": "1"}]
+    # high/low rebuilt from open and close (never a higher price than was really traded); a candle without an
+    # open or close, or without a time, is left out
+    assert parse_candles(rows) == [(60.0, 2.0, 3.0, 2.0, 3.0), (180.0, 4.0, 4.0, 4.0, 4.0)]
+
+
 def test_is_candidate():
     base = {"migrated": None, "trades_saved": 0, "x2_seen": 0}
     assert is_candidate({**base, "migrated": 5.0})

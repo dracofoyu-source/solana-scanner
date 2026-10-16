@@ -3,6 +3,7 @@
 pump.fun returns only the latest 1,000 candles, so 1-minute candles are fetched at ~15 h (they still reach back to
 launch) and 5-minute candles at 24.5 h for the rest of the day. Candles are (ts_seconds, open, high, low, close), in SOL.
 """
+import math
 import random
 import time
 
@@ -16,9 +17,27 @@ def is_candidate(coin):
     return bool(coin.get("migrated") or (coin.get("trades_saved") or 0) > 0 or coin.get("x2_seen"))
 
 
+def _num(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
 def parse_candles(rows):
-    return sorted((r["timestamp"] / 1000, float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"]))
-                  for r in rows)
+    """(ts_s, open, high, low, close), sorted. pump.fun sometimes sends high/low = null (seen 16 Oct): they are rebuilt
+    from open and close, so a candle never gets a higher price than was really traded. No time, open or close: left out."""
+    out = []
+    for r in rows:
+        ts, o, c = _num(r.get("timestamp")), _num(r.get("open")), _num(r.get("close"))
+        if ts is None or o is None or c is None:
+            continue
+        h, lo = _num(r.get("high")), _num(r.get("low"))
+        high = max(o, c) if h is None else max(h, o, c)
+        low = min(o, c) if lo is None else min(lo, o, c)
+        out.append((ts / 1000, o, high, low, c))
+    return sorted(out)
 
 
 def grade(moment_min, created, c1m, c5m, horizon_s=HORIZON_H * 3600):
