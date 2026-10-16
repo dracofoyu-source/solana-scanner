@@ -51,8 +51,8 @@ def rows_with(clue, values, weights=None, runner=None, **extra):
     return pd.DataFrame(d)
 
 
-def m(alerts_raw=40, hit=0.1, pnl=10.0, luck_p=0.001):
-    return {"alerts_raw": alerts_raw, "hit": hit, "pnl_usd": pnl, "luck_p": luck_p}
+def m(alerts_raw=40, hit=0.1, pnl=10.0, luck_p=0.001, runners_raw=5):
+    return {"alerts_raw": alerts_raw, "hit": hit, "pnl_usd": pnl, "luck_p": luck_p, "runners_raw": runners_raw}
 
 
 def test_threshold_weighted_quantile():
@@ -98,7 +98,11 @@ def test_bar_rules():
     assert lab.passes(m(30, 0.05, 0.0), m(30, 0.05, 0.0))
     assert not lab.passes(m(29), m()) and not lab.passes(m(hit=0.049), m()) and not lab.passes(m(), m(pnl=-0.01))
     assert lab.verdict(m(29), m()) == "too few alerts" and lab.verdict(m(hit=0.049), m()) == "fail"
-    assert lab.verdict(m(), m()) == "pass" and lab.verdict(m(29, hit=0.01), m()) == "fail"
+    assert lab.verdict(m(), m()) == "pass" and lab.verdict(m(29, hit=0.01), m()) == "too few alerts"
+    assert not lab.passes(m(runners_raw=2), m()) and lab.verdict(m(runners_raw=2), m()) == "too few winning coins"
+    assert lab.passes(m(runners_raw=3), m(runners_raw=3))
+    assert lab.verdict(m(25), m(200, luck_p=0.3)) == "could be luck"           # a big period that looks like luck
+    assert lab.verdict(m(25), m(hit=0.01)) == "fail" and lab.verdict(m(25), m()) == "too few alerts"
 
 
 def test_registered_ideas():
@@ -128,6 +132,19 @@ def test_models_find_planted_signal():
         scored = check_a.assign(score=lab.model_scores(models[name], check_a))
         mm = lab.metrics(scored, lab.alert_mask(scored, idea, thr))
         assert mm["hit"] >= (3 if name == "gb" else 2) * base, (name, mm["hit"], base)   # a line can't follow a step
+
+
+def test_gb_runs_all_registered_rounds():
+    learn, _ = _split_synth(1, 4, 3000)
+    assert lab.fit_models(learn)["gb"].early_stopping is False
+
+
+def test_real_check_writes_shared_past_alerts():
+    d, root = _lab_dir()
+    ds = _synth_file(root, seed=26, days=8, per_day=1200)              # 8 days: a real-mode learn is allowed
+    res = lab.check(root / "lab", lab.learn(ds, root / "lab"))
+    shared = root / "lab" / "past_alerts.csv"
+    assert shared.exists() and shared.read_text() == pathlib.Path(res["past_alerts"]).read_text()
 
 
 def test_single_class_not_trainable():
@@ -172,11 +189,18 @@ def test_demo_end_to_end():
     unplanted = [t for t in res["passed"] if not t.startswith(("H1@", "H13"))]
     assert len(unplanted) <= 1, unplanted                              # nothing else was planted: passes there are luck
     pa = pd.read_csv(res["past_alerts"])
-    assert list(pa.columns) == ["mint", "moment_min", "alert_ts", "score", "above_bar", "tracker_period", "model_version"]
+    assert list(pa.columns) == ["mint", "moment_min", "alert_ts", "score", "above_bar", "tracker_period", "model_version", "weight"]
     passed = {t for t, r in by_id.items() if r["verdict"] == "pass"}
     assert {v.split(":", 1)[1] for v in pa["model_version"]} == passed
     assert set(pa["tracker_period"]) == {"learn", "checkA", "checkB"} and pa["above_bar"].isin([0, 1]).all()
-    assert pathlib.Path(res["report"]).read_text(encoding="utf-8").count("H1@T2/5%") >= 1
+    report = pathlib.Path(res["report"]).read_text(encoding="utf-8")
+    line = next(l for l in report.splitlines() if l.startswith("| H1@T2/5% "))
+    assert "of coins" in line and "weighted" in line and "3+ winning coins" in report
+    assert by_id["H13gb@T2/1%"]["checkA"]["alerts_raw"] > 0                    # cut set on scores it didn't train on
+    fr = json.loads((root / "lab" / fid / "freeze.json").read_text())
+    assert all(t["learn_rows"] == "held-out" for t in fr["tries"] if t["try"].startswith("H13"))
+    assert "weight" in pa.columns and set(pa["weight"]) <= {1, 10}
+    assert not (root / "lab" / "past_alerts.csv").exists()                      # made-up runs never touch the real file
 
 
 def test_learn_never_reads_check_rows():
@@ -201,17 +225,54 @@ def test_check_refuses_without_or_after_change():
     except lab.FreezeMismatch:
         pass
     fid = lab.learn(ds, root / "lab", synthetic=True)
-    fj = root / "lab" / fid / "freeze.json"
-    meta = json.loads(fj.read_text())
-    fj.write_text(json.dumps({**meta, "clue_code_sha256": "0" * 64}))
-    for broken in ("code", "data"):
+    real = lab.clue_code_sha256
+    try:
+        lab.clue_code_sha256 = lambda: "0" * 64                      # features / context / dataset edited after the freeze
         try:
             lab.check(root / "lab", fid)
-            raise AssertionError(f"checked after a {broken} change")
+            raise AssertionError("checked after a clue-code change")
         except lab.FreezeMismatch as e:
-            assert ("clue code" if broken == "code" else "dataset") in str(e)
-        fj.write_text(json.dumps(meta))
-        _synth_file(root, seed=99, days=8, per_day=1200)             # the dataset file changes after the freeze
+            assert "clue code" in str(e)
+    finally:
+        lab.clue_code_sha256 = real
+    _synth_file(root, seed=99, days=8, per_day=1200)                 # the dataset file changes after the freeze
+    try:
+        lab.check(root / "lab", fid)
+        raise AssertionError("checked after a dataset change")
+    except lab.FreezeMismatch as e:
+        assert "dataset" in str(e)
+
+
+def test_check_refuses_changed_rules_models_or_freeze():
+    d, root = _lab_dir()
+    ds = _synth_file(root, seed=25, days=8, per_day=1200)
+    fid = lab.learn(ds, root / "lab", synthetic=True)
+    real = lab.rules_sha256
+    try:
+        lab.rules_sha256 = lambda: "f" * 64                          # lab.py / money.py edited after the freeze
+        try:
+            lab.check(root / "lab", fid)
+            raise AssertionError("checked after a rules change")
+        except lab.FreezeMismatch as e:
+            assert "rules" in str(e)
+    finally:
+        lab.rules_sha256 = real
+    fj = root / "lab" / fid / "freeze.json"
+    good = fj.read_text()
+    fj.write_text(good.replace('"threshold": ', '"threshold":  ', 1))   # any edit to the frozen file
+    try:
+        lab.check(root / "lab", fid)
+        raise AssertionError("checked an edited freeze")
+    except lab.FreezeMismatch as e:
+        assert "freeze file" in str(e)
+    fj.write_text(good)
+    model = next((root / "lab" / fid).glob("model_*.joblib"))
+    model.write_bytes(model.read_bytes() + b"x")
+    try:
+        lab.check(root / "lab", fid)
+        raise AssertionError("checked with a changed model file")
+    except lab.FreezeMismatch as e:
+        assert "model" in str(e)
 
 
 def test_real_data_guard():
@@ -246,6 +307,10 @@ def test_luck_check():
     assert lab.verdict({**m(), "luck_p": 0.2}, {**m(), "luck_p": 0.01}) == "could be luck"
     assert not lab.passes({**m(), "luck_p": 0.2}, {**m(), "luck_p": 0.01})
     assert lab.passes({**m(), "luck_p": 0.01}, {**m(), "luck_p": 0.04})
+    heavy = rows_with("n_buyers", list(range(1000)), weights=[10] + [1] * 999, runner=[1] + [0] * 968 + [1] * 31)
+    hm = lab.metrics(heavy, lab.alert_mask(heavy, idea, 29))        # 30 alerts: one weight-10 runner, 29 losers
+    assert 0.02 < hm["luck_p"] < 0.06 and hm["runners_raw"] == 1    # exact: one coin can't be 10 independent runners
+    assert not lab.passes(hm, hm)
 
 
 def test_no_signal_rarely_passes():

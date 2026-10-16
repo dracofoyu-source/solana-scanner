@@ -273,4 +273,15 @@ def test_grade_and_seen_times():
     assert seen_times([(100, 1, "b"), (700, 2, "b")], fetches) == [640, 3640]
 
 
+def test_odd_snapshot_shapes_dont_stop_the_build():
+    d, root = fixture()
+    c = DAY0 + 3600
+    gz(root / "snapshots" / f"{day(c)}.jsonl.gz", [{"mint": mint("Q"), "age": 3, "ts": c + 125, "pairs": [
+        {"dex": "pumpfun", "tx": "junk", "vol": [1], "chg": 5, "mc": 100}, "not a pair"]}])
+    out = root / "lab" / "odd.csv.gz"
+    build_dataset(root, out, DAY0, NOW, now=NOW)                      # no crash
+    df = pd.read_csv(out)
+    assert (df["mint"] == mint("Q")).any()
+
+
 if __name__ == "__main__": run(globals())

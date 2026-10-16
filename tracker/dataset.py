@@ -29,9 +29,8 @@ from urllib.parse import quote
 
 from tracker.config import DATA_DIR, EARLY_FAKE_SAMPLE_PCT, GRADE_GIVE_UP_H, TRADE_AGES_MIN, TRADE_GATE_M5_TXNS
 from tracker.context import Context
-from tracker.features import COIN_KEYS, CTX_KEYS, LAB_MOMENTS, SNAP_KEYS, TRADE_KEYS, clues
+from tracker.features import COIN_KEYS, CTX_KEYS, LAB_MOMENTS, SNAP_KEYS, TRADE_KEYS, _get, clues
 from tracker.grader import is_candidate
-from tracker.snapshots import _txns
 
 LABEL_MARGIN_H = 27            # grades come at 25.5 h (+ retries): younger coins are "pending"
 EARLY_BUYER_S = 600            # a runner's "early buyers" = wallets that bought in its first 10 minutes
@@ -152,7 +151,7 @@ def load_trades(data_dir, mints, days=None, problems=None):
 
 def _slim(p):
     """Keep only what the clues and is_old() read: a saved pair carries ~3x more (every window, prices, labels)."""
-    sub = lambda k, w: {w: (p.get(k) or {}).get(w)}       # noqa: E731
+    sub = lambda k, w: {w: _get(p, k, w)}                 # noqa: E731  (odd shapes become None, never a crash)
     return {"dex": sys.intern(p["dex"]) if isinstance(p.get("dex"), str) else p.get("dex"),
             "mc": p.get("mc"), "fdv": p.get("fdv"), "liq": p.get("liq"), "pc": p.get("pc"),
             "tx": sub("tx", "m5"), "vol": sub("vol", "h1"), "chg": sub("chg", "m5"),
@@ -205,11 +204,21 @@ def is_old(coin, trades, snaps):
     return False
 
 
+def _m5_txns(pairs):
+    """Trades in the last 5 minutes over all pairs (as stage 1 counts them), ignoring odd values instead of crashing."""
+    n = 0
+    for p in pairs or []:
+        tx = _get(p, "tx", "m5")
+        if isinstance(tx, dict):
+            n += sum(v for v in (tx.get("buys"), tx.get("sells")) if isinstance(v, (int, float)) and v == v)
+    return n
+
+
 def busy_by(coin, snaps, t_end):
     """Known at t_end: a snapshot so far showed >= TRADE_GATE_M5_TXNS trades in 5 minutes, or the coin had graduated."""
     if coin.get("migrated") is not None and coin["migrated"] <= t_end:
         return True
-    return any(s["ts"] <= t_end and _txns(s["pairs"], "m5") >= TRADE_GATE_M5_TXNS for s in snaps or [])
+    return any(s["ts"] <= t_end and _m5_txns(s["pairs"]) >= TRADE_GATE_M5_TXNS for s in snaps or [])
 
 
 def design_weight(coin, fetches, snaps):

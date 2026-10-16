@@ -7,6 +7,7 @@ check B (last 20%). Reads a dataset file only (tracker/dataset.py); writes only 
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -22,7 +23,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
-from scipy.stats import binomtest
+from scipy.stats import binom
 
 from tracker.config import DATA_DIR
 from tracker.dataset import CLUE_COLUMNS, build_dataset
@@ -99,7 +100,10 @@ CUTOFFS = (0.01, 0.001, 0.05)
 MOMENTS = (2, 5, 10)
 FIXED = {"eq0": 0.0, "eq1": 1.0, "ge1": 1.0}
 BAR_ALERTS, BAR_HIT, LOTTERY_SHARE = 30, 1 / 20, 0.5
+BAR_RUNNERS = 3          # owner, 16 Oct: at least 3 different winning coins per check period (one or two lucky
+                         # coins -- e.g. a sampled early fake that counts 10 times -- can't carry an idea)
 LUCK_P = 0.05            # per check period: the runners must be unlikely (< 5%) to come from the base rate by luck
+STATUS_ORDER = ("fail", "could be luck", "too few winning coins", "too few alerts")
 
 
 def _pct_label(pct):
@@ -165,16 +169,21 @@ def lottery(contributions):
 
 
 def luck_p(alerts, base):
-    """How likely this many runners would turn up by luck at the base rate (one-sided binomial). Weighted rows are
-    counted at their real statistical worth (Kish effective sample size): one sampled coin of weight 10 is not 10
-    independent coins. None when there is nothing to test."""
+    """How likely at least this many (weighted) runners would turn up by luck at the base rate. Exact: under the base
+    rate each alert runs independently, and a row of weight w adds w runners when it runs -- so one sampled coin of
+    weight 10 is one chance, not ten (the weighted count is a sum of w x binomials). None when there is nothing to test."""
     w = alerts["meta_weight"].astype(float)
     if base is None or not len(alerts) or w.sum() == 0:
         return None
-    n_eff = w.sum() ** 2 / (w ** 2).sum()
-    n = max(int(round(n_eff)), 1)
-    k = min(int(round(n_eff * (w * alerts["runner"]).sum() / w.sum())), n)
-    return float(binomtest(k, n, min(max(base, 0.0), 1.0), alternative="greater").pvalue)
+    p0 = min(max(float(base), 0.0), 1.0)
+    wi = w.round().astype(int)
+    obs = int(round(float((w * alerts["runner"]).sum())))
+    pmf = np.array([1.0])
+    for wv, n in wi[wi > 0].value_counts().items():
+        spread = np.zeros(int(n) * int(wv) + 1)
+        spread[::int(wv)] = binom.pmf(np.arange(int(n) + 1), int(n), p0)
+        pmf = np.convolve(pmf, spread)
+    return float(min(max(pmf[obs:].sum(), 0.0), 1.0))
 
 
 def metrics(rows, mask):
@@ -192,34 +201,32 @@ def metrics(rows, mask):
             "pnl_usd": round(float(sum(contrib)), 2), "lottery": lottery(contrib), "luck_p": luck_p(a, base)}
 
 
-def _broken(mm):
-    out = set()
+def period_status(mm):
+    """One check period against the bar: too few alerts to judge, a fail, too few different winning coins, luck, or pass."""
     if mm["alerts_raw"] < BAR_ALERTS:
-        out.add("count")
-    if mm["hit"] is not None and mm["hit"] < BAR_HIT:
-        out.add("hit")
-    if mm["pnl_usd"] < 0:
-        out.add("money")
+        return "too few alerts"
+    if mm["hit"] is None or mm["hit"] < BAR_HIT or mm["pnl_usd"] < 0:
+        return "fail"
+    if mm.get("runners_raw", 0) < BAR_RUNNERS:
+        return "too few winning coins"
     if mm.get("luck_p") is None or mm["luck_p"] >= LUCK_P:
-        out.add("luck")
-    return out
+        return "could be luck"
+    return "pass"
 
 
 def passes(mA, mB):
-    """The bar (spec §9) on BOTH check periods: >= 30 alerts, >= 1 runner in 20 (weighted), no paper loss -- and
-    (added 16 Oct, see HYPOTHESES) runners clearly above the base rate, not luck (LUCK_P)."""
-    return all(not _broken(mm) and mm["hit"] is not None for mm in (mA, mB))
+    """The bar on BOTH check periods (spec §9 + the 16 Oct additions in HYPOTHESES): >= 30 alerts, >= 1 runner in 20
+    (weighted), no paper loss, >= 3 different winning coins, and runners clearly above the base rate (not luck)."""
+    return period_status(mA) == "pass" and period_status(mB) == "pass"
 
 
 def verdict(mA, mB, threshold=0.0):
     if threshold is None:
         return "no data"
-    if passes(mA, mB):
+    found = {period_status(mA), period_status(mB)}
+    if found == {"pass"}:
         return "pass"
-    broken = _broken(mA) | _broken(mB)
-    if "count" in broken and broken <= {"count", "luck"}:
-        return "too few alerts"
-    return "could be luck" if broken == {"luck"} else "fail"
+    return next(s for s in STATUS_ORDER if s in found)
 
 
 # ---------------------------------------------------------------- H13: the combined models
@@ -242,7 +249,8 @@ def fit_models(learn_rows):
                                       ("impute", SimpleImputer(strategy="median", add_indicator=True)),
                                       ("scale", StandardScaler()), ("model", LogisticRegression(max_iter=2000))]),
               "gb": lambda: HistGradientBoostingClassifier(max_iter=200, learning_rate=0.05, max_leaf_nodes=15,
-                                                           l2_regularization=1.0, random_state=0)}
+                                                           l2_regularization=1.0, early_stopping=False,
+                                                           random_state=0)}
     out = {}
     for name, make in makers.items():
         if len(rows) == 0 or y.nunique() < 2:
@@ -288,8 +296,11 @@ class FreezeMismatch(Exception):
 
 ROOT = Path(__file__).resolve().parents[1]
 CLUE_CODE = ("tracker/features.py", "tracker/context.py", "tracker/dataset.py")
+RULES_CODE = ("tracker/lab.py", "tracker/money.py")          # the bar, the luck test, the money test
+H13_HOLD = 0.2           # H13 cut-offs are set on the last 20% of the learn period, which the models never saw
 MODEL_NAMES = ("lr", "gb")
-PAST_ALERT_COLS = ["mint", "moment_min", "alert_ts", "score", "above_bar", "tracker_period", "model_version"]
+PAST_ALERT_COLS = ["mint", "moment_min", "alert_ts", "score", "above_bar", "tracker_period", "model_version",
+                   "weight"]
 
 
 def _sha256_file(path):
@@ -300,11 +311,19 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
-def clue_code_sha256():
+def _code_sha256(files):
     h = hashlib.sha256()
-    for f in CLUE_CODE:
+    for f in files:
         h.update((ROOT / f).read_bytes())
     return h.hexdigest()
+
+
+def clue_code_sha256():
+    return _code_sha256(CLUE_CODE)
+
+
+def rules_sha256():
+    return _code_sha256(RULES_CODE)
 
 
 def _git_commit():
@@ -367,16 +386,22 @@ def learn(dataset_path, lab_dir, synthetic=False):
     fid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     fdir = lab_dir / fid
     fdir.mkdir(parents=True)
-    models, out = {}, []
+    hold_from = k["learn"][0] + (1 - H13_HOLD) * (k["learn"][1] - k["learn"][0])
+    models, out, model_sha = {}, [], {}
     for moment in MOMENTS:
-        for name, model in fit_models(rows[rows["moment"] == moment]).items():
+        at_m = rows[rows["moment"] == moment]
+        for name, model in fit_models(at_m[at_m["created"] < hold_from]).items():
             models[(moment, name)] = model
             if not isinstance(model, str):
-                joblib.dump(model, fdir / f"model_T{moment}_{name}.joblib")
+                f = fdir / f"model_T{moment}_{name}.joblib"
+                joblib.dump(model, f)
+                model_sha[f.name] = _sha256_file(f)
         scored = _with_scores(rows, moment, models)
+        held_out = scored[scored["created"] >= hold_from]
         for tid, idea, m, pct in [t for t in tries() + _h13_tries() if t[2] == moment]:
-            g = group(scored, idea.group)
-            model = models.get((moment, idea.id[3:])) if idea.id.startswith("H13") else None
+            h13 = idea.id.startswith("H13")
+            g = group(held_out if h13 else scored, idea.group)
+            model = models.get((moment, idea.id[3:])) if h13 else None
             if isinstance(model, str):
                 thr, note = None, model
             else:
@@ -384,23 +409,30 @@ def learn(dataset_path, lab_dir, synthetic=False):
                 note = None if thr is not None else "no data"
             mm = metrics(g, alert_mask(g, idea, thr))
             out.append({"try": tid, "idea": idea._asdict(), "moment": moment, "cutoff": pct, "threshold": thr,
-                        "note": note, "learn": _clean(mm)})
+                        "note": note, "learn_rows": "held-out" if h13 else "all", "learn": _clean(mm)})
     freeze = {"split": list(SPLIT), "cuts": {p: list(v) for p, v in k.items()}, "counted_days": round(days, 3),
               "tries": out, "dataset_path": str(dataset_path.resolve()), "dataset_sha256": _sha256_file(dataset_path),
-              "clue_code_sha256": clue_code_sha256(), "git_commit": _git_commit(), "synthetic": bool(synthetic),
+              "clue_code_sha256": clue_code_sha256(), "rules_sha256": rules_sha256(), "model_sha256": model_sha,
+              "h13_held_out_from": hold_from, "git_commit": _git_commit(), "synthetic": bool(synthetic),
               "created": time.time()}
     (fdir / "freeze.json").write_text(json.dumps(freeze, indent=1), encoding="utf-8")
     _write_learn_report(fdir, fid, freeze)
-    _log(lab_dir, event="learn", freeze=fid, synthetic=bool(synthetic), dataset_sha256=freeze["dataset_sha256"])
+    _log(lab_dir, event="learn", freeze=fid, synthetic=bool(synthetic), dataset_sha256=freeze["dataset_sha256"],
+         freeze_sha256=_sha256_file(fdir / "freeze.json"))
     return fid
 
 
-def _checked_before(lab_dir, fid):
+def _events(lab_dir):
     path = Path(lab_dir) / "lab_log.jsonl"
     if not path.exists():
-        return 0
-    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    return len({e.get("freeze") for e in events if e.get("event") == "check"} - {fid})
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _checked_before(lab_dir, fid):
+    """Other freezes already checked. Re-checking the same freeze is not a new look: the freeze, the rules, the models
+    and the data are all fingerprinted, so it can only give the same answer."""
+    return len({e.get("freeze") for e in _events(lab_dir) if e.get("event") == "check"} - {fid})
 
 
 def check(lab_dir, freeze_id):
@@ -409,7 +441,17 @@ def check(lab_dir, freeze_id):
     fdir = lab_dir / freeze_id
     if not (fdir / "freeze.json").exists():
         raise FreezeMismatch(f"there is no freeze called {freeze_id!r}: run `learn` first")
+    logged = [e for e in _events(lab_dir) if e.get("event") == "learn" and e.get("freeze") == freeze_id]
+    if not logged or logged[-1].get("freeze_sha256") != _sha256_file(fdir / "freeze.json"):
+        raise FreezeMismatch("the freeze file was changed after learn (or it isn't in lab_log.jsonl): a freeze "
+                             "can't be edited; run `learn` again")
     fr = json.loads((fdir / "freeze.json").read_text(encoding="utf-8"))
+    if fr["rules_sha256"] != rules_sha256():
+        raise FreezeMismatch("the test rules (tracker/lab.py or tracker/money.py) changed since this freeze: run "
+                             "`learn` again instead of checking an old freeze under new rules")
+    for name, sha in fr["model_sha256"].items():
+        if not (fdir / name).exists() or _sha256_file(fdir / name) != sha:
+            raise FreezeMismatch(f"the frozen model file {name} changed or is missing: run `learn` again")
     if fr["clue_code_sha256"] != clue_code_sha256():
         raise FreezeMismatch("the clue code changed since this freeze: run `learn` again (a new freeze) instead of "
                              "checking an old freeze with new code")
@@ -461,6 +503,8 @@ def check(lab_dir, freeze_id):
     passed = [r["try"] for r in results if r["verdict"] == "pass"]
     pa_path = fdir / "past_alerts.csv"
     _write_past_alerts(pa_path, freeze_id, [r for r in results if r["verdict"] == "pass"], scored)
+    if not fr["synthetic"]:                              # the practice trader reads data/lab/past_alerts.csv
+        shutil.copyfile(pa_path, lab_dir / "past_alerts.csv")
     report = fdir / "report.md"
     _write_report(report, freeze_id, fr, results, warnings, n_before, passed)
     for r in results:
@@ -490,7 +534,8 @@ def _write_past_alerts(path, fid, passing, scored):
             frames.append(pd.DataFrame({"mint": g["mint"], "moment_min": m, "alert_ts": (g["created"] + 60 * m).round(1),
                                         "score": _oriented_score(g, idea, thr),
                                         "above_bar": alert_mask(g, idea, thr).astype(int), "tracker_period": p,
-                                        "model_version": f"{fid}:{r['try']}"}))
+                                        "model_version": f"{fid}:{r['try']}",
+                                        "weight": g["meta_weight"].astype(int)}))
     df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=PAST_ALERT_COLS)
     df[PAST_ALERT_COLS].to_csv(path, index=False)
 
@@ -500,11 +545,14 @@ def _day_text(ts):
 
 
 def _cell(mm):
+    """(alerts with their real share of coins, winning coins with the weighted count, hit vs base, paper $)."""
     if not mm:
         return "-", "-", "-", "-"
     hit = f"{mm['hit']:.1%}" if mm["hit"] is not None else "-"
     base = f"{mm['base']:.1%}" if mm["base"] is not None else "-"
-    return str(mm["alerts_raw"]), f"{mm['runners_w']:g}", f"{hit} vs {base}", f"${mm['pnl_usd']:,.0f}"
+    share = f" ({mm['share']:.1%} of coins)" if mm.get("share") is not None else ""
+    return (f"{mm['alerts_raw']}{share}", f"{mm['runners_raw']} ({mm['runners_w']:g} weighted)", f"{hit} vs {base}",
+            f"${mm['pnl_usd']:,.0f}")
 
 
 def _write_learn_report(fdir, fid, fr):
@@ -512,7 +560,8 @@ def _write_learn_report(fdir, fid, fr):
     lines = [f"# Learn report: freeze {fid}", "",
              "**MADE-UP COINS (a test of the tester) -- not real results.**" if fr["synthetic"] else "Real coins.", "",
              f"Learn period only: coins launched {_day_text(k[0])} to {_day_text(k[1])}. Check A and check B have not "
-             "been looked at.", "",
+             "been looked at. H13 (the models) lines are measured on the last 20% of the learn period, which the "
+             "models never trained on.", "",
              "| Try | Threshold | Alerts | Runners | Hit vs base | Paper $ |", "|---|---|---|---|---|---|"]
     for t in fr["tries"]:
         a, rn, hb, pnl = _cell(t["learn"])
@@ -533,9 +582,12 @@ def _write_report(path, fid, fr, results, warnings, n_before, passed):
              f"- freezes checked before this one: {n_before} (every look is logged in lab_log.jsonl).",
              f"- Tries: {len(results)}. Passed the bar: {len(passed)}"
              + (f" -> {', '.join(passed)}." if passed else " -> none, so **no alerts**."),
-             "- The bar: on BOTH checks, at least 30 alerts, at least 1 runner in 20 (weighted), and the $50-per-alert "
-             "paper test not losing money. \"too few alerts\" means not enough data yet (wait for more days), not that "
-             "the idea failed. A lottery mark means the top 2 coins made more than half the paper profit.", ""]
+             "- The bar, on BOTH checks: at least 30 alerts; at least 1 runner in 20 (weighted); the $50-per-alert "
+             "paper test not losing money; 3+ winning coins (owner, 16 Oct); and runners clearly above the base "
+             "rate (not luck, p < 0.05). \"too few alerts\" and \"too few winning coins\" mean not enough data "
+             "yet (wait for more days), not that the idea failed. A lottery mark means the top 2 coins made more "
+             "than half the paper profit. Alerts show their real share of coins; winning coins also show the "
+             "weighted count.", ""]
     for m in MOMENTS:
         lines += [f"## Alert at {m} minutes after launch", "",
                   "| Try | A alerts | A runners | A hit vs base | A paper $ | B alerts | B runners | B hit vs base | "

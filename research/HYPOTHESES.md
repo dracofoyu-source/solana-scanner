@@ -66,18 +66,35 @@ data problems). Every label was still `pending` (grades start on the evening of 
       choice, since we can't see what it would have sold for.
     - The profit is weighted like everything else (a weight-10 row is 10 alerts).
   - If the top 2 coins make more than half of the paper profit, the result is flagged **lottery** on the card.
+  - **At least 3 different winning coins (owner, 16 Oct, before any results).** In each check period, at least 3
+    different coins among the alerts must really have run 10x. One or two lucky coins can't carry an idea: a
+    sampled early fake counts 10 times, so a single one could otherwise lift a weighted hit rate over 1 in 20 on its
+    own. With fewer, the verdict is "too few winning coins" (wait for more days).
   - **Not luck (added 16 Oct, before any results).** In each check period, the runners among the alerts must be
-    clearly above the period's base rate: a one-sided binomial test, p < 0.05. Weighted rows count at their real
-    statistical worth (effective sample size), so one sampled early fake of weight 10 is not 10 independent coins.
-    Why it was added: on made-up coins with nothing planted, two of 135 tries passed the original bar by luck. The
-    busy coins' base rate (~2-4%) sits close to the 1-in-20 bar, and 135 tries give luck many chances. A try that
-    breaks only this rule is shown as "could be luck".
+    clearly above the period's base rate: p < 0.05 that luck alone would give at least that many.
+    - The test is exact: each alert runs by chance at the base rate, and a row of weight w adds w runners when it
+      runs. So one sampled coin of weight 10 is one chance, not ten.
+    - Why it was added: on the made-up demo coins (with planted patterns), two tries on clues with no planted pattern
+      (H9@T2, H4a@T10/5%) passed the original bar. Part of that came from made-up losers that were earning money,
+      which has since been fixed; on today's made-up coins this rule changes nothing.
+    - It is kept because the busy coins' base rate (~2-4%) sits close to the 1-in-20 bar and 135 tries give luck many
+      chances, and it can only make the bar stricter.
+    - A try that breaks only this rule is shown as "could be luck".
+  - A period's verdict, worst first: "fail" (hit rate below 1 in 20, or the paper test loses), "could be luck", "too
+    few winning coins", "too few alerts". "too few alerts" is judged before anything else in that period, so a
+    20-alert period isn't failed on a tiny sample.
 - **No passing threshold means no alerts.** The card then says so. A near miss is still a miss.
 - **Freeze, then check (code: `tracker/lab.py`).**
-  - `learn` reads only the learn period, fits every try and model, and freezes them in `data/lab/<freeze id>/`: the
-    thresholds, the models, the time cuts, the dataset's fingerprint, the clue code's fingerprint and the git commit.
-  - `check` scores check A and check B only for a freeze. It refuses if the dataset file or the clue code changed
-    since the freeze.
+  - `learn` reads only the learn period, fits every try and model, and freezes them in `data/lab/<freeze id>/`:
+    - the thresholds, the models and the time cuts;
+    - fingerprints of the dataset, the clue code (features / context / dataset), the test rules (lab / money) and
+      each model file;
+    - the git commit.
+
+    The freeze file's own fingerprint is written to the log.
+  - `check` scores check A and check B only for a freeze. It refuses if anything changed since the freeze: the
+    freeze file, a model, the rules code, the clue code or the dataset file. So the bar or the money test can't be
+    tweaked after a look.
   - Every learn and check is logged in `data/lab/lab_log.jsonl`, and each report says how many freezes were checked
     before it, so repeated looks can't be hidden.
   - `learn` refuses real data until the usable coins span **at least 7 days** (owner, 16 Oct: no real results before
@@ -126,7 +143,10 @@ H13 model settings (fixed 16 Oct, chosen on made-up coins only, before any real 
 - **Gradient boosting:** 200 rounds, learning rate 0.05, 15 leaves, L2 = 1.0.
 - **Both:** rows weighted by `meta_weight`; trained only on trade-group rows with complete trades.
 
-For H13 the threshold is the score cut-off that gives the top 1% on the learn period, with 0.1% and 5% also reported.
+For H13 the threshold is the score cut-off that gives the top 1% (with 0.1% and 5% also reported) on the **last 20%
+of the learn period**. The models are trained on the first 80% only, so the cut-off comes from scores on coins they
+never saw. A model's scores on its own training coins are far too confident: boosting memorizes them. Gradient
+boosting always runs all 200 rounds (no early stopping).
 The model with the better result on check A is the one carried to check B. If that model then fails on check B, the
 other model is NOT tried there (that would be a second look).
 
