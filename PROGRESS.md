@@ -98,7 +98,7 @@ or a full bot with commands (/coin, /running). Customer-facing rules: honest lab
 prediction"), no profit claims, prediction alerts only after an idea passes the bar; the webhook URL / bot token is a
 secret kept in a local file, never in git; the tracker still never trades.
 
-**Discord bot BUILT 16 Oct (branch `discord-bot`; owner: "Looks right, write the spec" / "Approved, plan it" / "Yes, build
+**Discord bot BUILT + MERGED 16 Oct (f1db97f; owner: "Looks right, write the spec" / "Approved, plan it" / "Yes, build
 it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/superpowers/plans/2026-10-16-discord-bot.md.
 - **What it does:** #basic gets one post per new Running-now coin ("Already moving -- not a prediction"); #premium gets a
   pinned "no proven callouts yet" note; posting a CA in #coin-scan gets a scan reply; anywhere else a known coin
