@@ -23,9 +23,19 @@ def forbidden():
     return discord.Forbidden(types.SimpleNamespace(status=403, reason="Forbidden"), "Missing Permissions")
 
 
+def not_found():
+    return discord.NotFound(types.SimpleNamespace(status=404, reason="Not Found"), "Unknown")
+
+
+NEXT_ID = [1000]
+CHECK = "✅"
+
+
 class Sent:
     def __init__(self, ch, content, embed):
-        self.channel, self.content, self.embed, self.deleted = ch, content, embed, False
+        NEXT_ID[0] += 1
+        self.id, self.channel, self.content, self.embed, self.deleted = NEXT_ID[0], ch, content, embed, False
+        self.reactions, self.bot_reactions, self.edits = [], [], 0
 
     async def pin(self):
         if self.channel.pin_fails:
@@ -34,6 +44,22 @@ class Sent:
 
     async def delete(self):
         self.deleted = True
+
+    async def add_reaction(self, emoji):
+        if emoji not in self.bot_reactions:                                    # like Discord: once per emoji
+            self.bot_reactions.append(emoji)
+
+    async def edit(self, content=None):
+        self.content, self.edits = content, self.edits + 1
+
+
+class Reaction:
+    def __init__(self, emoji, users):
+        self.emoji, self._users = emoji, users
+
+    async def users(self):
+        for u in self._users:
+            yield u
 
 
 class Chan:
@@ -52,13 +78,53 @@ class Chan:
         self.sent.append(m)
         return m
 
+    async def fetch_message(self, mid):
+        m = next((s for s in self.sent if s.id == mid and not s.deleted), None)
+        if m is None:
+            raise not_found()
+        return m
+
+
+class Role:
+    def __init__(self, rid, name, position):
+        self.id, self.name, self.position = rid, name, position
+
+
+def default_roles():
+    return [Role(1, "@everyone", 0), Role(2, "Candled BOT", 5), Role(3, "member", 3), Role(4, "OWNER", 9)]
+
+
+class Member:
+    def __init__(self, uid, roles=(), bot=False):
+        self.id, self.bot, self.roles, self.calls = uid, bot, list(roles), []
+
+    async def add_roles(self, role, reason=None):
+        self.roles.append(role)
+        self.calls.append(("add", role.name))
+
+    async def remove_roles(self, role, reason=None):
+        self.roles = [r for r in self.roles if r.id != role.id]
+        self.calls.append(("remove", role.name))
+
 
 class Guild:
-    def __init__(self, gid, chans, owner_id=1):
+    def __init__(self, gid, chans, owner_id=1, roles=None, members=(), bot_top=5, manage_roles=True):
         self.id, self.name, self.text_channels, self.owner_id = gid, "Candle", chans, owner_id
+        self.roles = default_roles() if roles is None else roles
+        self.members = {m.id: m for m in members}
+        self.me = types.SimpleNamespace(top_role=types.SimpleNamespace(position=bot_top),
+                                        guild_permissions=types.SimpleNamespace(manage_roles=manage_roles))
 
     def get_channel(self, cid):
         return next((c for c in self.text_channels if c.id == cid), None)
+
+    def get_role(self, rid):
+        return next((r for r in self.roles if r.id == rid), None)
+
+    async def fetch_member(self, uid):
+        if uid not in self.members:
+            raise not_found()                                                  # left the server
+        return self.members[uid]
 
 
 class Author:
@@ -85,6 +151,8 @@ class Message:
 
 CONF = Config(channels={"basic": "basic", "premium": "premium", "coin_scan": "coin-scan"}, premium_role="Premium",
               exempt_roles={"Mod"}, guild=None, test_channel="bot-test", test_guard_channel="bot-test-guard")
+GATE = Config(channels=CONF.channels, premium_role="Premium", exempt_roles={"Mod"}, guild=None, test_channel="bot-test",
+              test_guard_channel="bot-test-guard", verify_channel="rules", verify_role="member")
 
 
 class FakeTracker:
@@ -115,17 +183,17 @@ def coin(i, mint=None):
             "change_h1": 150, "change_m5": 5, "vol_h1": 5000, "graduated": False}
 
 
-def make_runner(coins, dex=None, test_mode=False):
+def make_runner(coins, dex=None, test_mode=False, conf=CONF):
     d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-    r = Runner(CONF, State(pathlib.Path(d.name) / "state.db"), FakeTracker(coins), dex or FreshDex(), test_mode=test_mode)
+    r = Runner(conf, State(pathlib.Path(d.name) / "state.db"), FakeTracker(coins), dex or FreshDex(), test_mode=test_mode)
     r.configure({"basic": "10", "premium": "20", "coin_scan": "30", "test": "50", "test_guard": "60"})   # as on_ready does
     return d, r
 
 
 def server(**kw):
     chans = [Chan(10, "basic", **kw.get("basic", {})), Chan(20, "premium"), Chan(30, kw.get("scan_name", "coin-scan")),
-             Chan(40, "general"), Chan(50, "bot-test"), Chan(60, "bot-test-guard")]
-    return Guild(99, chans), {c.name: c for c in chans}
+             Chan(40, "general"), Chan(50, "bot-test"), Chan(60, "bot-test-guard"), Chan(80, "rules", **kw.get("rules", {}))]
+    return Guild(99, chans, **kw.get("guild", {})), {c.name: c for c in chans}
 
 
 class HBot(app.Bot):
@@ -330,6 +398,162 @@ def test_token_with_bom():
     (root / "secrets").mkdir()
     (root / "secrets" / "token.txt").write_bytes("﻿tok-123\r\n".encode("utf-8"))
     assert load_token(root) == "tok-123"
+
+
+def click(guild, message_id, user_id, member=None, emoji=CHECK):
+    return types.SimpleNamespace(guild_id=guild.id, message_id=message_id, user_id=user_id, emoji=emoji, member=member)
+
+
+async def gated(runner, guild):
+    b = await booted(runner, guild)
+    b.rounds_task.cancel()
+    await b.gate_task
+    return b
+
+
+def gate_msgs(ch):
+    return [m for m in ch["rules"].sent if m.content == texts.VERIFY_MESSAGE and not m.deleted]
+
+
+def test_gate_posts_once_with_checkmark():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=GATE)
+        g, ch = server()
+        await gated(r, g)
+        first = gate_msgs(ch)
+        await gated(r, g)                                                      # a restart finds the same message
+        return first, gate_msgs(ch), r.status_line(T)
+    first, again, status = arun(go())
+    assert len(first) == 1 and first[0].bot_reactions == [CHECK] and again == first
+    assert "gate=on" in status
+
+
+def test_gate_reposts_when_deleted_and_fixes_old_text():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=GATE)
+        g, ch = server()
+        await gated(r, g)
+        gate_msgs(ch)[0].deleted = True                                        # someone deleted the verify message
+        await gated(r, g)
+        new = gate_msgs(ch)
+        new[0].content = "old wording"                                         # text changed in a later version
+        await gated(r, g)
+        return len(new), new[0].content, new[0].edits, len(ch["rules"].sent)
+    assert arun(go()) == (1, texts.VERIFY_MESSAGE, 1, 2)
+
+
+def test_gate_click_gives_and_unclick_takes():
+    fast()
+
+    async def go():
+        sam = Member(7)
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(guild={"members": [sam]})
+        b = await gated(r, g)
+        mid = gate_msgs(ch)[0].id
+        await b.on_raw_reaction_add(click(g, mid, 7, member=sam))
+        after_click = [x.name for x in sam.roles]
+        await b.on_raw_reaction_add(click(g, mid, 7, member=sam))             # a second click changes nothing
+        await b.on_raw_reaction_remove(click(g, mid, 7))                       # Discord sends no member on removal
+        after_unclick = [x.name for x in sam.roles]
+        await b.on_raw_reaction_add(click(g, mid, 7, member=sam, emoji="❌"))   # another emoji
+        await b.on_raw_reaction_add(click(g, mid + 1, 7, member=sam))         # another message
+        other = Guild(12345, [Chan(70, "rules")], members=[sam])               # another server
+        await b.on_raw_reaction_add(click(other, mid, 7, member=sam))
+        return after_click, after_unclick, sam.calls, r.status_line(T)
+    after_click, after_unclick, calls, status = arun(go())
+    assert after_click == ["member"] and after_unclick == [] and calls == [("add", "member"), ("remove", "member")]
+    assert "verified=1" in status and "unverified=1" in status
+
+
+def test_gate_catches_up_clicks_made_while_off():
+    fast()
+
+    async def go():
+        new, old, bot = Member(7), Member(8), Member(9, bot=True)
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(guild={"members": [new, old, bot]})
+        old.roles.append(g.get_role(3))                                        # already verified earlier
+        msg = await ch["rules"].send(texts.VERIFY_MESSAGE)
+        r.state.put("gate_message:80", str(msg.id))
+        msg.reactions = [Reaction(CHECK, [bot, new, old, types.SimpleNamespace(id=10, bot=False)]),   # 10 left
+                         Reaction("❌", [Member(11)])]
+        LOGS.clear()
+        await gated(r, g)
+        return new.calls, old.calls, bot.calls
+    assert arun(go()) == ([("add", "member")], [], [])
+    assert any("1 who clicked" in line for line in LOGS), LOGS
+
+
+def test_gate_off_when_role_name_is_shared():
+    fast()
+
+    async def go():
+        sam = Member(7)
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(guild={"members": [sam], "roles": default_roles() + [Role(5, "member", 1)]})
+        LOGS.clear()
+        b = await gated(r, g)
+        await b.on_raw_reaction_add(click(g, 1, 7, member=sam))
+        return len(ch["rules"].sent), sam.calls, r.status_line(T)
+    sent, calls, status = arun(go())
+    assert sent == 0 and calls == [] and "gate=OFF" in status
+    assert any("2 roles are named 'member'" in line and "gate is OFF" in line for line in LOGS), LOGS
+
+
+def test_gate_warns_about_missing_permission():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(guild={"manage_roles": False})
+        LOGS.clear()
+        await gated(r, g)
+        return len(gate_msgs(ch))
+    assert arun(go()) == 1                                                     # still posted: fixing it needs no restart
+    assert any("Manage Roles" in line for line in LOGS), LOGS
+
+
+def test_gate_off_when_it_cannot_post():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(rules={"send_exc": forbidden()})
+        LOGS.clear()
+        await gated(r, g)
+        return r.status_line(T)
+    assert "gate=OFF" in arun(go())
+    assert any("#rules" in line and "Send Messages" in line for line in LOGS), LOGS
+
+
+def test_gate_dry_run_uses_test_channel():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=GATE, test_mode=True)
+        g, ch = server()
+        await gated(r, g)
+        return len(ch["rules"].sent), [m.content for m in ch["bot-test"].sent]
+    rules_sent, test_sent = arun(go())
+    assert rules_sent == 0 and texts.VERIFY_MESSAGE in test_sent
+
+
+def test_no_gate_without_settings():
+    fast()
+
+    async def go():
+        d, r = make_runner([])
+        g, ch = server()
+        b = await gated(r, g)
+        await b.on_raw_reaction_add(click(g, 1, 7, member=Member(7)))
+        return len(ch["rules"].sent), r.status_line(T)
+    sent, status = arun(go())
+    assert sent == 0 and "gate=OFF" in status
 
 
 def test_post_uses_fresh_numbers():

@@ -1,6 +1,7 @@
 """Discord wiring: turns the Runner's decisions into Discord calls. Thin on purpose -- every rule lives in core.py /
-handlers.py and is tested there; this layer is tested against a fake Discord (tests/test_discord_events.py).
-Watch-only: reads the tracker, posts, replies, removes CA messages in the owner's server; nothing else."""
+handlers.py / verify.py and is tested there; this layer is tested against a fake Discord (tests/test_discord_events.py).
+Watch-only: reads the tracker, posts, replies, removes CA messages and gives / takes the ✅ gate's role in the owner's
+server; nothing else."""
 import asyncio
 import concurrent.futures
 import os
@@ -10,7 +11,7 @@ from pathlib import Path
 
 import discord
 
-from discord_bot import texts
+from discord_bot import texts, verify
 from discord_bot.addresses import find_addresses
 from discord_bot.config import ConfigError, load_config, load_token
 from discord_bot.core import Runner, safe_str
@@ -51,11 +52,14 @@ class Bot(discord.Client):
     def __init__(self, runner, config):
         intents = discord.Intents.none()
         intents.guilds = intents.guild_messages = intents.message_content = True
+        intents.guild_reactions = True                 # the ✅ gate (not a privileged intent)
         super().__init__(intents=intents)
         self.runner, self.config = runner, config
         self.guild = None
         self.started = False
         self.rounds_task = None
+        self.gate_task = None
+        self.gate = None                               # {"message_id", "role"} once the ✅ gate is on
         self.pool = concurrent.futures.ThreadPoolExecutor(1)   # all blocking work, one job at a time
         self.last_problem = 0.0
 
@@ -101,7 +105,118 @@ class Bot(discord.Client):
         log(f"connected to server {self.guild.name!r} as {self.user} (test_mode={self.runner.test_mode}); channels "
             + ", ".join(f"{k}={'ok' if found[k] is not None else 'missing'}" for k, n in names.items() if n))
         self.rounds_task = asyncio.get_running_loop().create_task(self.rounds())
+        self.gate_task = asyncio.get_running_loop().create_task(self.setup_gate())
         await self.pin_notes()
+
+    async def setup_gate(self):
+        """The ✅ gate: find its channel and role, make sure the verify message (with the bot's own ✅ under it) exists,
+        then give the role to everyone who clicked ✅ while the bot was off. The gate stays OFF only when there is
+        nothing safe to act on: no channel, no single role of that name, or no verify message."""
+        c = self.config
+        if not (c.verify_channel and c.verify_role):
+            return
+        name = c.test_channel if self.runner.test_mode else c.verify_channel      # the dry run stays in #bot-test
+        ch = discord.utils.get(self.guild.text_channels, name=name)
+        if ch is None:
+            log(f"setup problem: no channel named #{name} for the verify message -- the ✅ gate is OFF")
+            return
+        info, problem = verify.pick_role([verify.RoleInfo(r.id, r.name, r.position) for r in self.guild.roles],
+                                         c.verify_role)
+        if problem:
+            log(f"setup problem: {problem} -- the ✅ gate is OFF")
+            return
+        me = self.guild.me
+        problem = verify.permission_problem(info, me.top_role.position, me.guild_permissions.manage_roles)
+        if problem:                                     # fixable in Discord without a restart, so the gate stays on
+            log(f"setup problem: {problem} -- until then clicking ✅ gives nothing")
+        role = self.guild.get_role(info.id)
+        msg = await self.gate_message(ch)
+        if msg is None:
+            return
+        self.gate = {"message_id": msg.id, "role": role}
+        self.runner.gate_on = True
+        given = 0
+        for reaction in getattr(msg, "reactions", None) or []:
+            if str(reaction.emoji) != verify.EMOJI:
+                continue
+            try:
+                async for user in reaction.users():
+                    if not user.bot and await self.set_role(user.id, True):
+                        given += 1
+            except Exception as e:
+                self.problem("verify catch-up", e)
+        log(f"✅ gate on in #{ch.name}: a ✅ gives {role.name!r}; gave it to {given} who clicked while the "
+            f"bot was off")
+
+    async def gate_message(self, ch):
+        """The verify message in `ch`: the one remembered from before, else a new one. None if it can't be posted."""
+        key = f"gate_message:{ch.id}"
+        mid = await self.blocking(self.runner.state.get, key)
+        msg = None
+        if mid:
+            try:
+                msg = await ch.fetch_message(int(mid))
+            except discord.NotFound:
+                msg = None                              # deleted: post a new one
+            except Exception as e:                      # can't read it now: don't post a second copy
+                log(f"setup problem: can't read the verify message in #{ch.name} ({safe_str(e)}) -- the ✅ gate "
+                    f"is OFF")
+                return None
+        try:
+            if msg is None:
+                msg = await ch.send(texts.VERIFY_MESSAGE)
+                await self.blocking(self.runner.state.put, key, str(msg.id))
+            elif msg.content != texts.VERIFY_MESSAGE:
+                await msg.edit(content=texts.VERIFY_MESSAGE)
+        except Exception as e:
+            log(f"setup problem: can't post the verify message in #{ch.name} ({safe_str(e)}) -- let the bot Send "
+                f"Messages there; the ✅ gate is OFF")
+            return None
+        try:
+            await msg.add_reaction(verify.EMOJI)         # people click the bot's ✅ (no Add Reactions right needed)
+        except Exception as e:
+            log(f"setup problem: can't add the ✅ under the verify message ({safe_str(e)}) -- let the bot Add "
+                f"Reactions in #{ch.name}")
+        return msg
+
+    async def set_role(self, user_id, give, member=None):
+        """Give or take the gate's role. True if it changed; people who left the server are skipped."""
+        role = self.gate["role"]
+        try:
+            if member is None:
+                member = await self.guild.fetch_member(user_id)
+            if member.bot:
+                return False
+            has = any(r.id == role.id for r in member.roles)
+            if give and not has:
+                await member.add_roles(role, reason="clicked ✅ on the verify message")
+            elif not give and has:
+                await member.remove_roles(role, reason="removed their ✅ from the verify message")
+            else:
+                return False
+        except discord.NotFound:
+            return False
+        except Exception as e:                          # usually Manage Roles missing or the bot's role too low
+            self.problem("verify role", e)
+            return False
+        self.runner.role_changed(give)
+        log(f"{'gave' if give else 'took'} {role.name!r} {'to' if give else 'from'} user {user_id}")
+        return True
+
+    async def on_reaction(self, p, added):
+        if self.gate is None or self.guild is None or p.guild_id != self.guild.id:
+            return
+        member = getattr(p, "member", None) if added else None       # Discord sends no member when a ✅ is removed
+        act = verify.reaction_action(p.message_id, str(p.emoji), p.user_id, bool(member and member.bot), added,
+                                     self.gate["message_id"], getattr(self.user, "id", None))
+        if act:
+            await self.set_role(p.user_id, act == "add", member=member)
+
+    async def on_raw_reaction_add(self, payload):
+        await self.on_reaction(payload, added=True)
+
+    async def on_raw_reaction_remove(self, payload):
+        await self.on_reaction(payload, added=False)
 
     async def pin_notes(self):
         keys = [("test", texts.PIN_BASIC)] if self.runner.test_mode else \

@@ -31,6 +31,21 @@ touches money. Claude never sees your bot token; you paste it into a file yourse
 - For the dry run, also two private channels only you can see: `#bot-test` and `#bot-test-guard`.
 - Your admin / mod roles: the bot never removes their messages. Put their exact names in `exempt_roles` below.
 
+## 3b. The ✅ gate (optional): new members click a checkmark to unlock the server
+The bot posts a "Welcome -- press ✅ to verify" message in your rules channel with a ✅ under it. Clicking the ✅ gives
+the person a role (e.g. `member`); removing the ✅ takes it away. If your PC or the bot was off, the bot gives the role
+at its next start to everyone who clicked meanwhile.
+1. **Server Settings -> Roles -> the bot's role** (e.g. "Candled BOT"): switch ON **Manage Roles**. Then drag the bot's
+   role ABOVE the role it gives in the role list -- Discord only lets a bot give roles below its own.
+2. The role's name must be unique: if two roles share the name (e.g. two `member` roles), rename one.
+3. **The rules channel:** let the bot **Send Messages** there; everyone keeps **View Channel** and **Read Message
+   History** so they can see the message and click the ✅.
+4. **Lock the rest:** Server Settings -> Roles -> **@everyone**: switch OFF **View Channels**; on the role the ✅ gives:
+   switch ON **View Channels**. A channel that has its own green tick for @everyone stays visible to everyone.
+5. In the settings file below, add `"verify": {"channel": "rules", "role": "member"}` (your names). Leave it out and
+   there is no gate.
+- In the dry run the verify message goes in `#bot-test` instead, and clicking its ✅ gives the real role.
+
 ## 4. Settings file
 Copy `discord_bot\config.example.json` to `discord_bot\config.json`, then change the names to match your server
 EXACTLY, emojis and dashes included (channel names without the #). `guild` can stay empty while the bot is in only
