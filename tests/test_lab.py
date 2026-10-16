@@ -1,9 +1,11 @@
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import json
 import math
+import tempfile
 import pandas as pd
 from tests._t import run
 from tracker import lab
-from tracker.synth import make_rows
+from tracker.synth import make_rows, write
 
 DAY = 86400
 
@@ -49,8 +51,8 @@ def rows_with(clue, values, weights=None, runner=None, **extra):
     return pd.DataFrame(d)
 
 
-def m(alerts_raw=40, hit=0.1, pnl=10.0):
-    return {"alerts_raw": alerts_raw, "hit": hit, "pnl_usd": pnl}
+def m(alerts_raw=40, hit=0.1, pnl=10.0, luck_p=0.001):
+    return {"alerts_raw": alerts_raw, "hit": hit, "pnl_usd": pnl, "luck_p": luck_p}
 
 
 def test_threshold_weighted_quantile():
@@ -146,6 +148,111 @@ def test_pick_on_a():
     assert lab.pick_on_a({"hit": 0.1, "pnl_usd": 5}, {"hit": 0.2, "pnl_usd": -9}) == "gb"
     assert lab.pick_on_a({"hit": 0.1, "pnl_usd": 5}, {"hit": 0.1, "pnl_usd": 4}) == "lr"
     assert lab.pick_on_a({"hit": None, "pnl_usd": 0}, {"hit": 0.01, "pnl_usd": -1}) == "gb"
+
+
+def _lab_dir():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    return d, pathlib.Path(d.name)
+
+
+def _synth_file(root, name="ds.csv.gz", **kw):
+    path = root / name
+    write(make_rows(**kw), path)
+    return path
+
+
+def test_demo_end_to_end():
+    d, root = _lab_dir()
+    ds = _synth_file(root, seed=3, days=12, per_day=6000)
+    fid = lab.learn(ds, root / "lab", synthetic=True)
+    res = lab.check(root / "lab", fid)
+    by_id = {r["try"]: r for r in res["results"]}
+    assert by_id["H1@T2/5%"]["verdict"] == "pass" and not by_id["H1@T2/5%"]["checkA"]["lottery"]
+    assert all(r["verdict"] != "pass" for t, r in by_id.items() if t.startswith("H3@"))
+    unplanted = [t for t in res["passed"] if not t.startswith(("H1@", "H13"))]
+    assert len(unplanted) <= 1, unplanted                              # nothing else was planted: passes there are luck
+    pa = pd.read_csv(res["past_alerts"])
+    assert list(pa.columns) == ["mint", "moment_min", "alert_ts", "score", "above_bar", "tracker_period", "model_version"]
+    passed = {t for t, r in by_id.items() if r["verdict"] == "pass"}
+    assert {v.split(":", 1)[1] for v in pa["model_version"]} == passed
+    assert set(pa["tracker_period"]) == {"learn", "checkA", "checkB"} and pa["above_bar"].isin([0, 1]).all()
+    assert pathlib.Path(res["report"]).read_text(encoding="utf-8").count("H1@T2/5%") >= 1
+
+
+def test_learn_never_reads_check_rows():
+    d, root = _lab_dir()
+    df = make_rows(seed=21, days=8, per_day=1500)
+    k = lab.cuts(lab.counted(df))
+    write(df, root / "a.csv.gz")
+    late = df["created"] >= k["learn"][1]
+    write(df.assign(runner=df["runner"].where(~late, 1 - df["runner"].fillna(0))), root / "b.csv.gz")
+    fa, fb = lab.learn(root / "a.csv.gz", root / "lab", synthetic=True), lab.learn(root / "b.csv.gz", root / "lab", synthetic=True)
+    strip = lambda f: {k: v for k, v in json.loads((root / "lab" / f / "freeze.json").read_text()).items()   # noqa: E731
+                       if k not in ("created", "dataset_sha256", "dataset_path")}
+    assert strip(fa) == strip(fb)
+
+
+def test_check_refuses_without_or_after_change():
+    d, root = _lab_dir()
+    ds = _synth_file(root, seed=22, days=8, per_day=1200)
+    try:
+        lab.check(root / "lab", "no-such-freeze")
+        raise AssertionError("checked without a freeze")
+    except lab.FreezeMismatch:
+        pass
+    fid = lab.learn(ds, root / "lab", synthetic=True)
+    fj = root / "lab" / fid / "freeze.json"
+    meta = json.loads(fj.read_text())
+    fj.write_text(json.dumps({**meta, "clue_code_sha256": "0" * 64}))
+    for broken in ("code", "data"):
+        try:
+            lab.check(root / "lab", fid)
+            raise AssertionError(f"checked after a {broken} change")
+        except lab.FreezeMismatch as e:
+            assert ("clue code" if broken == "code" else "dataset") in str(e)
+        fj.write_text(json.dumps(meta))
+        _synth_file(root, seed=99, days=8, per_day=1200)             # the dataset file changes after the freeze
+
+
+def test_real_data_guard():
+    d, root = _lab_dir()
+    ds = _synth_file(root, seed=23, days=5, per_day=800)
+    try:
+        lab.learn(ds, root / "lab")
+        raise AssertionError("learned on 5 days of real-mode data")
+    except lab.NotEnoughData as e:
+        assert "7 days" in str(e)
+
+
+def test_looks_are_logged():
+    d, root = _lab_dir()
+    ds = _synth_file(root, seed=24, days=8, per_day=1200)
+    f1, f2 = lab.learn(ds, root / "lab", synthetic=True), lab.learn(ds, root / "lab", synthetic=True)
+    lab.check(root / "lab", f1)
+    lab.check(root / "lab", f1)                                       # the same freeze again is not a new look
+    r2 = lab.check(root / "lab", f2)
+    assert r2["checked_before"] == 1
+    assert "freezes checked before this one: 1" in pathlib.Path(r2["report"]).read_text(encoding="utf-8")
+
+
+def test_luck_check():
+    base = rows_with("n_buyers", list(range(1000)), runner=[1] * 30 + [0] * 970)          # 3% base rate
+    idea = lab.Idea("Hx", "n_buyers", "low", "trade")
+    lucky = lab.metrics(base, lab.alert_mask(base, idea, 99))     # 100 alerts, 30 runners: far above 3%
+    assert lucky["luck_p"] < 0.001
+    meh = rows_with("n_buyers", list(range(1000)), runner=[0, 1] * 3 + [0] * 94 + [1] * 27 + [0] * 873)   # 3% everywhere
+    m2 = lab.metrics(meh, lab.alert_mask(meh, idea, 99))
+    assert m2["luck_p"] > 0.05
+    assert lab.verdict({**m(), "luck_p": 0.2}, {**m(), "luck_p": 0.01}) == "could be luck"
+    assert not lab.passes({**m(), "luck_p": 0.2}, {**m(), "luck_p": 0.01})
+    assert lab.passes({**m(), "luck_p": 0.01}, {**m(), "luck_p": 0.04})
+
+
+def test_no_signal_rarely_passes():
+    d, root = _lab_dir()
+    write(make_rows(seed=31, days=12, per_day=6000, plants={}), root / "flat.csv.gz")
+    res = lab.check(root / "lab", lab.learn(root / "flat.csv.gz", root / "lab", synthetic=True))
+    assert len(res["passed"]) <= 1, res["passed"]                     # 135 tries, nothing planted
 
 
 if __name__ == "__main__": run(globals())

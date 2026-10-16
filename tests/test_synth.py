@@ -46,4 +46,10 @@ def test_planted_fading_signal():
         assert lift >= 5 if want == "strong" else lift < 2, (want, lift)
 
 
+def test_losers_mostly_lose():
+    df = make_rows(seed=6, days=2, per_day=1500)
+    losers = df[(df["label_status"] == "graded") & (df["runner"] == 0)]["meta_p24_x"]
+    assert losers.median() < 0.5 and (losers < 1).mean() >= 0.8     # most memecoins are worth far less a day later
+
+
 if __name__ == "__main__": run(globals())

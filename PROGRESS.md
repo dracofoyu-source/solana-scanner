@@ -71,6 +71,15 @@ learn / check A / check B, the bar, paper money test, past_alerts.csv) and check
 results are looked at until ~23 Oct; also fix the deferred review minors. Health checks: "Keep hourly" (also after the
 switchover; tracker-only once the spike recorder is stopped).
 
+**Stage 2b tester BUILT 16 Oct (branch `stage2b`, worktree .worktrees/stage2b; owner: "Build the tester" + "Yes, build
+it"):** plan docs/superpowers/plans/2026-10-16-stage2b-tester.md. Made-up coins only so far.
+- **Code:** `tracker/money.py` (paper $50 trades), `tracker/synth.py` (made-up coins), `tracker/lab.py` (learn ->
+  freeze -> check, the bar + a "not luck" check, lottery flag, report, past_alerts.csv for the practice trader).
+- **Demo:** `python -m tracker.lab demo` -> only the planted pattern (H1) and the boosting model pass.
+- **How to run on ~23 Oct:** `python -m tracker.lab learn` (builds a full dataset, refuses before 7 usable days),
+  then `python -m tracker.lab check --freeze <id>`; the report is in data/lab/<id>/report.md.
+- **Expect:** "too few alerts" for the 1% cuts with only a week; more days fix it.
+
 **Owner, 16 Oct ~08:00 -- Discord:** wants the tracker connected to a Discord channel **for Candle customers**, built
 **after the tester** (design it with the owner first: brainstorming). Options explained: a one-way webhook (simplest)
 or a full bot with commands (/coin, /running). Customer-facing rules: honest labels ("already moving -- not a

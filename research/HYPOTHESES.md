@@ -66,7 +66,22 @@ data problems). Every label was still `pending` (grades start on the evening of 
       choice, since we can't see what it would have sold for.
     - The profit is weighted like everything else (a weight-10 row is 10 alerts).
   - If the top 2 coins make more than half of the paper profit, the result is flagged **lottery** on the card.
+  - **Not luck (added 16 Oct, before any results).** In each check period, the runners among the alerts must be
+    clearly above the period's base rate: a one-sided binomial test, p < 0.05. Weighted rows count at their real
+    statistical worth (effective sample size), so one sampled early fake of weight 10 is not 10 independent coins.
+    Why it was added: on made-up coins with nothing planted, two of 135 tries passed the original bar by luck. The
+    busy coins' base rate (~2-4%) sits close to the 1-in-20 bar, and 135 tries give luck many chances. A try that
+    breaks only this rule is shown as "could be luck".
 - **No passing threshold means no alerts.** The card then says so. A near miss is still a miss.
+- **Freeze, then check (code: `tracker/lab.py`).**
+  - `learn` reads only the learn period, fits every try and model, and freezes them in `data/lab/<freeze id>/`: the
+    thresholds, the models, the time cuts, the dataset's fingerprint, the clue code's fingerprint and the git commit.
+  - `check` scores check A and check B only for a freeze. It refuses if the dataset file or the clue code changed
+    since the freeze.
+  - Every learn and check is logged in `data/lab/lab_log.jsonl`, and each report says how many freezes were checked
+    before it, so repeated looks can't be hidden.
+  - `learn` refuses real data until the usable coins span **at least 7 days** (owner, 16 Oct: no real results before
+    ~23 Oct).
 - **Many tries:** the exact list (16 Oct, `tracker.lab.tries()`) is:
   - 10 ranked clues (H1, H2a, H2b, H3, H4a, H4b, H5, H7a, H7b, H8) x 3 cut-offs (top 1%, 0.1%, 5%);
   - 9 yes/no clues (H6, H9, H10a, H10b, H11a, H11b, H11c, H12a, H12b), one try each;

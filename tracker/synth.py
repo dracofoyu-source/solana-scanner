@@ -90,7 +90,10 @@ def make_rows(seed=0, days=10, per_day=1500, start=TRADE_V2_FROM, plants=PLANTS)
     rows["mins_to_10x"] = np.where(known & (runner == 1), rng.uniform(1, 1400, m), np.nan)
     rows["coarse"] = np.where(known, 0, np.nan)
     rows["meta_entry_sol"] = np.where(known, np.exp(rng.uniform(np.log(3e-8), np.log(3e-7), m)), np.nan)
-    rows["meta_p24_x"] = np.where(known, np.where(runner == 1, rng.uniform(0.5, 30, m), rng.uniform(0, 3, m)), np.nan)
+    # a day later most memecoins are worth far less: losers end at 0-0.1x (60%), 0.1-1x (30%) or 1-3x (10%)
+    loser = np.select([rng.random(m) < 0.6, rng.random(m) < 0.75],
+                      [rng.uniform(0, 0.1, m), rng.uniform(0.1, 1, m)], default=rng.uniform(1, 3, m))
+    rows["meta_p24_x"] = np.where(known, np.where(runner == 1, rng.uniform(0.5, 30, m), loser), np.nan)
     grad = (runner == 1) & (rng.random(m) < 0.7) | (rows["busy"] & (rng.random(m) < 0.05))
     rows["meta_migrated_s"] = np.where(grad, rng.uniform(60, 3600, m), np.nan)
     rows["meta_sol_usd"] = 150.0
