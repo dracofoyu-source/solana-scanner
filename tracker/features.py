@@ -15,12 +15,26 @@ TRADE_KEYS = ("n_trades", "n_buys", "n_sells", "n_buyers", "n_sellers", "sol_in"
               "top5_share", "top10_share", "creator_sold", "creator_sold_share", "snipers_2s", "sniper_sol_share",
               "bot_trade_share", "proven_buyers") + tuple(f"secs_to_sol{s}" for s in SOL_LEVELS)
 CTX_KEYS = ("creator_launches", "creator_graduated", "creator_runners", "same_name_1h", "same_name_6h")
-SNAP_KEYS = ("mc_usd", "liq_usd", "m5_txns", "h1_vol", "chg_m5", "socials", "has_web", "boosted")
+SNAP_KEYS = ("mc_usd", "liq_usd", "m5_txns", "h1_vol", "chg_m5", "socials", "has_web", "boosted", "has_image")
 COIN_KEYS = ("instant", "graduated_by_t", "creator_buy_sol")
 
 
 def _f(x):
     return x if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) else None
+
+
+def _nonneg(x):
+    x = _f(x)
+    return x if x is not None and x >= 0 else None      # a negative market cap, liquidity or volume is a data error
+
+
+def _get(d, *keys):
+    """d[k1][k2]... or None as soon as a level is missing or isn't a dict (DexScreener sometimes sends odd shapes)."""
+    for k in keys:
+        if not isinstance(d, dict):
+            return None
+        d = d.get(k)
+    return d
 
 
 def _share(part, whole):
@@ -64,7 +78,7 @@ def _trade_clues(coin, tr, ctx, t_end):
         sold = sum(_f(x[4]) or 0.0 for x in sells if x[1] == creator)
         out["creator_sold"] = int(sold > 0)
         out["creator_sold_share"] = _share(sold, bought)
-    snipe = [x for x in buys if t0 is not None and x[0] <= t0 + SNIPER_S and x[1] != creator]
+    snipe = [x for x in buys if t0 is not None and x[0] < t0 + SNIPER_S and x[1] != creator]   # seconds t0, t0+1
     out["snipers_2s"] = len(snipe)
     out["sniper_sol_share"] = _share(sum(map(sol, snipe)), sol_in)
     bots = ctx.get("bot_wallets") or set()
@@ -78,7 +92,7 @@ def _best_pair(pairs):
     for p in pairs or []:
         if not isinstance(p, dict):
             continue
-        k = (p.get("dex") != "pumpfun", _f((p.get("vol") or {}).get("h1")) or 0.0)
+        k = (p.get("dex") != "pumpfun", _nonneg(_get(p, "vol", "h1")) or 0.0)
         if key is None or k > key:
             best, key = p, k
     return best
@@ -92,15 +106,16 @@ def _snap_clues(snaps, t_end):
     p = _best_pair(max(seen, key=lambda s: s["ts"]).get("pairs"))
     if p is None:
         return out
-    tx = (p.get("tx") or {}).get("m5")
-    out["mc_usd"] = _f(p.get("mc")) or _f(p.get("fdv"))
-    out["liq_usd"] = _f(p.get("liq"))
-    out["m5_txns"] = (tx.get("buys") or 0) + (tx.get("sells") or 0) if isinstance(tx, dict) else None
-    out["h1_vol"] = _f((p.get("vol") or {}).get("h1"))
-    out["chg_m5"] = _f((p.get("chg") or {}).get("m5"))
+    buys, sells = _f(_get(p, "tx", "m5", "buys")), _f(_get(p, "tx", "m5", "sells"))
+    out["mc_usd"] = _nonneg(p.get("mc")) or _nonneg(p.get("fdv"))
+    out["liq_usd"] = _nonneg(p.get("liq"))
+    out["m5_txns"] = buys + sells if buys is not None and sells is not None else None
+    out["h1_vol"] = _nonneg(_get(p, "vol", "h1"))
+    out["chg_m5"] = _f(_get(p, "chg", "m5"))
     out["socials"] = len(p["soc"]) if isinstance(p.get("soc"), list) else None
     out["has_web"] = int(p["web"] > 0) if isinstance(p.get("web"), int) else None
     out["boosted"] = int(bool(p.get("boost")))
+    out["has_image"] = int(p["img"]) if isinstance(p.get("img"), bool) else None
     return out
 
 

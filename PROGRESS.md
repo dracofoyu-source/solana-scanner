@@ -71,9 +71,31 @@ learn / check A / check B, the bar, paper money test, past_alerts.csv) and check
 results are looked at until ~23 Oct; also fix the deferred review minors. Health checks: "Keep hourly" (also after the
 switchover; tracker-only once the spike recorder is stopped).
 
+**Stage 2b tester BUILT 16 Oct (branch `stage2b`, worktree .worktrees/stage2b; owner: "Build the tester" + "Yes, build
+it"):** plan + ledger docs/superpowers/plans/2026-10-16-stage2b-tester{,-ledger}.md. Made-up coins only so far; 10 made-up runs with nothing planted: 0 false passes.
+- **Code:** `tracker/money.py` (paper $50 trades), `tracker/synth.py` (made-up coins), `tracker/lab.py` (learn ->
+  freeze -> check, the bar + "3+ winning coins" (owner) + a "not luck" check, lottery flag, report,
+  past_alerts.csv for the practice trader). Fresh review (opus): no leaks found; fixes landed: the freeze covers the
+  rules / models / its own file, H13 cut-offs from held-out learn coins, the report shows the alert share, and
+  past_alerts.csv is at data/lab/ with a weight column.
+- **Demo:** `python -m tracker.lab demo` -> only the planted pattern (H1) and the boosting model pass.
+- **How to run on ~23 Oct:** `python -m tracker.lab learn` (builds a full dataset, refuses before 7 usable days),
+  then `python -m tracker.lab check --freeze <id>`; the report is in data/lab/<id>/report.md.
+- **Expect:** "too few alerts" for the 1% cuts with only a week; more days fix it.
+
+**Owner, 16 Oct ~08:00 -- Discord:** wants the tracker connected to a Discord channel **for Candle customers**, built
+**after the tester** (design it with the owner first: brainstorming). Options explained: a one-way webhook (simplest)
+or a full bot with commands (/coin, /running). Customer-facing rules: honest labels ("already moving -- not a
+prediction"), no profit claims, prediction alerts only after an idea passes the bar; the webhook URL / bot token is a
+secret kept in a local file, never in git; the tracker still never trades.
+
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
 15 Oct; its spec: Claude Workspace\practice-trader\docs\superpowers\specs\2026-10-15-practice-trader-design.md). That
 project only READS our files (tracker.db opened read-only) and paper-trades our alerts; it never writes here or trades.
+- (16 Oct, stage 2b) DONE in `tracker/lab.py`: every real check writes `data/lab/<freeze id>/past_alerts.csv`
+  and copies it to `data/lab/past_alerts.csv`. It has the columns below plus **`weight`** (1, or 10 for a sampled
+  early fake that stands for 10 coins). Early fakes outside the sample are not in the file, so a profit estimate
+  must weight rows by `weight`. The file holds only the tries that passed the bar (header only if none did).
 - When the lab scores its check periods, also write `data/lab/past_alerts.csv` with columns:
   `mint, moment_min, alert_ts (unix s), score, above_bar (0/1), tracker_period (learn/checkA/checkB), model_version`.
 - Live alerts (stage 3) go in an `alerts` table in tracker.db; if the names differ, note them here.

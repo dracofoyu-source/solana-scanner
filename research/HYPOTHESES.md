@@ -17,7 +17,7 @@ data problems). Every label was still `pending` (grades start on the evening of 
   19:50 UTC). The overnight spike and the old 2/5/10-minute schedule saved trades by different rules, so those rows
   are kept in the file for checks only. Within v2, the labels that count are `graded` and `assumed_no` (a coin that
   was never a grading candidate counts as "did not run", spec §8). Left out:
-  - `pending` and `incomplete`;
+  - `pending`, `incomplete` and `grade_failed` (a candidate whose grade never came);
   - `not_alertable`: graded, but the coin hadn't traded by T;
   - `unlabeled`: early fakes that were never fetched;
   - `not_new`: old tokens the feed reported as new launches, such as USDC and JUP.
@@ -52,10 +52,65 @@ data problems). Every label was still `pending` (grades start on the evening of 
   - it gives **at least 1 runner in 20 alerts**, with **at least 30 alerts** in each check period, AND
   - the **paper money test doesn't lose money**. Each alert is a $50 paper buy at the entry price, with pump.fun's
     real fees and curve slippage. It sells at 10x, or at the 24 h price (0 if the coin is dead or can't be sold).
+    The exact money rules (written 16 Oct, before any results; code: `tracker/money.py`):
+    - **Size:** $50 in total per alert, at the SOL price from the coin's snapshot at T. That covers the buy, its fee
+      and the network cost.
+    - **Buy:** at the grade's entry price (the 1-minute close at T + 1 min).
+    - **Sell:** a runner sells at exactly 10x entry at the minute it got there; anything else sells at its 24 h price.
+    - **Pools:** bonding curve (30 virtual SOL / 1.073B tokens), or PumpSwap (84.985 SOL / 206.9M tokens) once the
+      coin has graduated by that minute. The pool's depth follows from the price, so the $50 order's own price slip
+      is included.
+    - **Fees:** curve 1.25%; PumpSwap 1.25% down to 0.30% by market cap (pump.fun's fee page, dated 8 Oct 2026),
+      plus 0.0002 SOL network cost per transaction.
+    - **Total loss (-$50)** for an alert on a coin with no grade (`assumed_no`) or no 24 h price: the cautious
+      choice, since we can't see what it would have sold for.
+    - The profit is weighted like everything else (a weight-10 row is 10 alerts).
   - If the top 2 coins make more than half of the paper profit, the result is flagged **lottery** on the card.
+  - **At least 3 different winning coins (owner, 16 Oct, before any results).** In each check period, at least 3
+    different coins among the alerts must really have run 10x. One or two lucky coins can't carry an idea: a
+    sampled early fake counts 10 times, so a single one could otherwise lift a weighted hit rate over 1 in 20 on its
+    own. With fewer, the verdict is "too few winning coins" (wait for more days).
+  - **Not luck (added 16 Oct, before any results).** In each check period, the runners among the alerts must be
+    clearly above the period's base rate: p < 0.05 that luck alone would give at least that many.
+    - The test is exact: each alert runs by chance at the base rate, and a row of weight w adds w runners when it
+      runs. So one sampled coin of weight 10 is one chance, not ten.
+    - Why it was added: on the made-up demo coins (with planted patterns), two tries on clues with no planted pattern
+      (H9@T2, H4a@T10/5%) passed the original bar. Part of that came from made-up losers that were earning money,
+      which has since been fixed; on today's made-up coins this rule changes nothing.
+    - It is kept because the busy coins' base rate (~2-4%) sits close to the 1-in-20 bar and 135 tries give luck many
+      chances, and it can only make the bar stricter.
+    - A try that breaks only this rule is shown as "could be luck".
+  - A period's verdict, worst first: "fail" (hit rate below 1 in 20, or the paper test loses), "could be luck", "too
+    few winning coins", "too few alerts". "too few alerts" is judged before anything else in that period, so a
+    20-alert period isn't failed on a tiny sample.
 - **No passing threshold means no alerts.** The card then says so. A near miss is still a miss.
-- **Many tries:** about 13 ideas x 3 moments is ~40 tries, so one of them can look good by luck. The two separate check
-  periods are the guard against that. The report lists every try, including the failures.
+- **Freeze, then check (code: `tracker/lab.py`).**
+  - `learn` reads only the learn period, fits every try and model, and freezes them in `data/lab/<freeze id>/`:
+    - the thresholds, the models and the time cuts;
+    - fingerprints of the dataset, the clue code (features / context / dataset), the test rules (lab / money) and
+      each model file;
+    - the git commit.
+
+    The freeze file's own fingerprint is written to the log.
+  - `check` scores check A and check B only for a freeze. It refuses if anything changed since the freeze: the
+    freeze file, a model, the rules code, the clue code or the dataset file. So the bar or the money test can't be
+    tweaked after a look.
+  - Every learn and check is logged in `data/lab/lab_log.jsonl`, and each report says how many freezes were checked
+    before it, so repeated looks can't be hidden.
+  - `learn` refuses real data until the usable coins span **at least 7 days** (owner, 16 Oct: no real results before
+    ~23 Oct).
+- **Many tries:** the exact list (16 Oct, `tracker.lab.tries()`) is:
+  - 10 ranked clues (H1, H2a, H2b, H3, H4a, H4b, H5, H7a, H7b, H8) x 3 cut-offs (top 1%, 0.1%, 5%);
+  - 9 yes/no clues (H6, H9, H10a, H10b, H11a, H11b, H11c, H12a, H12b), one try each;
+  - so 39 tries x 3 moments = **117 tries**, plus the H13 models (2 models x 3 cut-offs x 3 moments on check A, then
+    the better one per moment and cut-off on check B: 9 more).
+
+  With that many tries, some will look good by luck. The two separate check periods are the guard against that. The
+  report lists every try, including the failures and the "no data" ones.
+- **Ties:** when many coins share the threshold value (e.g. most have 0 snipers), all of them are alerted, so a "top
+  1%" try can alert far more than 1%. The report shows the real share.
+- **Yes/no clues** alert every coin with that value. H12c (serial launchers: 5+ earlier launches, none graduated) is
+  expected to run LESS: it is reported as a warning and never alerts.
 - **Never used:** date, hour, weekday or anything else calendar-based.
 
 ## Ideas (one line each: name -- clue(s) -- direction expected -- why)
@@ -77,11 +132,21 @@ counted rows.
 | H8 | Few bots | `bot_trade_share` | **lower** share of trades from wallets trading 5+ coins an hour -> more runners | Bot-heavy trading predicts lower odds (published) |
 | H9 | Proven buyers | `proven_buyers` | **1 or more** wallets that bought a past runner early -> more runners | They found winners before. Only counted once that runner's grade existed |
 | H10 | Original, not a copy | `same_name_1h`, `same_name_6h` | **no** same-name launch in the last hour -> more runners | Copycats of a trending name usually die |
-| H11 | Socials | `socials`, `has_web` | **has** socials or a website -> more runners | A little effort from the creator. Weak: cheap to fake |
+| H11 | Socials | `socials`, `has_web`, `has_image` (added 16 Oct, before any results) | **has** socials, a website or an image -> more runners | A little effort from the creator. Weak: cheap to fake |
 | H12 | Creator track record | `creator_graduated`, `creator_runners`, `creator_launches` | a creator with **past graduations or runners** -> more runners; **many launches and none graduated** -> fewer | Serial launchers spray coins; a proven creator has an audience |
 | H13 | Combined model | all clues above + `creator_buy_sol`, `price_x`, `mc_usd`, `liq_usd`, `m5_txns`, `h1_vol`, `chg_m5`, `boosted`, `graduated_by_t` | the model's score: **higher** -> more runners | Logistic regression and gradient boosting (scikit-learn), one model per moment, trained on the learn period only |
 
-For H13 the threshold is the score cut-off that gives the top 1% on the learn period, with 0.1% and 5% also reported.
+H13 model settings (fixed 16 Oct, chosen on made-up coins only, before any real results):
+- **Logistic regression:** every clue goes through sign(x)·log(1+|x|), then a median fill with "was missing" flags,
+  then scaling. A missing value here is always one known at T, e.g. the coin hadn't reached 20 SOL yet. Rows without
+  trade data never reach the models.
+- **Gradient boosting:** 200 rounds, learning rate 0.05, 15 leaves, L2 = 1.0.
+- **Both:** rows weighted by `meta_weight`; trained only on trade-group rows with complete trades.
+
+For H13 the threshold is the score cut-off that gives the top 1% (with 0.1% and 5% also reported) on the **last 20%
+of the learn period**. The models are trained on the first 80% only, so the cut-off comes from scores on coins they
+never saw. A model's scores on its own training coins are far too confident: boosting memorizes them. Gradient
+boosting always runs all 200 rounds (no early stopping).
 The model with the better result on check A is the one carried to check B. If that model then fails on check B, the
 other model is NOT tried there (that would be a second look).
 
