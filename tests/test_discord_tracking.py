@@ -36,7 +36,7 @@ def test_milestones_once_each():
     assert len(down) == 1 and "Down 50%" in down[0] and "MC $10.0K → $4.0K" in down[0] and apply(r, 0.3, T + 1800) == []
     assert r["best"] == 6.0 and r["last"] == 0.3 and not r["done"]
     no_mc = row(ref_mc=None)                                                  # MC unknown at the post: prices
-    assert "$1.00 → $0.40" in apply(no_mc, 0.4, T + 300)[0]
+    assert apply(no_mc, 0.4, T + 300) == ["📉 **Down 50%** since this post."]   # never a price
 
 
 def test_day_result():
@@ -47,9 +47,10 @@ def test_day_result():
     assert len(final) == 2 and "Down 50%" in final[0] and "24 h result: -62%" in final[1] and "+40%" in final[1]
     gone = row(last=0.7, best=1.2)
     reply = apply(gone, None, T + DAY + 5)                                    # no price at 24 h: last one seen
-    assert gone["done"] == 1 and abs(gone["final"] - 0.7) < 1e-9 and "-30%" in reply[0] and "last price seen" in reply[0]
+    assert gone["done"] == 1 and abs(gone["final"] - 0.7) < 1e-9
+    assert "-30%" in reply[0] and "last market cap seen" in reply[0]
     never = row()
-    assert "no price data" in apply(never, None, T + DAY)[0] and never["final"] is None
+    assert "no market data" in apply(never, None, T + DAY)[0] and never["final"] is None
 
 
 def test_late_check_after_the_bot_was_off():
@@ -81,7 +82,8 @@ def test_stats_counts_every_post():
     card = texts.stats_card(st)
     body = " ".join(v for _, v in card["fields"]) + card["description"]
     assert "losses included" in body and "every 5 minutes" in body and "still inside their first 24 h" in body
-    assert "(of 4 with a price)" in body                                      # the median says what it leaves out
+    assert "(of 4 with a market cap)" in body                                 # the median says what it leaves out
+    assert "price" not in body.lower()                                        # market cap only (owner, 16 Oct)
     late = tracking.stats(rows + [row(message_id="g", final=1.2, done=1, late=1)], T + 6 * DAY)
     assert "1 finished while the bot was off" in " ".join(v for _, v in texts.stats_card(late)["fields"])
     empty = texts.stats_card(tracking.stats([], T))

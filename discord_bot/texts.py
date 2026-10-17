@@ -11,7 +11,7 @@ NOTE_TRADES = "*Trade counts, not proof of separate people.*"
 NOTE_WALLETS = "*Wallet checks can't prove holders are separate people or rule out a rug.*"
 NOTICE_USE_SCAN = "Please post coin addresses in #coin-scan"
 NOTE_SCAN_LIMIT = "Easy -- 5 scans a minute. Try again shortly."
-NOT_FOUND = "Not a coin I can find (it may be a wallet address, or too new for price data yet)."
+NOT_FOUND = "Not a coin I can find (it may be a wallet address, or too new for market data yet)."
 BANNED_WORDS = ("gmgn", "pump.fun", "dexscreener", "kyberswap", "honeypot", "http", "rugcheck")
 
 HONEYPOT_NOTE = ("⚠️ **Don't post in this channel.**\n"
@@ -91,16 +91,6 @@ def _switch(off):
     return "off ✅" if off is True else "ON ⚠️" if off is False else "n/a"
 
 
-def price(x):
-    """Memecoin prices are tiny: show 4 significant digits ($0.00004724), normal prices with cents ($1.50)."""
-    x = _num(x)
-    if x is None or x <= 0:
-        return "n/a"
-    if x >= 1:
-        return f"${x:,.2f}"
-    return f"${x:.{min(12, -math.floor(math.log10(x)) + 3)}f}"
-
-
 def _cap(text, limit=1024):
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
@@ -110,33 +100,33 @@ def _bullets(lines, empty):
 
 
 def _then_now(ref, px, ref_mc):
-    """Market cap at the post -> now (owner, 16 Oct: MC, not price). The supply is fixed, so MC moves exactly with
-    price: now = MC at the post x the price change. No MC recorded at the post: prices, as before."""
+    """": MC $14.2K → $7.0K" -- market cap at the post -> now; no prices anywhere (owner, 16 Oct). The supply is fixed,
+    so MC moves exactly with price: now = MC at the post x the price change. No MC recorded at the post: no numbers."""
     mc, ref, px = _num(ref_mc), _num(ref), _num(px)
     if mc and mc > 0 and ref and px is not None:
-        return f"MC {money(mc)} → {money(mc * px / ref)}"
-    return f"{price(ref)} → {price(px)}"
+        return f": MC {money(mc)} → {money(mc * px / ref)}"
+    return ""
 
 
 def milestone_reply(m, ref, px, ref_mc=None):
-    return f"\U0001f680 **{m}x** since this post: {_then_now(ref, px, ref_mc)}. Not financial advice."
+    return f"\U0001f680 **{m}x** since this post{_then_now(ref, px, ref_mc)}. Not financial advice."
 
 
 def drop_reply(ref, px, ref_mc=None):
-    return f"\U0001f4c9 **Down 50%** since this post: {_then_now(ref, px, ref_mc)}."
+    return f"\U0001f4c9 **Down 50%** since this post{_then_now(ref, px, ref_mc)}."
 
 
 def day_reply(last, best, fresh=True, late=False):
     if last is None:
-        return ("\U0001f552 **24 h result:** unknown -- the bot was offline at the 24 h mark and saw no price before."
-                if late else "\U0001f552 **24 h result:** no price data (no trading or price left).")
-    tail = (" -- the last price the bot saw before it went offline (it wasn't running at the 24 h mark)" if late
-            else "" if fresh else " -- last price seen")
+        return ("\U0001f552 **24 h result:** unknown -- the bot was offline at the 24 h mark and saw no market cap before."
+                if late else "\U0001f552 **24 h result:** no market data (no trading left).")
+    tail = (" -- the last market cap the bot saw before it went offline (it wasn't running at the 24 h mark)" if late
+            else "" if fresh else " -- last market cap seen")
     return (f"\U0001f552 **24 h result: {pct((last - 1) * 100)}** (best seen at a 5-min check: "
             f"{pct(((best or last) - 1) * 100)}){tail}. Not financial advice.")
 
 
-STATS_DESC = ("Every post counts, losses included. Shares are of posts whose 24 h is over. Prices are checked every "
+STATS_DESC = ("Every post counts, losses included. Shares are of posts whose 24 h is over. Market caps are checked every "
               "5 minutes, so short spikes between checks are missed.")
 BAND_NAMES = {"STRONG": "STRONG (75+)", "MIXED": "MIXED (50-74)", "WEAK": "WEAK (under 50)",
               "PARTIAL": "PARTIAL (no safety data)"}
@@ -147,11 +137,11 @@ def _stats_lines(b):
     if not b["finished"]:
         return head + "\nNo finished posts yet."
     lines = [head, f"Reached 2x: {b['x2']}% | 5x: {b['x5']}% | 10x: {b['x10']}%",
-             f"Fell 50%: {b['drop50']}% | Median 24 h result: {pct(b['median'])} (of {b['with_price']} with a price)"]
+             f"Fell 50%: {b['drop50']}% | Median 24 h result: {pct(b['median'])} (of {b['with_price']} with a market cap)"]
     if b["no_price"]:
-        lines.append(f"{b['no_price']} had no price left at 24 h")
+        lines.append(f"{b['no_price']} had no market cap left at 24 h")
     if b.get("late"):
-        lines.append(f"{b['late']} finished while the bot was off (last price it saw)")
+        lines.append(f"{b['late']} finished while the bot was off (last market cap it saw)")
     return "\n".join(lines)
 
 
@@ -177,7 +167,7 @@ def coin_card(kind, mint, c):
     fields = [("Contract address", f"```\n{mint}\n```")]           # a box: easy to select and copy
     if d:
         liq = f"Liq {money(n['liq'])}" + (f" ({n['liq_share']:.1f}% of MC)" if n["liq_share"] is not None else "")
-        fields.append(("Market", f"MC {money(n['mc'])} | {liq}\nPrice {price(d.get('px'))} | Age {age(c['age_min'])}"))
+        fields.append(("Market", f"MC {money(n['mc'])} | {liq}\nAge {age(c['age_min'])}"))
         lines = []
         for w in ("m5", "h1"):
             t = ((d.get("tx") or {}).get(w)) or {}
@@ -187,7 +177,7 @@ def coin_card(kind, mint, c):
             lines.append(f"{w[1:]}{w[0]}: {b or 0:,.0f} buys / {sl or 0:,.0f} sells{share} | {vol} vol"
                          if b is not None and sl is not None else f"{w[1:]}{w[0]}: n/a")
         chg = d.get("chg") or {}
-        lines.append(f"Price: 5m {pct(chg.get('m5'))} | 1h {pct(chg.get('h1'))} | 24h {pct(chg.get('h24'))}")
+        lines.append(f"MC change: 5m {pct(chg.get('m5'))} | 1h {pct(chg.get('h1'))} | 24h {pct(chg.get('h24'))}")
         fields.append(("Buying pressure", "\n".join(lines + [NOTE_TRADES])))
         fields.append(("Why it's here" if kind == "post" else "What stands out",
                        _bullets(sc["reasons"], "Nothing on this screen earned points.")))
@@ -230,10 +220,10 @@ def coin_card(kind, mint, c):
         fields.append(("Score breakdown", f"Momentum {sc['momentum']}/40 | Market {sc['market']}/25 | "
                        + (f"Safety {sc['safety']}/35" if sc["safety"] is not None else "Safety n/a")))
         if c["impact"] is not None:
-            fields.append(("Buy size", "A $100 buy moves the price about "
+            fields.append(("Buy size", "A $100 buy moves the market cap about "
                            + ("under 0.1%" if c["impact"] < 0.1 else f"{c['impact']:.1f}%")))
     if kind == "post" and d:
-        fields.append(("Result tracking", f"Reference price {price(d.get('px'))} (MC {money(n['mc'])}). Replies "
+        fields.append(("Result tracking", f"Reference MC {money(n['mc'])}. Replies "
                        "below report 2x/3x/5x/10x, a -50% drop and the 24 h result. /stats shows the whole record, "
                        "losses included."))
     if kind == "scan" and d:

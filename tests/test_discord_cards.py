@@ -32,14 +32,17 @@ def test_post_card_like_the_example():
     assert e["description"] == texts.DESC_SCORE and "not a forecast" in e["description"]
     assert e["footer"] == texts.LABEL_RUNNING and "No auto-trading" in e["footer"] and e["color"] == 0x2ECC71
     assert f["Contract address"] == f"```\n{PUMP}\n```"                       # easy to select and copy
-    assert "MC $47.2K" in f["Market"] and "37.7% of MC" in f["Market"] and "$0.00004724" in f["Market"]
+    assert "MC $47.2K" in f["Market"] and "37.7% of MC" in f["Market"] and "Age" in f["Market"]
     assert "282 buys / 189 sells (60% buys)" in f["Buying pressure"] and "not proof" in f["Buying pressure"]
     assert "Mint authority off" in f["Safety check"] and "3.2% / 21.0%" in f["Safety check"]
     assert "Holders: 1,030" in f["Safety check"] and "can't" in f["Safety check"]
     assert "creator launched 9 coins in 24 h" in f["Candle tracker"] and "3 other coins" in f["Candle tracker"]
     assert f["Score breakdown"] == "Momentum 35/40 | Market 25/25 | Safety 35/35"
-    assert "A $100 buy moves the price about" in f["Buy size"]
-    assert "$0.00004724" in f["Result tracking"] and "losses included" in f["Result tracking"]
+    assert "A $100 buy moves the market cap about" in f["Buy size"] and "MC change: 5m" in f["Buying pressure"]
+    assert "Reference MC $47.2K" in f["Result tracking"] and "losses included" in f["Result tracking"]
+    for kind in ("post", "scan"):                                              # owner: no prices anywhere, MC only
+        body = text_of(build(kind, PUMP, D, SAFE, "ok", FACTS, T)[0])
+        assert "price" not in body.lower() and "$0.0000" not in body, body
     assert "Creator launched 9 coins in 24 h" in f["Risk flags"]
     assert meta == {"ref_px": 0.00004724, "ref_mc": 47200.0, "score": 95, "band": "STRONG"}
 
@@ -91,11 +94,6 @@ def test_honest_and_clean():
     evil = dict(D, name="GMGN claim http://free-sol.xyz now!!\n@everyone", symbol="[x](http://a.b)")
     title = build("post", PUMP, evil, SAFE, "ok", FACTS, T)[0]["title"].lower()
     assert "http" not in title and "gmgn" not in title and "@" not in title
-
-
-def test_price_format():
-    assert texts.price(0.00004724) == "$0.00004724" and texts.price(1.5) == "$1.50"
-    assert texts.price(0.1234) == "$0.1234" and texts.price(None) == "n/a" and texts.price("0.002") == "$0.002000"
 
 
 if __name__ == "__main__": run(globals())
