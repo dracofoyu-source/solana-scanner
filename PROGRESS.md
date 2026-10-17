@@ -166,8 +166,11 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   log says "#old was renamed to #new -- still using it; update ... in config.json" (checklist `=renamed`). A name match
   always wins; a deleted channel or a never-matched name -> feature OFF + "SETUP PROBLEM" line. Covers all 7 channel
   settings incl. verify.channel. 7 new tests; all 13 Discord test files pass (111). Roles: see the next line.
-- **Renamed roles keep working -- BUILT 16 Oct ~21:50, NOT merged (branch `role-ids`, 6b3c65f, worktree
-  .worktrees/role-ids; waits for the owner's OK to merge + restart the dry run):** same idea as the channels, for
+- **Renamed roles keep working -- MERGED 16 Oct 22:02 (de18c88; owner: "Merge + restart (Recommended)", asked in
+  session 465aa6b6), LIVE in the dry run since the 22:03 restart.** Log: "roles premium=ok, MODERATOR=ok, OWNER=ok",
+  "honeypot on in #mr-beast", "✅ gate on in #verify: a ✅ gives 'member'"; bot.err empty. Saved ids (state.db):
+  `role:MODERATOR` 1556073858577211442, `role:OWNER` 1556073378257965076, `role:Premium Access` 1560767947436466307,
+  `role:member` 1556074203780874352 (one role per name). Branch `role-ids` (6b3c65f). Same idea as the channels, for
   premium_role, exempt_roles (OWNER, MODERATOR) and verify.role: the first time a config.json role name matches, its id
   is remembered (state.db kv `role:<name>`, all ids if several share the name); later a renamed role is still used --
   mods stay exempt (also when renamed while the bot runs), the ✅ gate stays on -- and the log says "role 'X' was
@@ -175,7 +178,7 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   A name match always wins; a deleted role or a never-matched name -> "SETUP PROBLEM" line (mods NOT exempt / gate
   OFF, as before). Gate safety unchanged (admin-like roles, 2 roles sharing the name -- also after a rename) plus it now
   refuses the Premium / exempt roles by id, so renaming Premium to "member" can't hand it out. 10 new tests; all 13
-  Discord test files pass (121). The 21:48 log shows every role name matches today, so the first start just saves ids.
+  Discord test files pass (121). Renaming a role no longer needs config.json changed right away.
 - **Still to do for going live:** owner's OK to switch from dry run to live (`stop_discord.ps1`, then
   `start_discord.ps1` without -TestChannel): cards to 🗣️callouts, scans in #coin-scan, the CA guard everywhere.
 
