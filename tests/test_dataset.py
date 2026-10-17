@@ -12,9 +12,9 @@ import hashlib
 import tracker.dataset as ds
 from tracker.config import GRADE_GIVE_UP_H
 from tracker.context import Context
-from tracker.dataset import (CLUE_COLUMNS, COLUMNS, _read, build_dataset, coin_basis, counts_as_graduation, feed_launch,
-                             feed_runner, feed_trades, grade_times, is_runner, load_snaps, load_trades, row_for,
-                             seen_times, trade_gate)
+from tracker.dataset import (CLUE_COLUMNS, COLUMNS, NO_WALLET_ID, _read, build_dataset, coin_basis, counts_as_graduation,
+                             creator_wallet_id, feed_launch, feed_runner, feed_trades, grade_times, is_runner,
+                             load_snaps, load_trades, row_for, seen_times, trade_gate)
 from tracker.features import SNAP_KEYS, TRADE_KEYS, clues
 from tracker.store import Store
 
@@ -293,7 +293,8 @@ def test_odd_snapshot_shapes_dont_stop_the_build():
 
 
 # ---------------------------------------------------------------- stage 3: the lab and live alerts share one row builder
-FIXTURE_CSV_SHA256 = "17c4ea693434d7054d4e789371deff754ebb21d55cbd9bba80b4aacaedfef8da"   # 818d28f, before the split
+# 818d28f (before the split) was 17c4ea69...; changed on purpose by creator_wallet_id (creators without a wallet id)
+FIXTURE_CSV_SHA256 = "a55f198a346f4d84907b32bcf33f707b49b078e66f494f901076d4234144a6b3"
 BATCH_ONLY = {"mint", "created", "moment", "label_status", "runner", "peak_x", "mins_to_10x", "coarse", "meta_why",
               "meta_entry_sol", "meta_p24_x", "meta_migrated_s"}
 
@@ -483,6 +484,15 @@ def test_row_for_live_before_any_download():
     assert r2["meta_weight"] == 0      # "due a download but none" -- lab-only meta: live must never filter on it
     assert row_for(coin, None, [], {}, 2, basis) is None                         # nothing seen by T: no row at all
     assert row_for(coin, None, None, {}, 2, coin_basis(coin, [], None)) is None
+
+
+def test_creator_without_a_wallet_id_never_traded():
+    """Coin X's creator never appears in any saved trade: 'creator sold' is 0 (it never traded), not missing -- the
+    same answer whether or not that wallet trades somewhere later, so live and the lab agree."""
+    d, summary, df, row = built()
+    assert row("X", 2)["creator_sold"] == 0 and pd.isna(row("X", 2)["creator_sold_share"])
+    assert creator_wallet_id("CX", {}.get) == NO_WALLET_ID and creator_wallet_id("CR", {"CR": 4}.get) == 4
+    assert creator_wallet_id(None, {}.get) is None
 
 
 def test_row_for_needs_the_creator_wallet():

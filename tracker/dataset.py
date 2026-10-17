@@ -291,6 +291,20 @@ def sol_usd(snaps, t_end):
 
 
 # ---------------------------------------------------------------- one row: the same code for the lab and live alerts
+NO_WALLET_ID = -1               # the creator is known but never appeared in a saved trade: matches no trade's wallet
+
+
+def creator_wallet_id(creator, lookup):
+    """The creator's wallet id for the clues: lookup(addr) -> id or None. A creator whose address has no id yet never
+    traded in any saved download -- so not in this coin by T either -- and gets NO_WALLET_ID, which gives the same
+    clues as a known id with no trades (creator_sold 0). Without it, whether creator_sold is 0 or missing would depend
+    on that wallet trading somewhere LATER (the lab reads the wallets table after the fact; live can't)."""
+    if not creator:
+        return None
+    wid = lookup(creator)
+    return NO_WALLET_ID if wid is None else wid
+
+
 def coin_basis(coin, fetches, snaps, v2_from=TRADE_V2_FROM, weight=None):
     """What every moment's row of a coin shares: (era, design weight, first download reached launch, trades unbroken
     to). fetches = [(fetched, complete, age, why)] by time, as load_trades' meta gives them. A live trade stream that
@@ -319,8 +333,8 @@ def row_for(coin, trades, snaps, known, moment, basis):
     """One (coin, moment) row -- clues and meta -- exactly as the lab sees it, or None when nothing was seen by T (not
     alertable). known = Context.at(coin): facts from before the launch. Labels are the batch build's job.
 
-    coin must carry "creator_wallet" (the creator's wallet id, None when unknown): without it the creator's own buys
-    would count as snipers. The meta_* fields describe the LAB's sampling and are not clues: a live row must never be
+    coin must carry "creator_wallet" (creator_wallet_id: the id, NO_WALLET_ID, or None when the creator is unknown):
+    without it the creator's own buys would count as snipers. The meta_* fields describe the LAB's sampling and are not clues: a live row must never be
     filtered on them (a free live 2-minute row has meta_weight 0 because no download exists yet); frozen rules read
     CLUE_COLUMNS only."""
     if "creator_wallet" not in coin:
@@ -410,7 +424,7 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
     for c in coins:
         by_day[_day(c["created"])].add(c["mint"])
     for c in coins:
-        c["creator_wallet"] = wid.get(c.get("creator"))
+        c["creator_wallet"] = creator_wallet_id(c.get("creator"), wid.get)
     problems = {}
 
     ctx = Context()
