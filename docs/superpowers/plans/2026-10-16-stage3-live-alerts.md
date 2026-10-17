@@ -1,4 +1,4 @@
-# Stage 3: live alerts + the Candle "Runner radar" card (plan, waiting for the owner's OK)
+# Stage 3: live alerts + the Candle "Runner radar" card (plan; owner said "Yes, build it" on 16 Oct)
 
 Written 16 Oct 2026 by session 853d40d1 after the owner chose "Alerts + dashboard card" next. Design source: the approved
 spec `docs/superpowers/specs/2026-10-15-solana-runner-tracker-design.md` sections 9-11 (live alerts, status, what the
@@ -18,8 +18,10 @@ an honest scorecard. If nothing passed the bar, there are no alerts and every sc
   on time would flatter the scorecard.)
 - What is available on time for free: snapshot + creator/name ideas (H10-H12) at 2, 5 and 10 minutes, and trade-based
   ideas at 10 minutes (right after the 10-minute grab lands, ~10.7-11 min).
-- **Owner decision 1:** start free-only (recommended), or set up the paid PumpPortal trade feed for a shortlist now
-  (~0.02 SOL to start, then about $1-2 a day; the owner creates the key and funds it, Claude can't).
+- **Owner decision 1 (16 Oct ~21:30): free-only for now.** Research (`research/live-trade-feed.md`): the best paid
+  feed is Helius standard websockets (`logsSubscribe` per new coin, ~255 GB/month = about half of the $49 Developer
+  plan; PumpPortal pay-per-trade would cost ~1 SOL/day). Owner: "after i make enough money i will buy helius" -> keep
+  the trade-data input pluggable so a Helius feed can be added later without touching the lab code.
 
 ## Global rules
 - Same code in the lab and live: one per-coin row builder used by both (Task 1), and the freeze's clue-code
@@ -59,7 +61,7 @@ an honest scorecard. If nothing passed the bar, there are no alerts and every sc
    restarting only dashboard.py): status line; today's alerts (coin, age at alert, which idea, 3 reasons, price at
    alert, best since, runner yes/no after 24 h); the scorecard; "Running now" (labelled not a prediction); a tracker
    health line. Read server-side from the tracker API, so the iPhone app shows it too. Works at 375 px.
-   **Owner decision 2:** its own "Radar" tab next to Stocks (recommended), or a card on the Overview page.
+   **Owner decision 2 (16 Oct): its own "Radar" tab next to Stocks.**
 8. **Extension:** a badge with new alerts and a desktop notification (polls /api/alerts every 30 s). The owner reloads
    the unpacked extension once.
 9. **Wiring:** WATCHDOG.md section 3 + the hourly check's prompt (alerts check), the daily report task (scorecard
