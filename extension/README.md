@@ -2,7 +2,7 @@
 
 Shows what your Solana runner tracker knows about the coin page you're on (pump.fun and GMGN), and whether the
 tracker is running. It never trades, has no buy/sell buttons, and only talks to the tracker on your own PC
-(127.0.0.1:8790). No predictions yet -- the tracker is still collecting data.
+(127.0.0.1:8790). No predictions yet: alerts start only after the lab test (~23 Oct) and your choice of ideas.
 
 ## Install (once)
 1. Open Chrome (or Edge) and go to `chrome://extensions` (Edge: `edge://extensions`).
@@ -23,6 +23,16 @@ once a minute. Coins younger than an hour show their rise "since launch". The 5-
 falling right now). Each row has the full contract address (select it, or Copy CA -- the button says "Copy failed" if
 copying didn't work) and pump.fun / GMGN links. These coins are **already moving -- not a prediction**.
 If DexScreener doesn't answer, the list shows how old its prices are, and after 10 minutes says prices are unavailable.
+
+## Alerts (0.4.0, 17 Oct 2026)
+When an idea you chose after the lab test spots a coin, the tracker writes an **alert**. Every 30 seconds the extension
+checks for new ones: the toolbar button shows how many arrived since you last opened the pop-up, and Windows shows a
+notification for each (one summary if several arrive at once; clicking it opens the coin on pump.fun). The pop-up's
+**Alerts** list shows the latest 5 with their 24 h grade (pending / ran 10x / no 10x) and the scorecard's verdict.
+Until an idea is **Proven** (200+ graded alerts that pass the bar), alerts are on trial -- **not buy signals**.
+Nothing is live before you choose ideas (after ~23 Oct), so until then the list says "no idea is live yet".
+The first check after installing only notes where the list stands: old alerts never pop up.
+Windows: notifications show only if Chrome/Edge notifications are allowed in Settings -> System -> Notifications.
 
 ## After an update
 Go back to `chrome://extensions` and click the round-arrow **Reload** button on Runner Tracker, then refresh any
