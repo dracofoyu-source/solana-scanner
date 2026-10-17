@@ -150,9 +150,10 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   coin not price")**: 2x/3x/5x/10x and -50% replies read "MC $14.2K → $7.0K". MC now = ref_mc x the price change
   (fixed supply, so the % is unchanged); no ref_mc -> prices as before. Dry run restarted 21:22 on it. Same session
   deleted the 4 old 20:44-run test cards with the CA twice in #bot-test (owner OK); 34 older ones (18:33-20:42) remain.
-- **⚠ Honeypot OFF since the owner renamed 🍯honeypot to #mr-beast** (same channel id 1556078955172331665): the bot
-  finds it by the name in config.json `"honeypot"`, so at the 21:22 restart it logged "honeypot=missing" and no longer
-  kicks. Fix = set `"honeypot": "mr-beast"` + restart (asked the owner 21:25). Note: tests/test_discord_safety.py
+- **Honeypot = #mr-beast (owner renamed 🍯honeypot; same channel id 1556078955172331665).** The bot finds it by the
+  name in config.json `"honeypot"`, so the 21:22 restart logged "honeypot=missing" (trap off 21:22-21:27). FIXED 21:27
+  (owner: "point the honeypot at #mr-beast and restart"): config.json `"honeypot": "mr-beast"`, restarted, log
+  "honeypot on in #mr-beast" (old warning kept, not reposted). Rename it again -> change config.json too. Note: tests/test_discord_safety.py
   needs tests/data/*.json, which `.gitignore`'s `data/` hides from git (copy in .worktrees/discord-cards/tests/data).
 - **Still to do for going live:** owner's OK to switch from dry run to live (`stop_discord.ps1`, then
   `start_discord.ps1` without -TestChannel): cards to 🗣️callouts, scans in #coin-scan, the CA guard everywhere.
