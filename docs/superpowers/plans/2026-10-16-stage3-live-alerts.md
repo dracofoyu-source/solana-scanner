@@ -61,6 +61,19 @@ an honest scorecard. If nothing passed the bar, there are no alerts and every sc
    - Proof: (a) the fixture replay matches the lab (as in step 1's test); (b) a simulated live run over a frozen copy of
      the real data gives the lab's rows (documented skew: an old token seen old only later); (c) rebuild at time X then
      carrying on gives the same rows as never stopping; (d) start time + memory on the real copy.
+   **Built 17 Oct (branch stage3-live).** Real copy, one full day: 59,351 rows vs the full lab, 0 missing, 3 differ
+   (one old token). Rebuild ~50 s, +80 MB. Two more lab look-aheads fixed on the way (must merge before the freeze):
+   creator with no wallet id (NO_WALLET_ID) and trades dated by the download they first appeared in.
+   **For step 4 (wiring into the tracker), from the step-2 review:**
+   - Hook events in `store` (append "trades"/"snapshots", mark_migrated, put_grade, finish for trades age 10) into a
+     queue; the main loop drains it into LiveContext. Rebuild in a background thread: under the store lock flush +
+     install the hook + take `now`, then rebuild(now) from files, then apply queued events with time > now.
+   - Pass `settled` (young coins whose 10-min trade checkpoint is done/skipped/dropped) to rebuild; call
+     `settled(mint, 10)` when the store finishes such a checkpoint without a download.
+   - `store.mark_migrated` overwrites `migrated` with the LAST migrate event; live sees the first. Change it to
+     `COALESCE(migrated, ?)` at the step-4 restart (4 coins have migrated < created: old tokens only). store.py is not
+     fingerprinted.
+   - Pass the store's own wallet lookup (thread-safe) as wallet_id. Scoring runs in the main loop only.
 3. **Alerts table + live tries.** `alerts(id, mint, try_id, freeze_id, moment_min, alert_ts, age_s, score, threshold,
    reasons, ref_price_sol, ref_mc_usd, sol_usd, grade fields...)` and `live.json` (which freeze, which passing tries
    are live: the owner chooses after 23 Oct; empty = "nothing has passed the bar yet").

@@ -128,30 +128,38 @@ def _files(data_dir, kind, days=None):
 
 
 def load_trades(data_dir, mints, days=None, problems=None):
-    """{mint: sorted trades}, {mint: {"fetches": [(fetched, complete, age, why)] by time, "why": [reasons]}}.
+    """{mint: sorted trades}, {mint: {"fetches": [(fetched, complete, age, why)] by time, "why": [reasons],
+    "seen_at": [when each trade (in the sorted order) was first downloaded]}}.
 
     A trade seen in two fetches counts once; repeats inside one fetch are separate trades (a bot buying the same
-    amount several times in one second), so each key keeps the largest number of copies any single fetch had."""
+    amount several times in one second), so each key keeps the largest number of copies any single fetch had.
+    seen_at is the first download that really contained the trade: ~1% of trades turn up only in a later download
+    although they happened before an earlier one, and dating them to the earlier download would be a look-ahead."""
     best = collections.defaultdict(dict)
+    first = collections.defaultdict(dict)                     # mint -> trade key -> first download that had it
     meta = {}
     for path in _files(data_dir, "trades", days):
         for r in _read(path, problems):
             m = r.get("mint")
             if m not in mints:
                 continue
+            fetched = r.get("fetched") or 0
             copies = collections.defaultdict(list)
             for x in r.get("new") or []:
                 copies[(x[0], x[1], x[2], x[3], x[4])].append(tuple(x))
-            keep = best[m]
+            keep, seen = best[m], first[m]
             for key, lst in copies.items():
                 if len(lst) > len(keep.get(key, ())):
                     keep[key] = lst
+                if key not in seen or fetched < seen[key]:
+                    seen[key] = fetched
             info = meta.setdefault(m, {"fetches": [], "why": set()})
-            info["fetches"].append((r.get("fetched") or 0, bool(r.get("complete")), r.get("age"), r.get("why")))
+            info["fetches"].append((fetched, bool(r.get("complete")), r.get("age"), r.get("why")))
             if r.get("why"):
                 info["why"].add(r["why"])
     trades = {m: sorted((x for lst in v.values() for x in lst), key=lambda x: (x[0], x[7] or 0)) for m, v in best.items()}
-    return trades, {m: {"fetches": sorted(i["fetches"]), "why": sorted(i["why"])} for m, i in meta.items()}
+    return trades, {m: {"fetches": sorted(i["fetches"]), "why": sorted(i["why"]),
+                        "seen_at": [first[m][x[:5]] for x in trades.get(m, [])]} for m, i in meta.items()}
 
 
 def _slim(p):
@@ -291,6 +299,20 @@ def sol_usd(snaps, t_end):
 
 
 # ---------------------------------------------------------------- one row: the same code for the lab and live alerts
+NO_WALLET_ID = -1               # the creator is known but never appeared in a saved trade: matches no trade's wallet
+
+
+def creator_wallet_id(creator, lookup):
+    """The creator's wallet id for the clues: lookup(addr) -> id or None. A creator whose address has no id yet never
+    traded in any saved download -- so not in this coin by T either -- and gets NO_WALLET_ID, which gives the same
+    clues as a known id with no trades (creator_sold 0). Without it, whether creator_sold is 0 or missing would depend
+    on that wallet trading somewhere LATER (the lab reads the wallets table after the fact; live can't)."""
+    if not creator:
+        return None
+    wid = lookup(creator)
+    return NO_WALLET_ID if wid is None else wid
+
+
 def coin_basis(coin, fetches, snaps, v2_from=TRADE_V2_FROM, weight=None):
     """What every moment's row of a coin shares: (era, design weight, first download reached launch, trades unbroken
     to). fetches = [(fetched, complete, age, why)] by time, as load_trades' meta gives them. A live trade stream that
@@ -319,8 +341,8 @@ def row_for(coin, trades, snaps, known, moment, basis):
     """One (coin, moment) row -- clues and meta -- exactly as the lab sees it, or None when nothing was seen by T (not
     alertable). known = Context.at(coin): facts from before the launch. Labels are the batch build's job.
 
-    coin must carry "creator_wallet" (the creator's wallet id, None when unknown): without it the creator's own buys
-    would count as snipers. The meta_* fields describe the LAB's sampling and are not clues: a live row must never be
+    coin must carry "creator_wallet" (creator_wallet_id: the id, NO_WALLET_ID, or None when the creator is unknown):
+    without it the creator's own buys would count as snipers. The meta_* fields describe the LAB's sampling and are not clues: a live row must never be
     filtered on them (a free live 2-minute row has meta_weight 0 because no download exists yet); frozen rules read
     CLUE_COLUMNS only."""
     if "creator_wallet" not in coin:
@@ -368,15 +390,15 @@ def feed_launch(ctx, coin):
         ctx.add_graduation(coin.get("creator"), coin["migrated"])
 
 
-def feed_trades(ctx, coin, trades, fetches):
-    """Downloaded trades enter ctx, each known only from the first download at or after it (seen_times). Live feeds each
-    download as it lands, passing that download's record as fetches.
+def feed_trades(ctx, coin, trades, seen_at):
+    """Downloaded trades enter ctx, each known only from the download it first appeared in: seen_at[i] is that
+    download's time (load_trades' meta "seen_at"; live feeds each download as it lands, with its own time).
 
     Old tokens: the lab judges is_old with all of a coin's data; live can only judge with what it has by then. Their
     trades arrive with the download that shows them old, so live drops them like the lab does; only an old token's
     launch can slip into the 2- and 5-minute contexts (a creator/name count; ~0.3% of launches are old tokens)."""
     if trades:
-        ctx.add_trades(coin["mint"], trades, seen_at=seen_times(trades, fetches))
+        ctx.add_trades(coin["mint"], trades, seen_at=seen_at)
 
 
 # ---------------------------------------------------------------- the build
@@ -410,7 +432,7 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
     for c in coins:
         by_day[_day(c["created"])].add(c["mint"])
     for c in coins:
-        c["creator_wallet"] = wid.get(c.get("creator"))
+        c["creator_wallet"] = creator_wallet_id(c.get("creator"), wid.get)
     problems = {}
 
     ctx = Context()
@@ -477,7 +499,7 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
                 continue                                       # an old token's "creator" and trades would skew the context
             feed_launch(ctx, c)                                # at() only counts graduations before each launch
             if c["created"] >= start - 3600:
-                feed_trades(ctx, c, trades.get(c["mint"]), tmeta.get(c["mint"], {}).get("fetches", []))
+                feed_trades(ctx, c, trades.get(c["mint"]), tmeta.get(c["mint"], {}).get("seen_at"))
         out.writerows(rows)
         n_rows = sum(labels.values())
     os.replace(part, out_path)                                 # a crash never leaves a half file under the real name

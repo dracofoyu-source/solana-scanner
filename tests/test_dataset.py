@@ -12,9 +12,9 @@ import hashlib
 import tracker.dataset as ds
 from tracker.config import GRADE_GIVE_UP_H
 from tracker.context import Context
-from tracker.dataset import (CLUE_COLUMNS, COLUMNS, _read, build_dataset, coin_basis, counts_as_graduation, feed_launch,
-                             feed_runner, feed_trades, grade_times, is_runner, load_snaps, load_trades, row_for,
-                             seen_times, trade_gate)
+from tracker.dataset import (CLUE_COLUMNS, COLUMNS, NO_WALLET_ID, _read, build_dataset, coin_basis, counts_as_graduation,
+                             creator_wallet_id, feed_launch, feed_runner, feed_trades, grade_times, is_runner,
+                             load_snaps, load_trades, row_for, seen_times, trade_gate)
 from tracker.features import SNAP_KEYS, TRADE_KEYS, clues
 from tracker.store import Store
 
@@ -131,8 +131,54 @@ def test_trades_merged_once():
     assert len(trades[mint("R")]) == 4                                 # 5 rows saved, one overlap
     assert [x[0] for x in trades[mint("R")]] == sorted(x[0] for x in trades[mint("R")])
     cr = DAY0 + 3600
+    assert meta[mint("R")]["seen_at"] == [cr + 640, cr + 640, cr + 640, cr + 3640]   # the overlap: its first download
     assert meta[mint("R")]["why"] == ["busy"]
     assert [(f[0], f[1], f[2]) for f in meta[mint("R")]["fetches"]] == [(cr + 640, True, 10), (cr + 3640, True, 60)]
+
+
+def test_trade_dated_by_the_download_that_had_it():
+    """A trade that turns up only in the 60-minute top-up, though it happened before the 10-minute grab, was not
+    known at the 10-minute grab: it is dated to the top-up (no look-ahead into the bot-wallet window)."""
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    root = pathlib.Path(d.name)
+    c = DAY0 + 3600
+    gz(root / "trades" / f"{day(c)}.jsonl.gz", [fetch(mint("Z"), c, [tr(c, 5, 1)]),
+                                                fetch(mint("Z"), c, [tr(c, 6, 2), tr(c, 700, 3)], age=60, at=3640)])
+    trades, meta = load_trades(root, {mint("Z")})
+    assert [x[1] for x in trades[mint("Z")]] == [1, 2, 3]
+    assert meta[mint("Z")]["seen_at"] == [c + 640, c + 3640, c + 3640]
+    assert seen_times(trades[mint("Z")], meta[mint("Z")]["fetches"]) == [c + 640, c + 640, c + 3640]   # the old dating
+
+
+def test_late_trade_doesnt_make_a_bot_early():
+    """Wallet 500 trades in 5 coins, but coin A5's trade only turns up in its 60-minute top-up. Coin Z, launched
+    between the 10-minute grabs and that top-up, must not see 500 as a bot yet (it was in only 4 coins we knew)."""
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    root = pathlib.Path(d.name)
+    t = DAY0 + 3600
+    s = Store(root)
+    for i in range(5):
+        s.add_coin({"mint": mint(f"A{i}"), "created": t + 10 * i, "creator": f"CA{i}", "name": f"a{i}", "symbol": f"A{i}",
+                    "sol_amount": 1.0, "trades_saved": 1, "peak_m5": 60, "trade_fetches": 1})
+    z = t + 700
+    s.add_coin({"mint": mint("Z"), "created": z, "creator": "CZ", "name": "zed", "symbol": "Z", "sol_amount": 1.0,
+                "trades_saved": 2, "peak_m5": 60, "trade_fetches": 1})
+    s.close()
+    rows = []
+    for i in range(4):
+        c = t + 10 * i
+        rows.append(fetch(mint(f"A{i}"), c, [tr(c, 5, 500)]))
+    c4 = t + 40
+    rows += [fetch(mint("A4"), c4, [tr(c4, 3, 501)]),                              # 10-min grab: 500's trade missing
+             fetch(mint("A4"), c4, [tr(c4, 5, 500)], age=60, at=3640)]             # ...it turns up an hour later
+    rows.append(fetch(mint("Z"), z, [tr(z, 0, 600), tr(z, 30, 500)]))
+    gz(root / "trades" / f"{day(t)}.jsonl.gz", sorted(rows, key=lambda r: r["fetched"]))
+    gz(root / "snapshots" / f"{day(t)}.jsonl.gz", [snap_row(mint("Z"), z, 60)])
+    out = root / "lab" / "late.csv.gz"
+    build_dataset(root, out, DAY0, NOW, now=NOW)
+    df = pd.read_csv(out)
+    zr = df[(df["mint"] == mint("Z")) & (df["moment"] == 10)].iloc[0]
+    assert zr["n_trades"] == 2 and zr["bot_trade_share"] == 0            # with the old dating it was 0.5
 
 
 def test_repeat_trades_in_one_fetch_kept():
@@ -293,7 +339,8 @@ def test_odd_snapshot_shapes_dont_stop_the_build():
 
 
 # ---------------------------------------------------------------- stage 3: the lab and live alerts share one row builder
-FIXTURE_CSV_SHA256 = "17c4ea693434d7054d4e789371deff754ebb21d55cbd9bba80b4aacaedfef8da"   # 818d28f, before the split
+# 818d28f (before the split) was 17c4ea69...; changed on purpose by creator_wallet_id (creators without a wallet id)
+FIXTURE_CSV_SHA256 = "a55f198a346f4d84907b32bcf33f707b49b078e66f494f901076d4234144a6b3"
 BATCH_ONLY = {"mint", "created", "moment", "label_status", "runner", "peak_x", "mins_to_10x", "coarse", "meta_why",
               "meta_entry_sol", "meta_p24_x", "meta_migrated_s"}
 
@@ -354,7 +401,7 @@ def _live_replay(root, coins, moment, score_delay=0):
             if m in old or ds.is_old(c, have[m], [s for s in all_snaps.get(m, []) if s["ts"] <= t]):
                 old.add(m)                                    # the download that shows an old token: never fed
             elif m in fed:
-                feed_trades(ctx, c, new, [rec])
+                feed_trades(ctx, c, new, [rec[0]] * len(new))
             else:
                 waiting[m].append((new, rec))                 # fed once the coin itself has been judged
         elif kind == "runner":
@@ -374,7 +421,7 @@ def _live_replay(root, coins, moment, score_delay=0):
             feed_launch(ctx, c if c.get("migrated") is None or c["migrated"] <= t else dict(c, migrated=None))
             fed[m] = t
             for new, rec in waiting.pop(m, []):
-                feed_trades(ctx, c, new, [rec])
+                feed_trades(ctx, c, new, [rec[0]] * len(new))
     return out
 
 
@@ -483,6 +530,15 @@ def test_row_for_live_before_any_download():
     assert r2["meta_weight"] == 0      # "due a download but none" -- lab-only meta: live must never filter on it
     assert row_for(coin, None, [], {}, 2, basis) is None                         # nothing seen by T: no row at all
     assert row_for(coin, None, None, {}, 2, coin_basis(coin, [], None)) is None
+
+
+def test_creator_without_a_wallet_id_never_traded():
+    """Coin X's creator never appears in any saved trade: 'creator sold' is 0 (it never traded), not missing -- the
+    same answer whether or not that wallet trades somewhere later, so live and the lab agree."""
+    d, summary, df, row = built()
+    assert row("X", 2)["creator_sold"] == 0 and pd.isna(row("X", 2)["creator_sold_share"])
+    assert creator_wallet_id("CX", {}.get) == NO_WALLET_ID and creator_wallet_id("CR", {"CR": 4}.get) == 4
+    assert creator_wallet_id(None, {}.get) is None
 
 
 def test_row_for_needs_the_creator_wallet():
