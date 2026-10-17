@@ -537,16 +537,16 @@ def test_gate_off_when_it_cannot_post():
     assert any("#rules" in line and "Send Messages" in line for line in LOGS), LOGS
 
 
-def test_gate_dry_run_uses_test_channel():
-    fast()
+def test_gate_runs_in_its_real_channel_during_the_dry_run():
+    fast()                                                                     # owner, 16 Oct: the ✅ belongs in #verify
 
     async def go():
         d, r = make_runner([], conf=GATE, test_mode=True)
         g, ch = server()
         await gated(r, g)
-        return len(ch["rules"].sent), [m.content for m in ch["bot-test"].sent]
+        return [m.content for m in ch["rules"].sent], [m.content for m in ch["bot-test"].sent]
     rules_sent, test_sent = arun(go())
-    assert rules_sent == 0 and texts.VERIFY_MESSAGE in test_sent
+    assert rules_sent == [texts.VERIFY_MESSAGE] and texts.VERIFY_MESSAGE not in test_sent
 
 
 def test_no_gate_without_settings():

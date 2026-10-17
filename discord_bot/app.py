@@ -123,7 +123,7 @@ class Bot(discord.Client):
         c = self.config
         if not (c.verify_channel and c.verify_role):
             return
-        name = c.test_channel if self.runner.test_mode else c.verify_channel      # the dry run stays in #bot-test
+        name = c.verify_channel        # also in the dry run (owner, 16 Oct): the gate only gives a role, nothing else
         ch = discord.utils.get(self.guild.text_channels, name=name)
         if ch is None:
             log(f"setup problem: no channel named #{name} for the verify message -- the ✅ gate is OFF")
