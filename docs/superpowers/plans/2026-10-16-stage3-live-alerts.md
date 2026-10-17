@@ -44,6 +44,23 @@ an honest scorecard. If nothing passed the bar, there are no alerts and every sc
    bounded windows (creator history and runners' early buyers from all days; names 6 h; trades 1 h for bot wallets),
    then fed as launches, downloads and grades arrive. Same `context.Context` class, so the same facts at the same times.
    Measure start time and memory on a copy of the real data (limit: < 60 s, < 500 MB).
+   **Design (16 Oct ~23:00, after step 1 merged)** -- `tracker/live_context.py`, no tracker-process change yet (the
+   store hooks + main-loop wiring come with step 4):
+   - Two unchanged `Context` objects. `k` answers the per-creator / per-name counts: launches go in at once (feed_launch),
+     graduations when they happen, runners' creators at their grade time; its answers are time-filtered, so a coin can
+     be asked about at any later moment, and an old token is taken back out (its launch, name and graduation) as soon
+     as a snapshot or download shows it is old. `w` holds the downloaded trades (feed_trades, after the old check) and
+     is advanced in launch order as coins arrive: each young coin keeps a frozen copy of the bot wallets at its launch.
+     Proven wallets are kept as wallet -> when proven (from feed_runner's own early-buyer rule), and a row asks only
+     about the coin's own buyers. So `known` = exactly what the lab's Context.at() gave, and scoring order is free.
+   - Rows: `row_for` at 2 and 5 min (free mode: snapshot / creator / name clues), and at 10 min once the 10-minute
+     download landed or was settled (or its deadline passed). Each row carries its due time; step 4 decides "on time".
+   - Rebuild at start from tracker.db + day files cut at `now`, with a cache (`data/v1/live/cache.json`) of finished
+     days: old tokens (the lab's own is_old on all their data) and runners' early buyers. Only the last 2 days are
+     re-read at each start.
+   - Proof: (a) the fixture replay matches the lab (as in step 1's test); (b) a simulated live run over a frozen copy of
+     the real data gives the lab's rows (documented skew: an old token seen old only later); (c) rebuild at time X then
+     carrying on gives the same rows as never stopping; (d) start time + memory on the real copy.
 3. **Alerts table + live tries.** `alerts(id, mint, try_id, freeze_id, moment_min, alert_ts, age_s, score, threshold,
    reasons, ref_price_sol, ref_mc_usd, sol_usd, grade fields...)` and `live.json` (which freeze, which passing tries
    are live: the owner chooses after 23 Oct; empty = "nothing has passed the bar yet").
