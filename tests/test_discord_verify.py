@@ -28,6 +28,14 @@ def test_pick_role():
     assert role is None and "2 roles are named 'member'" in problem and "rename" in problem
 
 
+def test_pick_role_after_a_rename():
+    roles = [RoleInfo(1, "@everyone", 0), RoleInfo(3, "verified", 3)]         # 'member' was renamed 'verified'
+    assert verify.pick_role(roles, "member", ids={3}) == (roles[1], None)      # the role that had the name
+    twins = roles + [RoleInfo(5, "member-old", 1)]                            # both 'member' roles renamed
+    role, problem = verify.pick_role(twins, "member", ids={3, 5})
+    assert role is None and "2 roles were named 'member'" in problem
+
+
 def test_permission_problem():
     member = ROLES[2]
     assert verify.permission_problem(member, bot_top_position=5, bot_can_manage_roles=True) is None
@@ -71,6 +79,9 @@ def test_gate_never_gives_premium_or_exempt_roles():
     assert verify.unsafe_role(RoleInfo(3, "member", 3)) is None
     problem = verify.unsafe_role(RoleInfo(3, "member", 3, powerful=True))
     assert "moderator" in problem and "'member'" in problem
+    problem = verify.unsafe_role(RoleInfo(8, "member", 6), protected_ids={8})   # Premium renamed to 'member'
+    assert "Premium" in problem and "'member'" in problem
+    assert verify.unsafe_role(RoleInfo(3, "member", 3), protected_ids={8}) is None
 
 
 def test_config_honeypot():
