@@ -1,6 +1,7 @@
 # Runner Tracker extension (local, watch-only)
 
-Shows what your Solana runner tracker knows about the coin page you're on (pump.fun and GMGN), and whether the
+Shows what your Solana runner tracker knows about the coin page you're on (pump.fun, GMGN, Terminal and Fomo), and
+whether the
 tracker is running. It never trades, has no buy/sell buttons, and only talks to the tracker on your own PC
 (127.0.0.1:8790). No predictions yet: alerts start only after the lab test (~23 Oct) and your choice of ideas.
 
@@ -11,7 +12,9 @@ tracker is running. It never trades, has no buy/sell buttons, and only talks to 
    `C:\Users\sai\Claude Workspace\solana-scanner\extension`
 4. Optional: click the puzzle-piece icon in the toolbar and pin **Runner Tracker**.
 
-Open any coin on pump.fun (`pump.fun/coin/...`) or GMGN (`gmgn.ai/sol/token/...`): a Candle-style card appears in the
+Open any coin on pump.fun (`pump.fun/coin/...`), GMGN (`gmgn.ai/sol/token/...`), Terminal
+(`trade.padre.gg/trade/solana/...`) or Fomo (`fomo.family/tokens/solana/...`; Fomo shows coin pages only when you're
+signed in): a Candle-style card appears in the
 bottom-right corner -- the coin, its age, four tiles (busiest 5 minutes, trades saved, snapshots, graduated) and a
 coloured 24 h grade badge (teal = ran 10x, grey = no 10x, orange = waiting; a pink tag marks copycat instant coins).
 Click its header to fold it to a slim bar.

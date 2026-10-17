@@ -1,4 +1,4 @@
-// Draws the tracker's Candle-style card on pump.fun / GMGN coin pages. Reads only the page's address (URL);
+// Draws the tracker's Candle-style card on pump.fun / GMGN / Terminal / Fomo coin pages. Reads only the page's address (URL);
 // writes only plain text, inside its own shadow root so the site's styles can't distort it.
 (() => {
   const HOST_ID = "runner-tracker-box";

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Runner Tracker (local, watch-only)",
-  "version": "0.4.2",
-  "description": "Shows what your local Solana runner tracker knows about the pump.fun or GMGN coin page you're on, and tells you about its live alerts. Watch-only: it never trades.",
+  "version": "0.4.3",
+  "description": "Shows what your local Solana runner tracker knows about the pump.fun, GMGN, Terminal or Fomo coin page you're on, and tells you about its live alerts. Watch-only: it never trades.",
   "icons": {
     "16": "icon16.png",
     "48": "icon48.png",
@@ -25,7 +25,10 @@
         "https://pump.fun/*",
         "https://www.pump.fun/*",
         "https://gmgn.ai/*",
-        "https://www.gmgn.ai/*"
+        "https://www.gmgn.ai/*",
+        "https://trade.padre.gg/*",
+        "https://fomo.family/*",
+        "https://www.fomo.family/*"
       ],
       "js": [
         "mint.js",

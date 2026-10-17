@@ -15,6 +15,21 @@ test("gmgn coin pages incl. referral links", () => {
   assert.strictEqual(extractMint(`https://gmgn.ai/sol/token/abc123_${M}?tab=activity`), M);
 });
 
+test("Terminal and Fomo coin pages (owner, 17 Oct)", () => {
+  assert.strictEqual(extractMint(`https://trade.padre.gg/trade/solana/${M}`), M);
+  assert.strictEqual(extractMint(`https://trade.padre.gg/trade/solana/${M}?rk=abc`), M);   // a referral tag
+  assert.strictEqual(extractMint(`https://fomo.family/tokens/solana/${M}`), M);
+  assert.strictEqual(extractMint(`https://www.fomo.family/tokens/solana/${M}#chart`), M);
+  assert.strictEqual(extractMint(`https://fomo.family/token/solana/${M}`), M);
+  // their other pages, and a signed-out Terminal's sign-in page (the coin is only in the query string)
+  assert.strictEqual(extractMint(`https://trade.padre.gg/sign-in?backToUrl=%2Ftrade%2Fsolana%2F${M}`), null);
+  assert.strictEqual(extractMint(`https://trade.padre.gg/trade/base/0x55d398326f99059fF775485246999027B3197955`), null);
+  assert.strictEqual(extractMint(`https://fomo.family/tokens/base/${M}`), null);
+  assert.strictEqual(extractMint("https://fomo.family/"), null);
+  assert.strictEqual(extractMint(`https://padre.gg.evil.com/trade/solana/${M}`), null);
+  assert.strictEqual(extractMint(`https://fomo.family.evil.com/tokens/solana/${M}`), null);
+});
+
 test("not a Solana coin page -> null", () => {
   assert.strictEqual(extractMint("https://pump.fun/board"), null);
   assert.strictEqual(extractMint(`https://gmgn.ai/bsc/token/0x55d398326f99059fF775485246999027B3197955`), null);
