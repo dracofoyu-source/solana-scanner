@@ -118,13 +118,28 @@ an honest scorecard. If nothing passed the bar, there are no alerts and every sc
    alerts graded, runners, hit rate against the base rate at the same moments, $50 paper test (money.py), lottery
    flag. Status: "Nothing has passed the bar yet" / "Unproven" (< 200 graded alerts or below the bar) / "Proven"
    (>= 200 graded, >= 1 in 20, paper test not losing, not lottery; back to Unproven if the latest 200 fall short).
+   *Built 17 Oct (46fdf7f) + review fixes (8904f33):* `tracker/alert_grader.py` grades each alert ~25.5 h after launch
+   from its REAL alert time (the lab's grade rule; the tracker's own 1-minute/5-minute candle fetches, else ONE coarse
+   5-minute fetch of its own when the tracker's grading job is finished/skipped/given up -- read from its checkpoint);
+   "no price data" ($50 lost) only after the give-up time AND 3 failed tries of its own; one bad coin never stops the
+   others. `tracker/scorecard.py`: an idea = (freeze, try) -- never mixed across freezes; Proven = >= 200 graded and
+   the bar on all, on the latest 200 AND on the older and newer half separately (two separate periods, as in the lab);
+   no-data alerts are in every part; the luck limit is 0.05 / number of live ideas.
+   Follow-ups (not blocking): the base rate is the freeze's learn period -- a same-days base from tracker.db grades
+   would make the luck test track market changes (review M3); "not alertable" alerts are counted and shown, not judged.
 6. **API.** `/api/alerts` (recent + today's, with grades), `/api/scorecard` and `/api/scorecard?format=text` (one line
-   for the morning report). Same Host / read-only rules as today.
+   for the morning report). Same Host / read-only rules as today. *17 Oct:* the scorecard is kept 30 s; odd inputs and
+   damaged lab files get an answer (500, never a dropped connection); `/api/status` adds `"live": {"on", "text"}` for
+   the Radar tab.
 7. **Candle dashboard "Runner radar"** (bot repo, own worktree, test copy on 8797, ships with the owner's OK by
    restarting only dashboard.py): status line; today's alerts (coin, age at alert, which idea, 3 reasons, price at
    alert, best since, runner yes/no after 24 h); the scorecard; "Running now" (labelled not a prediction); a tracker
    health line. Read server-side from the tracker API, so the iPhone app shows it too. Works at 375 px.
    **Owner decision 2 (16 Oct): its own "Radar" tab next to Stocks.**
+   *Built 17 Oct in Downloads\candle-radar (branch radar-tab, 1ac153a + 9d88b5a): `/api/radar` (5 s cache) passes on
+   the tracker's status/scorecard/alerts/running list; no tracker folder -> no tab; one view at a time with Stocks;
+   checked on a test copy with a made-up tracker and with the real one (desktop + 375 px). Ships by restarting only
+   dashboard.py.*
 8. **Extension:** a badge with new alerts and a desktop notification (polls /api/alerts every 30 s). The owner reloads
    the unpacked extension once.
 9. **Wiring:** WATCHDOG.md section 3 + the hourly check's prompt (alerts check), the daily report task (scorecard
