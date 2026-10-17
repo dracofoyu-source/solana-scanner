@@ -8,10 +8,15 @@ coin_basis / trade_gate` + context feeding `feed_launch / feed_trades / feed_run
 counts_as_graduation` shared by the lab and live; empty "complete" downloads give no trade clues (7 real coins); lab
 code fingerprints ignore line endings. Full suite ALL PASSED. Owner then asked "do a restart for step 1" (told: it
 activates nothing; chose "Restart anyway"): restarted 22:41 EDT, **pid 2540**, clean (err empty, api 200, ~10 s gap).
-**Next: step 2 (LiveContext)** -- design: one
-`context.Context` per moment (2/5/10), each coin scored at created+m in launch order; a coin's trades are fed only after
-the coin is judged not-old (buffer until then); see `_live_replay` in tests/test_dataset.py (it already matches the
-lab on the fixture). Never edit features.py / context.py / dataset.py after the ~23 Oct freeze.
+**Step 2 MERGED 17 Oct ~00:30 (164a31f, owner OK, no restart):**
+`tracker/live_context.py` (LiveContext: `k` creator/name counts, time-filtered, old tokens taken back out; `w`
+downloaded trades with bot wallets frozen 30 s after each launch; proven wallets by grade time; rows via row_for at
+2/5 min and at 10 min once the download landed or the checkpoint settled; `rebuild(now)` from tracker.db + day files
+with `data/v1/live/cache.json`). Real copy, full day, rows every 10 s: 59,360 rows = the full lab, 3 differ (one old
+token). Start ~27 s with the cache, +60 MB. Also two lab look-ahead fixes in dataset.py (NO_WALLET_ID creators; trades
+dated by the download they first appeared in) and `.gitignore` `/data/` + the Discord safety samples. Tests 29 + 15.
+**Next: step 3 (alerts table + live.json)**, then step 4 (wiring; notes in the stage-3 plan; needs a tracker restart
+with the owner's OK). Never edit features.py / context.py / dataset.py after the ~23 Oct freeze.
 **STAGE 1 DONE -- the tracker replaced the spike on 16 Oct 12:01 EDT (owner-approved plan, Task 10).**
 - **Running now:** ONLY the tracker. `start_tracker.ps1` / `stop_tracker.ps1`; data + logs in data/v1/; pid in
   data/v1/tracker.pid (pid 23664 since 12:01).
