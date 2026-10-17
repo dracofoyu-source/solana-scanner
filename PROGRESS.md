@@ -136,11 +136,13 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   orange embeds (12 rules + "Stay safe": never share keys, staff never DM first, buy only on candled.wtf, not financial
   advice). Text + tool: `python data/discord/rules_post.py preview | post | update` (git-ignored, next to
   lock_server.py); `update` edits the same message (id in data/discord/rules_message.json), never repost.
-- **Richer cards built + reviewed** on branch discord-cards (b4cd55f; worktree .worktrees/discord-cards): score,
-  safety, tracker facts, tracking replies, /stats, CA only inside the card (owner). Awaits the owner's merge OK. Owner
-  told: ~800 extra reply messages/day in callouts once live; alternative = one daily summary post.
-- **Next: richer cards** (owner's friend's bot card): spec on branch discord-cards
-  (docs/superpowers/specs/2026-10-16-discord-cards-design.md, worktree .worktrees/discord-cards) -- awaits owner OK.
+- **Richer cards MERGED 16 Oct 21:00 (f719634; owner: "merge the new coin cards and restart the dry run")**: score,
+  safety, tracker facts, risk flags, buy size, tracking replies, /stats (registered in the server), CA only inside
+  the card. Spec docs/superpowers/specs/2026-10-16-discord-cards-design.md. Dry run restarted 21:00 on it (posts in
+  #bot-test). Owner told: ~800 extra reply messages/day in callouts once live; alternative = one daily summary post.
+  Owner deleted the bot's first honeypot warning (has their own) -- offer made: make the bot's warning optional.
+- **Still to do for going live:** owner's OK to switch from dry run to live (`stop_discord.ps1`, then
+  `start_discord.ps1` without -TestChannel): cards to 🗣️callouts, scans in #coin-scan, the CA guard everywhere.
 
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
 15 Oct; its spec: Claude Workspace\practice-trader\docs\superpowers\specs\2026-10-15-practice-trader-design.md). That
