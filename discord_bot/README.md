@@ -44,7 +44,7 @@ at its next start to everyone who clicked meanwhile.
    switch ON **View Channels**. A channel that has its own green tick for @everyone stays visible to everyone.
 5. In the settings file below, add `"verify": {"channel": "rules", "role": "member"}` (your names). Leave it out and
    there is no gate.
-- In the dry run the verify message goes in `#bot-test` instead, and clicking its ✅ gives the real role.
+- The gate runs in its real channel even during the dry run (it only gives a role; owner's choice, 16 Oct).
 - **To take someone's access away, remove their ✅** (on the message: right-click the ✅ -> Reactions -> remove them).
   Taking only the role away doesn't last: at its next start the bot gives it back to everyone whose ✅ is still there.
 - If the message is deleted or its reactions are cleared, the bot puts it (and its ✅) back by itself.

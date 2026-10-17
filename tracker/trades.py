@@ -50,26 +50,53 @@ def gate(coin, age_min=TRADE_AGES_MIN[0]):
     return fetch_reason(coin, age_min) is not None
 
 
+def _good_page(status, d, last_slot):
+    """(trades newer than last_slot newest-first, reached last_slot, has_more, next_cursor) for a real page, else None.
+    Strict on purpose (practice-trader review, 16 Oct): an error body, a page without pagination, "more" without a
+    cursor, an empty page that says there is more, or a trade without its slot or time used to end a grab as
+    COMPLETE, leaving a hidden hole that the lab reads as a quiet coin. Trades past the known one aren't looked at."""
+    if status != 200 or not isinstance(d, dict) or not isinstance(d.get("trades"), list):
+        return None
+    pg = d.get("pagination")
+    if not isinstance(pg, dict) or not isinstance(pg.get("hasMore"), bool):
+        return None
+    newer = []
+    for t in d["trades"]:
+        try:
+            key = slot_key(t.get("slotIndexId"))
+            ok = key > 0 and _ts(t["timestamp"]) > 0
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+        if not ok:
+            return None
+        if last_slot is not None and key <= last_slot:
+            return newer, True, pg["hasMore"], pg.get("nextCursor")
+        newer.append(t)
+    more, cursor = pg["hasMore"], pg.get("nextCursor")
+    if more and (not newer or not cursor):
+        return None
+    return newer, False, more, cursor
+
+
 def fetch_new_trades(http, mint, last_slot, max_pages=TRADE_MAX_PAGES):
-    """Returns (new trades oldest-first, complete, pages). complete=False when capped or a page failed."""
+    """Returns (new trades oldest-first, complete, pages). complete=True only when the grab reached the last saved
+    trade, or (first grab) pump.fun's list ended plainly with trades on it; capped or an odd page -> False.
+    pump.fun lists a coin's whole history, so "no more pages" before the known trade, or an empty first grab of a
+    busy coin, is a cut-short answer."""
     out, cursor, pages = [], "0", 0
     while pages < max_pages:
         status, d = http.get_json(PUMP_TRADES.format(mint=mint),
                                   params={"limit": 100, "cursor": cursor, "minSolAmount": 0})
         pages += 1
-        if status != 200 or not isinstance(d, dict):
+        good = _good_page(status, d, last_slot)
+        if good is None:
             return out[::-1], False, pages
-        page = d.get("trades") or []
-        for t in page:
-            if last_slot is not None and slot_key(t.get("slotIndexId")) <= last_slot:
-                return out[::-1], True, pages
-            out.append(t)
-        pg = d.get("pagination") or {}
-        if not page or not pg.get("hasMore"):
+        page, reached, more, cursor = good
+        out.extend(page)
+        if reached:
             return out[::-1], True, pages
-        cursor = pg.get("nextCursor")
-        if not cursor:
-            return out[::-1], False, pages
+        if not more:
+            return out[::-1], last_slot is None and bool(out), pages
     return out[::-1], False, pages
 
 

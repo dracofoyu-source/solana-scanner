@@ -69,6 +69,60 @@ def test_fetch_error_page_incomplete():
     assert fetch_new_trades(Bad(), "m", None) == ([], False, 1)
 
 
+class RawHttp:
+    """answers: list of (status, body) returned in order."""
+    def __init__(self, answers): self.answers, self.calls = list(answers), []
+    def get_json(self, url, params=None, timeout=20):
+        self.calls.append(params)
+        return self.answers.pop(0)
+
+
+def page(slots, more, cursor="c1"):
+    return 200, {"trades": [tr(s) for s in slots], "pagination": {"nextCursor": cursor, "hasMore": more}}
+
+
+def test_odd_pages_never_count_as_complete():   # practice-trader review 16 Oct: a hole must not look complete
+    first = page(range(10, 5, -1), True)
+    odd = {"empty page that says there is more": (200, {"trades": [], "pagination": {"hasMore": True, "nextCursor": "c2"}}),
+           "error body": (200, {"error": "internal"}),
+           "no pagination": (200, {"trades": [tr(5)]}),
+           "more but no cursor": (200, {"trades": [tr(5)], "pagination": {"hasMore": True}}),
+           "trades not a list": (200, {"trades": "x", "pagination": {"hasMore": False}})}
+    for name, bad in odd.items():
+        trades, complete, pages = fetch_new_trades(RawHttp([first, bad]), "m", None)
+        assert complete is False and pages == 2, name
+    trades, complete, _ = fetch_new_trades(RawHttp([(200, {"error": "x"})]), "m", None)
+    assert complete is False and trades == []
+
+
+def test_trade_without_slot_or_time_is_a_bad_page():   # a key of 0 would stop the grab early, as if caught up
+    no_slot = dict(tr(4)); no_slot.pop("slotIndexId")
+    no_time = dict(tr(4)); no_time["timestamp"] = "yesterday"
+    for bad in (no_slot, no_time):
+        ans = (200, {"trades": [tr(9), bad], "pagination": {"hasMore": False}})
+        trades, complete, pages = fetch_new_trades(RawHttp([ans]), "m", 2)
+        assert complete is False and pages == 1
+
+
+def test_quiet_coin_page_is_complete():         # nothing new since the last grab: the answer starts at the known trade
+    trades, complete, pages = fetch_new_trades(RawHttp([page([7, 6], False)]), "m", 7)
+    assert trades == [] and complete is True and pages == 1
+
+
+def test_cut_short_answers_never_complete():    # pump.fun lists the whole history: these shapes mean a cut-short reply
+    empty = (200, {"trades": [], "pagination": {"hasMore": False}})
+    assert fetch_new_trades(RawHttp([empty]), "m", 7)[1] is False          # a top-up that never reached slot 7
+    assert fetch_new_trades(RawHttp([empty]), "m", None)[1] is False       # an empty first grab of a busy coin
+    assert fetch_new_trades(RawHttp([page([12, 11], False)]), "m", 7)[1] is False
+
+
+def test_known_trade_found_before_other_checks():
+    no_slot = dict(tr(3)); no_slot.pop("slotIndexId")
+    ans = (200, {"trades": [tr(12), tr(9), no_slot], "pagination": {"hasMore": True}})
+    trades, complete, pages = fetch_new_trades(RawHttp([ans]), "m", 9)
+    assert complete is True and [slot_key(t["slotIndexId"]) for t in trades] == [12]
+
+
 def test_save_trades_updates_coin():
     d, s = mk(clock=lambda: 1792030000.0)
     rows = [tr(7, "A"), tr(8, "B", "sell"), tr(9, "A")]

@@ -109,6 +109,24 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   `start_discord.ps1 -TestChannel`, which only touches #bot-test and #bot-test-guard.
 - **Later:** callouts with stage 3; automatic Premium via Candle account sign-in once accounts are live.
 
+**Discord setup + checkmark gate (16 Oct evening, other account's session e8558045):**
+- Owner did the Discord setup: bot "Candled BOT" in server "Candled"; token in secrets/token.txt (never read by
+  Claude). config.json (git-ignored) holds the REAL names: basic = "🗣️callouts" (contains U+FE0F -- copy names from
+  Discord, never type them), premium = "👑premium-callouts", coin_scan = "coin-scan", premium_role "Premium Access",
+  exempt OWNER + MODERATOR, test_guard_channel "bot-test-gaur" (owner's spelling), verify {channel "verify", role
+  "member"}. The owner renamed the 2nd "member" role to "member-old" and moved the bot's role above "member".
+- **Checkmark gate MERGED (defc601; owner: "Yes, merge + test now"):** discord_bot/verify.py -- ✅ under the bot's
+  welcome message gives "member", removing it takes it away; catch-up at start + after reconnects; self-repair; refuses
+  Premium/exempt/admin-like roles. Fresh review: all findings fixed (dcd8718). Also fixed: the bot's log is UTF-8 (emoji
+  channel names crashed a hidden start on this PC's cp1252).
+- **#verify created** by the bot's account (owner asked; owner gave the bot Administrator -- Claude advised swapping it
+  back to Manage Roles afterwards). @everyone sees it but can't post; hidden from "member".
+- **DRY RUN RUNNING** since 19:07 (`start_discord.ps1 -TestChannel`): posts + the ✅ message in #bot-test. Waiting for
+  the owner's ✅ test. NOT yet done: going live, then the lock (@everyone View Channels OFF, "member" ON, #rules +
+  #verify visible to @everyone).
+- **Next: richer cards** (owner's friend's bot card): spec on branch discord-cards
+  (docs/superpowers/specs/2026-10-16-discord-cards-design.md, worktree .worktrees/discord-cards) -- awaits owner OK.
+
 **Stage-2 plan notes -- interface for the owner's practice trader** (message from the practice-trader session,
 15 Oct; its spec: Claude Workspace\practice-trader\docs\superpowers\specs\2026-10-15-practice-trader-design.md). That
 project only READS our files (tracker.db opened read-only) and paper-trades our alerts; it never writes here or trades.
