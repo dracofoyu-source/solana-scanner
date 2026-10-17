@@ -159,8 +159,9 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   (owner: "point the honeypot at #mr-beast and restart"): config.json `"honeypot": "mr-beast"`, restarted, log
   "honeypot on in #mr-beast" (old warning kept, not reposted). Rename it again -> change config.json too. Note: tests/test_discord_safety.py
   needs tests/data/*.json, which `.gitignore`'s `data/` hides from git (copy in .worktrees/discord-cards/tests/data).
-- **Renamed channels keep working -- BUILT 16 Oct, NOT merged (branch `channel-ids`, 73fa501, worktree
-  .worktrees/channel-ids; waits for the owner's OK to merge + restart the dry run):** the first time a config.json name
+- **Renamed channels keep working -- MERGED 16 Oct 21:43 (9720f3b; owner: "Merge it, no restart"), LIVE since the dry
+  run restart 21:48 (owner, asked twice: "Merge + restart dry run" / "Yes, restart now").** All 7 channel ids saved at
+  that start (honeypot = `channel:mr-beast` -> 1556078955172331665); log clean, bot.err empty. The first time a config.json name
   matches, the channel id is remembered (state.db kv `channel:<name>`); later, a renamed channel is still used and the
   log says "#old was renamed to #new -- still using it; update ... in config.json" (checklist `=renamed`). A name match
   always wins; a deleted channel or a never-matched name -> feature OFF + "SETUP PROBLEM" line. Covers all 7 channel
