@@ -33,7 +33,7 @@ def log(msg):
 
 class Tracker:
     def __init__(self, data_dir=DATA_DIR, clock=time.time, http=None, start_threads=True, disk_free_gb=None,
-                 api_port=API_PORT):
+                 api_port=API_PORT, live=False):
         self.dir = Path(data_dir)
         self.clock = clock
         self.store = Store(self.dir, clock=clock, disk_free_gb=disk_free_gb)
@@ -48,7 +48,8 @@ class Tracker:
         self.api_port = api_port
         # the running list's DexScreener calls share the tracker's DexScreener budget (same bucket)
         self.running = RunningCache(dex_fetcher(http or Http(self.buckets, log=log)), clock=clock)
-        self.api = ApiThread(self.dir / "tracker.db", api_port, log=log, running=self.running)
+        self.api = ApiThread(self.dir / "tracker.db", api_port, log=log, running=self.running,
+                             live_status=self.live_status)
         self.seq = itertools.count()
         self.start_threads = start_threads
         self.started = set()
@@ -57,6 +58,37 @@ class Tracker:
         self.last_tick = None
         self.last_flush = self.last_hb = self.last_status = now
         self.last_prune = 0.0                               # prune once right after start, then daily
+        # stage 3: live rows + the owner's chosen ideas -> alerts (data/v1/alerts.db). It must never stop the
+        # recording: its heavy libraries load only when it is on, and any failure just switches it off.
+        self.live, self.live_off = None, None
+        if live:
+            try:
+                from tracker.scanner import LiveRunner      # pandas / scikit-learn: only when the live part is on
+                self.live = LiveRunner(self.store, self.dir, self.dir.parent / "lab", log=log, clock=clock,
+                                       http=http or Http(self.buckets, log=log))    # its own session, same budget
+            except Exception as e:  # noqa: BLE001
+                self._drop_live(f"not started ({type(e).__name__}: {str(e)[:200]})")
+
+    def live_status(self):
+        """For /api/status (the Radar tab): is the live alerts part on, and its status words."""
+        live = self.live
+        if live is not None:
+            return {"on": live.state == "on", "text": live.status_text(self.clock())}
+        return {"on": False, "text": f"off: {self.live_off}" if self.live_off else "off"}
+
+    def _drop_live(self, reason):
+        """The live part is off for good (until a restart); the recording carries on."""
+        live, self.live = self.live, None
+        self.live_off = reason
+        if live is not None:
+            try:
+                live.stop()                                 # stops hearing, writes its last counters, closes its book
+            except Exception:  # noqa: BLE001
+                try:
+                    self.store.unlisten(live._hear)
+                except Exception:  # noqa: BLE001
+                    pass
+        log(f"live: switched off -- {reason} (the tracker keeps recording)")
 
     # ---------------------------------------------------------------- scheduling
     @staticmethod
@@ -160,9 +192,11 @@ class Tracker:
         grades = f"grade_backlog={n}" + (f" (oldest {(self.clock() - oldest) / 60:.0f} min)" if n else "")
         revived = f" revived={dict(self.revived)}" if self.revived else ""
         revived += f" api={'up' if self.api.stats['up'] else 'down'}"
+        live = f" live={self.live.status_text(self.clock())}" if self.live else \
+            (f" live=off: {self.live_off}" if self.live_off else "")
         line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} pump={dict(pump)}{revived} "
                 f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
-                f"{grades} free_gb={free:.1f}")
+                f"{grades} free_gb={free:.1f}{live}")
         return line + ("" if self.store.disk_ok() else " LOW DISK -- trades/candles paused")
 
     def tick(self, now):
@@ -183,12 +217,22 @@ class Tracker:
             self.check_threads()
         except Exception as e:  # noqa: BLE001 -- keep running; the next pass retries
             log(f"main loop error {type(e).__name__}: {str(e)[:200]}")
+        if self.live:
+            try:
+                self.live.tick(now)                         # catches its own errors; this is the last safety net
+            except Exception as e:  # noqa: BLE001
+                self._drop_live(f"{type(e).__name__}: {str(e)[:200]}")
         if (self.dir / "STOP").exists():
             for t in (self.feed, self.snapshotter, self.worker, self.api):  # stop writers first, then flush + close
                 t.stop.set()
             for t in (self.snapshotter, self.worker, self.api):
                 if t.is_alive():
                     t.join(timeout=10)
+            if self.live:
+                try:
+                    self.live.stop()
+                except Exception as e:  # noqa: BLE001
+                    log(f"live stop error {type(e).__name__}: {str(e)[:200]}")
             self.check_stop()
             log("tracker stopped (STOP file)")
             return True
@@ -202,9 +246,17 @@ class Tracker:
         if self.start_threads:
             for name in ("feed", "snapshotter", "worker", "api"):
                 self.start_thread(name)
+        self.start_live()
         while not self.tick(self.clock()):
             time.sleep(2)
 
+    def start_live(self):
+        if self.live:
+            try:
+                self.live.start()                           # rebuilds in the background; recording isn't held up
+            except Exception as e:  # noqa: BLE001
+                self._drop_live(f"start failed ({type(e).__name__}: {str(e)[:200]})")
+
 
 if __name__ == "__main__":
-    Tracker().run_forever()
+    Tracker(live=True).run_forever()

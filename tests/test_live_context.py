@@ -7,7 +7,8 @@ from tests.test_dataset import DAY0, NOW, fetch, gz, mint, snap_row, tr
 from tracker.context import BOT_MIN_COINS
 from tracker.dataset import CLUE_COLUMNS
 from tracker.features import CTX_KEYS, TRADE_KEYS
-from tracker.live_context import (COINS_KEEP_S, NAMES_KEEP_S, TEN_FALLBACK_S, LiveContext, events_between, replay)
+from tracker.live_context import (COINS_KEEP_S, NAMES_KEEP_S, SNAP_WAIT_S, TEN_FALLBACK_S, LiveContext, events_between,
+                                  replay)
 
 
 def _live(root, start, end, cache):
@@ -161,6 +162,12 @@ def test_old_token_taken_back_out():
     assert mint("A") in lc.old
 
 
+def _snaps_done(lc, tag, ages=(1, 2, 3, 5)):
+    """The tracker finished these snapshot checkpoints (as it does for every coin)."""
+    for a in ages:
+        lc.dex_settled(mint(tag), a, 2)
+
+
 def test_bot_wallets_frozen_at_launch():
     """A wallet that turns bot after a coin launched is not a bot for that coin; it is for coins launched after."""
     t = DAY0 + 3600
@@ -173,6 +180,7 @@ def test_bot_wallets_frozen_at_launch():
     assert 77 not in lc.young[mint("X")].bots and 77 in lc.young[mint("Y")].bots
     for tag, created in (("X", t), ("Y", t + 60)):
         lc.snapshot(_snap(tag, created, 60))
+        _snaps_done(lc, tag)
         lc.download(fetch(mint(tag), created, [tr(created, 0, 1), tr(created, 20, 77)], at=640))
     rows = {(r.mint, r.moment): r for r in lc.due(t + 60 + 650)}
     assert rows[(mint("X"), 10)].row["bot_trade_share"] == 0 and 77 not in rows[(mint("X"), 2)].known["bot_wallets"]
@@ -201,14 +209,59 @@ def test_ten_minute_row_waits_for_its_download():
     lc = LiveContext()
     for tag in ("D", "S", "N"):
         lc.launch(_coin(tag, t))
-        lc.snapshot(_snap(tag, t, 60))
-    assert {(r.mint, r.moment) for r in lc.due(t + 600)} == {(mint(tag), m) for tag in "DSN" for m in (2, 5)}
+        lc.snapshot(_snap(tag, t, 60))                              # busy: 41 trades in 5 minutes
+        _snaps_done(lc, tag)
+    first = lc.due(t + 600)
+    assert {(r.mint, r.moment) for r in first} == {(mint(tag), m) for tag in "DSN" for m in (2, 5)}
+    assert all(r.complete for r in first)
     lc.download(fetch(mint("D"), t, [tr(t, 0, 1), tr(t, 30, 2)], at=650))
-    lc.settled(mint("S"), 10)                                       # not busy: the tracker skipped its download
-    assert {r.mint for r in lc.due(t + 660)} == {mint("D"), mint("S")}
+    lc.settled(mint("S"), 10)                                       # the tracker skipped its download
+    got = lc.due(t + 660)
+    assert {r.mint for r in got} == {mint("D"), mint("S")} and all(r.complete for r in got)
     assert lc.due(t + TEN_FALLBACK_S - 1) == []
     late = lc.due(t + TEN_FALLBACK_S)
     assert [(r.mint, r.moment) for r in late] == [(mint("N"), 10)] and not lc.young
+    assert late[0].complete is False                                # its download may still come: never alerts
+
+
+def test_quiet_coin_ten_minute_row_needs_no_download():
+    """Not busy by 10 min: no download can change its row, so it is scored (and complete) right after T."""
+    t = DAY0 + 3600
+    lc = LiveContext()
+    lc.launch(_coin("Q", t))
+    lc.snapshot(snap_row(mint("Q"), t, 60, m5=3))                   # 4 trades in 5 minutes: quiet
+    _snaps_done(lc, "Q")
+    rows = {r.moment: r for r in lc.due(t + 600 + 3)}
+    assert set(rows) == {2, 5, 10} and rows[10].complete and rows[10].row["busy_by_t"] == 0
+
+
+def test_rows_wait_for_their_snapshots():
+    """A row is scored once every snapshot due before T is done -- or, at SNAP_WAIT_S, marked incomplete."""
+    t = DAY0 + 3600
+    lc = LiveContext()
+    lc.launch(_coin("A", t))
+    lc.snapshot(_snap("A", t, 60))                                  # age 1 done; ages 2 and 3 still out
+    assert [r.moment for r in lc.due(t + 120 + 3)] == [2]
+    assert lc.due(t + 300 + 3) == []                                # the 5-minute row waits for ages 2 and 3
+    lc.dex_settled(mint("A"), 2, 3)
+    lc.dex_settled(mint("A"), 3, 4)                                 # skipped / dropped count as done
+    assert [(r.moment, r.complete) for r in lc.due(t + 300 + 4)] == [(5, True)]
+    lc.launch(_coin("B", t + 1))
+    lc.snapshot(_snap("B", t + 1, 60))
+    late = [r for r in lc.due(t + 1 + 300 + SNAP_WAIT_S) if r.mint == mint("B") and r.moment == 5]
+    assert len(late) == 1 and late[0].complete is False
+
+
+def test_a_download_heard_twice_counts_once():
+    t = DAY0 + 3600
+    lc = LiveContext()
+    lc.launch(_coin("A", t))
+    row = fetch(mint("A"), t, [tr(t, 0, 1), tr(t, 30, 2)], at=650)
+    lc.download(row)
+    lc.download(dict(row))
+    y = lc.young[mint("A")]
+    assert len(y.fetches) == 1 and len(y.trades) == 2 and lc.stats["downloads_twice"] == 1
+    assert len(lc.w.pending_trades) == 2
 
 
 def test_graduations_count_only_when_earned():

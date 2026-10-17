@@ -224,4 +224,93 @@ def test_snaps_seeded_once_even_if_column_already_exists():
     s.close()
 
 
+def test_listen_flushes_then_hears_everything_after():
+    """listen() = flush the day files + add the listener + 'now', all under the lock: what came before is in the
+    files, what comes after reaches the listener -- nothing in between is lost or heard twice."""
+    d, s = mk(clock=lambda: 1792030000.0)
+    s.append("snapshots", {"mint": "early", "ts": 1.0})
+    heard = []
+    now = s.listen(lambda kind, x: heard.append((kind, x)))
+    assert now == 1792030000.0 and heard == []
+    day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+    with gzip.open(pathlib.Path(d.name) / "snapshots" / f"{day}.jsonl.gz", "rt", encoding="utf-8") as f:
+        assert [json.loads(l)["mint"] for l in f] == ["early"]        # flushed before listening
+    assert s.add_coin(coin("m1")) is True and s.add_coin(coin("m1")) is False   # a repeat create: no second launch
+    s.append("snapshots", {"mint": "m1", "ts": 2.0})
+    s.append("trades", {"mint": "m1", "age": 10, "fetched": 3.0, "new": []})
+    s.append("candles", {"mint": "m1", "interval": "5m", "fetched": 4.0, "candles": []})
+    s.append("events", {"ev": "create"})                                # not a live event
+    s.put_grade("m1", 2, {"runner": 1, "audit": 0})
+    s.finish("m1", "trades", 10, 3)
+    s.finish("m1", "dex", 2, 2)
+    s.finish("m1", "grade5m", 1530, 2)                                  # not a live checkpoint
+    kinds = [k for k, _ in heard]
+    assert kinds == ["launch", "snapshots", "trades", "candles", "grade", "settled", "settled"], kinds
+    assert heard[0][1]["mint"] == "m1" and heard[4][1] == {"mint": "m1", "moment": 2, "runner": 1, "audit": 0,
+                                                           "at": 1792030000.0}
+    assert heard[5][1] == {"mint": "m1", "kind": "trades", "age": 10, "state": 3}
+    assert heard[6][1] == {"mint": "m1", "kind": "dex", "age": 2, "state": 2}
+    s.close()
+
+
+def test_stale_snapshots_dropped_are_announced():
+    d, s = mk()
+    for a in (1, 2):
+        s.schedule("m1", "dex", a, 100.0 + 60 * a)
+    heard = []
+    s.listen(lambda kind, x: heard.append(x))
+    assert s.drop_stale("dex", 10_000.0, 60, 0.5) == 2
+    assert sorted((x["age"], x["state"], x["kind"]) for x in heard) == [(1, 4, "dex"), (2, 4, "dex")]
+    s.close()
+
+
+def test_first_graduation_stays():
+    """A second migrate event for the same coin (seen for old tokens) no longer moves its graduation time; only the
+    first one is announced."""
+    d, s = mk()
+    heard = []
+    s.listen(lambda kind, x: heard.append((kind, x)))
+    s.add_coin(coin("a", 100.0))
+    s.mark_migrated("a", 103.0)
+    s.mark_migrated("a", 900.0)
+    s.mark_migrated("unknown", 50.0)
+    c = s.coin("a")
+    assert c["migrated"] == 103.0 and c["instant"] == 1
+    migr = [x for k, x in heard if k == "migrate"]
+    assert len(migr) == 1 and migr[0]["migrated"] == 103.0 and migr[0]["instant"] == 1
+    s.close()
+
+
+def test_a_failing_listener_never_breaks_the_store():
+    d, s = mk()
+    s.listen(lambda kind, x: 1 / 0)
+    assert s.add_coin(coin("m1")) is True
+    s.append("snapshots", {"mint": "m1", "ts": 2.0})
+    assert s.coin("m1")["mint"] == "m1"
+    s.close()
+
+
+def test_unlisten():
+    d, s = mk()
+    heard = []
+    fn = lambda kind, x: heard.append(kind)                             # noqa: E731
+    s.listen(fn)
+    s.unlisten(fn)
+    s.add_coin(coin("m1"))
+    assert heard == []
+    s.close()
+
+
+def test_checkpoint_state():
+    d, s = mk()
+    assert s.checkpoint_state("M", "grade5m") is None                # never scheduled (or pruned)
+    s.schedule("M", "grade5m", 1530, 100.0)
+    assert s.checkpoint_state("M", "grade5m") == 0
+    s.take_due("grade5m", 200.0, 10)
+    assert s.checkpoint_state("M", "grade5m") == 1
+    s.finish("M", "grade5m", 1530, 3)
+    assert s.checkpoint_state("M", "grade5m") == 3 and s.checkpoint_state("M", "grade1m") is None
+    s.close()
+
+
 if __name__ == "__main__": run(globals())

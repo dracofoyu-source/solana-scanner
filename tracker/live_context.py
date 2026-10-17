@@ -26,13 +26,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from tracker.config import (GRADE_GIVE_UP_H, INSTANT_SOL, PUMP_PER_MIN, TRADE_AGES_MIN, TRADE_DEADLINE_S,
-                            TRADE_DELAY_S, TRADE_MAX_PAGES)
+from tracker.config import (GRADE_GIVE_UP_H, INSTANT_SOL, PUMP_PER_MIN, SNAPSHOT_AGES_MIN, TRADE_AGES_MIN,
+                            TRADE_DEADLINE_S, TRADE_DELAY_S, TRADE_MAX_PAGES)
 from tracker.context import BOT_WINDOW_S, Context, norm
-from tracker.dataset import (COIN_COLS, EARLY_BUYER_S, NO_WALLET_ID, _files, _read, _ro, _slim, coin_basis,
+from tracker.dataset import (COIN_COLS, EARLY_BUYER_S, NO_WALLET_ID, _files, _read, _ro, _slim, busy_by, coin_basis,
                              counts_as_graduation, creator_wallet_id, feed_launch, feed_runner, feed_trades, is_old,
                              is_runner, load_trades, row_for)
-from tracker.features import CTX_KEYS, LAB_MOMENTS
+from tracker.features import CTX_KEYS, LAB_MOMENTS, _best_pair
 
 COIN_FIELDS = tuple(s.strip() for s in COIN_COLS.split(","))     # the coin columns the lab reads
 KEEP_FIELDS = ("mint", "created", "creator", "name", "symbol", "instant", "migrated")   # older coins: just these
@@ -40,8 +40,11 @@ TEN = TRADE_AGES_MIN[0]
 # The 10-minute row waits for its download (or the tracker settling the checkpoint). Fallback: the checkpoint deadline
 # plus one full grab still in flight (the queue checks the deadline when it starts a job, not when the job ends).
 TEN_FALLBACK_S = 60 * TEN + TRADE_DELAY_S + TRADE_DEADLINE_S[TEN] + TRADE_MAX_PAGES * 60 / PUMP_PER_MIN + 60
-SCORE_GRACE_S = 30                 # a snapshot stamped just before T can land a little after it (rate limiter, HTTP)
+SCORE_GRACE_S = 2                  # a row is scored this long after T at the earliest...
+SNAP_WAIT_S = 120                  # ...once every snapshot due before T is done (a snapshot is stamped before its HTTP
+                                   # call, so one stamped by T can land after it); past this the row is "incomplete"
 BOT_GRACE_S = 30                   # a download fetched before a launch can be handed over a little after it
+SEEN_DOWNLOADS_KEEP_S = 3 * 3600   # a download heard twice (files + queue, around a start) is applied once
 NAMES_KEEP_S = 7 * 3600            # Context.at() looks 6 h back for same-name coins
 COINS_KEEP_S = 4 * 86400           # graduations / grades of older coins still find their creator in the database
 TRADES_BACK_S = 2 * BOT_WINDOW_S   # at a rebuild, downloads this far back fill the bot-wallet window
@@ -98,7 +101,7 @@ class _Tap:
 
 class Young:
     """A coin still waiting for one of its rows."""
-    __slots__ = ("coin", "bots", "snaps", "snap_ts", "best", "trades", "fetches", "settled10", "scored")
+    __slots__ = ("coin", "bots", "snaps", "snap_ts", "best", "trades", "fetches", "settled10", "scored", "dex_done")
 
     def __init__(self, coin, bots=None):
         self.coin, self.bots = coin, bots                     # bots: frozen BOT_GRACE_S after the launch
@@ -107,13 +110,44 @@ class Young:
         self.trades, self.fetches = [], []
         self.settled10 = False
         self.scored = set()
+        self.dex_done = set()                                # snapshot ages whose checkpoint is finished
+
+
+def _age(a):
+    """Checkpoint ages come back from SQLite as floats (10.0): compare them as numbers of minutes."""
+    try:
+        return int(a) if float(a).is_integer() else float(a)
+    except (TypeError, ValueError):
+        return a
+
+
+def reference(y, t_end, row):
+    """What the coin looked like at T, for the alert card: the price in SOL (the last trade by T, else the best pair of
+    the last snapshot by T), its market cap and the SOL price in dollars."""
+    price = None
+    trades = [x for x in y.trades if x[0] <= t_end and isinstance(x[5], (int, float)) and x[5] > 0]
+    if trades:
+        price = float(trades[-1][5])
+    else:
+        seen = [s for s in y.snaps if s["ts"] <= t_end]
+        p = _best_pair(seen[-1]["pairs"]) if seen else None
+        try:
+            price = float(p.get("pxn")) if p else None
+        except (TypeError, ValueError):
+            price = None
+    return {"price_sol": price, "mc_usd": row.get("mc_usd") if row else None,
+            "sol_usd": row.get("meta_sol_usd") if row else None}
 
 
 class LiveRow:
-    __slots__ = ("mint", "moment", "due", "scored_at", "row", "known")
+    """complete = everything the lab's row for this coin and moment would hold had arrived when it was scored (every
+    snapshot due before T done; at 10 min, the coin's trade download landed or no download can matter). Only complete
+    rows may alert."""
+    __slots__ = ("mint", "moment", "due", "scored_at", "row", "known", "created", "ref", "complete")
 
-    def __init__(self, mint, moment, due, scored_at, row, known):
+    def __init__(self, mint, moment, due, scored_at, row, known, created=None, ref=None, complete=True):
         self.mint, self.moment, self.due, self.scored_at, self.row, self.known = mint, moment, due, scored_at, row, known
+        self.created, self.ref, self.complete = created, ref or {}, complete
 
     def __repr__(self):
         return f"LiveRow({self.mint[:6]}.., {self.moment} min, late {self.scored_at - self.due:.0f} s)"
@@ -134,6 +168,7 @@ class LiveContext:
         self.clock = -INF                  # the latest event time seen
         self.pending_bots = collections.deque()               # young coins whose bot wallets aren't frozen yet
         self._bots = frozenset()
+        self.seen_downloads = {}           # (mint, fetched, age) -> fetched: each download is applied once
         self.stats = collections.Counter()
 
     # ---------------------------------------------------------------- events
@@ -169,7 +204,11 @@ class LiveContext:
 
     def snapshot(self, row):
         y = self.young.get(row.get("mint"))
-        if y is None or row.get("ts") is None or row["ts"] in y.snap_ts:
+        if y is None:
+            return
+        if row.get("age") is not None:
+            y.dex_done.add(_age(row["age"]))                  # the tracker saves a snapshot before it finishes its job
+        if row.get("ts") is None or row["ts"] in y.snap_ts:
             return
         y.snap_ts.add(row["ts"])
         bisect.insort(y.snaps, {"ts": row["ts"], "pairs": [_slim(p) for p in row.get("pairs") or [] if isinstance(p, dict)]},
@@ -181,6 +220,11 @@ class LiveContext:
         """A saved trade download (store.append("trades", ...)): its record and its new trades."""
         m = row.get("mint")
         rec = (row.get("fetched") or 0, bool(row.get("complete")), row.get("age"), row.get("why"))
+        key = (m, rec[0], _age(rec[2]))
+        if key in self.seen_downloads:                        # read from the files AND heard live around a start
+            self.stats["downloads_twice"] += 1
+            return
+        self.seen_downloads[key] = rec[0]
         new = [tuple(x) for x in row.get("new") or []]
         y = self.young.get(m)
         if y is not None:
@@ -192,7 +236,7 @@ class LiveContext:
                     y.best[key] = lst
             y.trades = sorted((x for lst in y.best.values() for x in lst), key=lambda x: (x[0], x[7] or 0))
             bisect.insort(y.fetches, rec)
-            if row.get("age") == TEN:
+            if _age(row.get("age")) == TEN:
                 y.settled10 = True
             self._check_old(y)
         elif m in self.coins and m not in self.old and new and is_old(self.coins[m], sorted(new), None):
@@ -204,8 +248,14 @@ class LiveContext:
     def settled(self, mint, age):
         """The tracker finished a coin's trade checkpoint without a download (not busy, or dropped)."""
         y = self.young.get(mint)
-        if y is not None and age == TEN:
+        if y is not None and _age(age) == TEN:
             y.settled10 = True
+
+    def dex_settled(self, mint, age, state):
+        """The tracker finished a coin's snapshot checkpoint (done, skipped or dropped)."""
+        y = self.young.get(mint)
+        if y is not None and state in (2, 3, 4):
+            y.dex_done.add(_age(age))
 
     def runner(self, mint, grade_time, trades, coin=None):
         """A runner's 24 h grade was written at grade_time: its early buyers become proven, its creator gets a runner."""
@@ -234,10 +284,25 @@ class LiveContext:
         return True
 
     # ---------------------------------------------------------------- rows
+    @staticmethod
+    def snaps_in(y, moment):
+        """Every snapshot that could be stamped by T is in: the checkpoints of all ages before the moment are done
+        (a snapshot stamped by T belongs to a batch started by T, i.e. to an age due before it)."""
+        return all(a in y.dex_done for a in SNAPSHOT_AGES_MIN if a < moment)
+
+    @staticmethod
+    def trades_in(y, moment):
+        """At 10 min: the download landed or the tracker settled the checkpoint -- or the coin isn't busy by T, so it
+        can't have trade clues at T (dataset.trade_gate) and no download can change its row."""
+        return moment != TEN or y.settled10 or not busy_by(y.coin, y.snaps, y.coin["created"] + 60 * moment)
+
     def ready(self, y, moment, now):
-        if now < y.coin["created"] + 60 * moment + SCORE_GRACE_S:
+        t_end = y.coin["created"] + 60 * moment
+        if now < t_end + SCORE_GRACE_S:
             return False
-        return moment != TEN or y.settled10 or now >= y.coin["created"] + TEN_FALLBACK_S
+        if not (self.snaps_in(y, moment) or now >= t_end + SNAP_WAIT_S):
+            return False
+        return self.trades_in(y, moment) or now >= y.coin["created"] + TEN_FALLBACK_S
 
     def due(self, now):
         """Rows that became ready by now, oldest first; each young coin is dropped once all its rows are out."""
@@ -248,7 +313,10 @@ class LiveContext:
                 if moment not in y.scored and self.ready(y, moment, now):
                     y.scored.add(moment)
                     row, known = self.row(y, moment)
-                    out.append(LiveRow(m, moment, y.coin["created"] + 60 * moment, now, row, known))
+                    due_at = y.coin["created"] + 60 * moment
+                    out.append(LiveRow(m, moment, due_at, now, row, known, y.coin["created"],
+                                       reference(y, due_at, row),
+                                       complete=self.snaps_in(y, moment) and self.trades_in(y, moment)))
             if len(y.scored) == len(LAB_MOMENTS):
                 del self.young[m]
         self.stats["rows"] += sum(r.row is not None for r in out)
@@ -281,6 +349,7 @@ class LiveContext:
         for m in old:
             del self.coins[m]
             self.fed.pop(m, None)
+        self.seen_downloads = {k: t for k, t in self.seen_downloads.items() if t >= now - SEEN_DOWNLOADS_KEEP_S}
 
     def _tick(self, t):
         if t is not None and t > self.clock:
@@ -331,16 +400,20 @@ class LiveContext:
 
     # ---------------------------------------------------------------- start-up
     @classmethod
-    def rebuild(cls, data_dir, now, wallet_id=None, cache_path=None, settled=(), log=None):
+    def rebuild(cls, data_dir, now, wallet_id=None, cache_path=None, settled=(), settled_dex=None, log=None,
+                pace=None):
         """What the tracker knew at `now`, from tracker.db + its day files (nothing after `now` is used). Rows that
         were ready by `now` count as done: after a restart they would be late. settled: young coins whose 10-minute
-        trade checkpoint is already finished (from the tracker's checkpoints). Returns (LiveContext, report).
+        trade checkpoint is already finished; settled_dex: {mint: snapshot ages finished} (both from the tracker's
+        checkpoints). pace(): called between units of work, so a background rebuild can let other threads run.
+        Returns (LiveContext, report).
         Memory stays small: older coins are streamed from the database once, and only their launch counts, last 7 h
         of names and last 4 days of coins are kept."""
         t0 = time.time()
         data_dir = Path(data_dir)
         lc = cls(wallet_id or wallet_lookup(data_dir / "tracker.db"))
-        hist = History(data_dir, cache_path or data_dir / "live" / "cache.json", now)
+        pace = pace or (lambda: None)
+        hist = History(data_dir, cache_path or data_dir / "live" / "cache.json", now, pace)
         cache = hist.load()
         done = cache["final_through"]
         fresh_from = 0.0 if done is None else _day_start(_next_day(done))
@@ -365,6 +438,7 @@ class LiveContext:
             for r in db.execute(f"SELECT {','.join(KEEP_FIELDS)} FROM coins WHERE created < ? ORDER BY created",
                                 (young_from,)):                       # every earlier launch, in launch order
                 n += 1
+                pace()
                 c = dict(zip(KEEP_FIELDS, r))
                 if c["mint"] in lc.old:
                     continue
@@ -390,6 +464,9 @@ class LiveContext:
             _apply(lc, kind, x)
         for m in settled:
             lc.settled(m, TEN)
+        for m, ages in (settled_dex or {}).items():
+            for a in ages:
+                lc.dex_settled(m, a, 2)
         skipped = lc.due(now)                                 # ready while the tracker was down: too late now
         lc.prune(now)
         report = {"seconds": round(time.time() - t0, 1), "coins": n + len(young), "young": len(lc.young),
@@ -425,8 +502,9 @@ class History:
     after it has ended (no file of theirs can change); later days are read again at every start. The cache is keyed on
     dataset.py, so changed rules never reuse old answers."""
 
-    def __init__(self, data_dir, cache_path, now):
+    def __init__(self, data_dir, cache_path, now, pace=None):
         self.dir, self.path, self.now = Path(data_dir), Path(cache_path), now
+        self.pace = pace or (lambda: None)
         self.files_read = 0
         self.cache_note = "cache used"
 
@@ -449,7 +527,9 @@ class History:
     def _rows(self, kind, days):
         for p in _files(self.dir, kind, days):
             self.files_read += 1
-            yield from _read(p)
+            for r in _read(p):
+                self.pace()
+                yield r
 
     def judge(self, by_mint, young_from, runners, cache, since=None, young_mints=()):
         """{"old": mints, "grade_time": {mint: t}, "runner_trades": {mint: trades}} for coins launched before

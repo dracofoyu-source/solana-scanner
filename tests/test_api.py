@@ -56,6 +56,103 @@ def get(url, method="GET"):
         return e.code, dict(e.headers), json.loads(e.read() or b"null")
 
 
+def alerts_fixture(with_live=True):
+    """tracker.db + alerts.db in <tmp>/v1 and the lab folder in <tmp>/lab, like data/v1 and data/lab."""
+    from tracker.alerts import AlertBook
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    root = pathlib.Path(d.name)
+    s = Store(root / "v1")
+    s.add_coin({"mint": KNOWN, "created": NOW - 720, "name": "Goose", "symbol": "GOOSE"})
+    s.close()
+    book = AlertBook(root / "v1" / "alerts.db")
+    book.add({"mint": KNOWN, "try_id": "H10a@T2", "freeze_id": "F1", "moment_min": 2, "created": NOW - 720,
+              "due_ts": NOW - 600, "alert_ts": NOW - 598, "score": 0.0, "threshold": 0.0,
+              "reasons": ["No other coin with this name in the last hour"], "row": {"same_name_1h": 0},
+              "ref_price_sol": 3e-8, "ref_mc_usd": 9000, "sol_usd": 150.0})
+    book.close()
+    (root / "lab").mkdir()
+    if with_live:
+        (root / "lab" / "F1").mkdir()
+        (root / "lab" / "F1" / "freeze.json").write_text(json.dumps({"tries": [{"try": "H10a@T2",
+                                                                                "learn": {"base": 1 / 350}}]}))
+        (root / "lab" / "live.json").write_text(json.dumps({"freeze": "F1", "tries": ["H10a@T2"]}))
+    return d, root / "v1" / "tracker.db"
+
+
+def test_alerts_and_scorecard_endpoints():
+    d, db = alerts_fixture()
+    srv, base = serve(db)
+    try:
+        code, _, body = get(f"{base}/api/alerts?limit=5")
+        assert code == 200 and len(body["alerts"]) == 1
+        a = body["alerts"][0]
+        assert a["name"] == "Goose" and a["symbol"] == "GOOSE" and a["reasons"] == ["No other coin with this name in "
+                                                                                    "the last hour"]
+        assert a["age_at_alert_s"] == 122.0 and a["runner"] is None and "row" not in a
+        code, _, card = get(f"{base}/api/scorecard")
+        assert code == 200 and card["status"] == "Unproven" and card["alerts_today"] in (0, 1)
+        code, _, line = get(f"{base}/api/scorecard?format=text")
+        assert code == 200 and line["text"].startswith("Runner radar: Unproven")
+    finally:
+        srv.shutdown()
+
+
+def test_scorecard_with_nothing_live():
+    d, db = alerts_fixture(with_live=False)
+    srv, base = serve(db)
+    try:
+        code, _, line = get(f"{base}/api/scorecard?format=text")
+        assert code == 200 and line["text"] == ("Runner radar: Nothing has passed the bar yet -- no idea is live "
+                                                "(1 older alert(s) from ideas no longer live).")
+    finally:
+        srv.shutdown()
+
+
+def test_odd_inputs_and_damaged_lab_files_still_answer():
+    d, db = alerts_fixture()
+    lab = pathlib.Path(db).parent.parent / "lab"
+    srv, base = serve(db)
+    try:
+        for q in ("limit=%C2%B2", "limit=-1", "limit=abc", "limit=99999999999999999999"):  # "²" is a digit to isdigit()
+            code, _, body = get(f"{base}/api/alerts?{q}")
+            assert code == 200 and len(body["alerts"]) == 1, q
+        (lab / "live.json").write_text("[1, 2]")                       # damaged: nothing is live, still an answer
+        (lab / "F1" / "freeze.json").write_text('{"tries": 5}')
+        from tracker import api as api_mod
+        api_mod._card_cache.clear()
+        code, _, card = get(f"{base}/api/scorecard")
+        assert code == 200 and card["status"] == "Nothing has passed the bar yet" and card["alerts_total"] == 1
+    finally:
+        srv.shutdown()
+
+
+def test_scorecard_is_cached_briefly():
+    from tracker import api as api_mod
+    d, db = alerts_fixture()
+    first = api_mod.scorecard_info(db, NOW)
+    (pathlib.Path(db).parent.parent / "lab" / "live.json").unlink()
+    assert api_mod.scorecard_info(db, NOW + api_mod.CARD_TTL_S - 1) is first        # kept a little while
+    assert api_mod.scorecard_info(db, NOW + api_mod.CARD_TTL_S + 1)["status"] == "Nothing has passed the bar yet"
+
+
+def test_status_reports_the_live_part():
+    d, db = fixture()
+    for live_status, want in ((lambda: {"on": True, "text": "on (ok: 1 live)"}, {"on": True, "text": "on (ok: 1 live)"}),
+                              (lambda: 1 / 0, {"on": False, "text": "unknown"})):
+        srv = make_server(db, 0, clock=lambda: NOW, live_status=live_status)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            code, _, st = get(f"http://127.0.0.1:{srv.server_address[1]}/api/status")
+            assert code == 200 and st["live"] == want and st["running"] is True
+        finally:
+            srv.shutdown()
+    srv, base = serve(db)                                             # no live part given: no "live" key
+    try:
+        assert "live" not in get(f"{base}/api/status")[2]
+    finally:
+        srv.shutdown()
+
+
 def test_status_counts():
     d, db = fixture()
     st = status_info(db, NOW)

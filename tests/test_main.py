@@ -31,6 +31,98 @@ def drain(t):
     return n
 
 
+def live_tracker(now):
+    from tracker.live_tries import LiveTries
+    d, t = mk(now, live=True)
+    t.live.load_tries = lambda lab_dir, trade_feed: LiveTries("none", "Nothing has passed the bar yet", None)
+    t.live.start(background=False)
+    return d, t
+
+
+def test_live_part_runs_in_the_main_loop():
+    now = 1792030000.0
+    d, t = live_tracker(now)
+    assert t.tick(now) is False and t.live.state == "on"
+    assert "live=on (none: 0 live" in t.status_line()
+    assert t.live_status() == {"on": True, "text": t.live.status_text(now)}           # for /api/status (Radar tab)
+    t.store.add_coin({"mint": "m1", "created": now})                     # heard by the live part
+    t.tick(now + 2)
+    assert "m1" in t.live.lc.young
+    t.live.stop()
+    t.store.close()
+
+
+def test_a_broken_live_part_never_stops_the_tracker():
+    now = 1792030000.0
+    d, t = live_tracker(now)
+    t.tick(now)
+
+    def boom(_):
+        raise ValueError("bad row")
+    t.live.lc.due = boom
+    assert t.tick(now + 2) is False                                       # the tracker carries on
+    assert t.live.state.startswith("off: ValueError") and "live=off: ValueError" in t.status_line()
+    assert t.live_status()["on"] is False and t.live_status()["text"].startswith("off: ValueError")
+    t.store.add_coin({"mint": "m2", "created": now + 3})
+    assert t.store.coin("m2") is not None and t.tick(now + 4) is False
+    t.live.stop()
+    t.store.close()
+
+
+def test_a_broken_alert_file_never_stops_the_tracker():
+    now = 1792030000.0
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    (pathlib.Path(d.name) / "alerts.db").write_bytes(b"this is not a database " * 200)
+    t = Tracker(data_dir=pathlib.Path(d.name), clock=lambda: now, http=NoHttp(), start_threads=False, api_port=0,
+                live=True)                                          # building it never opens the file
+    t.start_live()
+    assert t.live.state.startswith("off: start failed") and t.store.listeners == []
+    assert t.tick(now) is False and "live=off: start failed" in t.status_line()
+    t.store.close()
+
+
+def test_a_start_or_tick_that_raises_drops_only_the_live_part():
+    now = 1792030000.0
+    d, t = mk(now, live=True)
+
+    def boom(*a, **k):
+        raise OSError("disk says no")
+    t.live.start = boom
+    t.start_live()
+    assert t.live is None and "live=off: start failed (OSError" in t.status_line()
+    assert t.tick(now) is False
+    d2, t2 = live_tracker(now)
+    t2.live.tick = boom
+    assert t2.tick(now) is False and t2.live is None and "live=off: OSError" in t2.status_line()
+    t.store.close()
+    t2.store.close()
+
+
+def test_a_dropped_live_part_still_writes_its_counters():
+    from tracker.alerts import AlertBook
+    now = 1792030000.0
+    d, t = live_tracker(now)
+    t.tick(now)
+    t.live.counts[("H10a@T2", "scored")] += 4
+
+    def boom(_):
+        raise RuntimeError("x")
+    t.live.tick = boom
+    t.tick(now + 2)
+    assert t.live is None
+    got = AlertBook(pathlib.Path(d.name) / "alerts.db").counts()
+    assert got == {(AlertBook.day(now), "H10a@T2", "scored"): 4}, got     # dated by the tracker's clock, not the PC's
+    t.store.close()
+
+
+def test_stop_file_with_the_live_part():
+    now = 1792030000.0
+    d, t = live_tracker(now)
+    t.tick(now)
+    (pathlib.Path(d.name) / "STOP").write_text("")
+    assert t.tick(now + 2) is True and t.store.listeners == []
+
+
 def test_restart_requeues_and_records_gap():
     now = 10000.0
     d, t = mk(now)
@@ -205,7 +297,8 @@ def test_api_thread_serves_status():
     t.start_thread("api")
     assert wait_for(lambda: t.api.stats["up"])
     with urllib.request.urlopen(f"http://127.0.0.1:{t.api.port}/api/status", timeout=5) as r:
-        assert r.status == 200 and json.loads(r.read())["running"] is True
+        st = json.loads(r.read())
+        assert r.status == 200 and st["running"] is True and st["live"] == {"on": False, "text": "off"}
     t.api.stop.set(); t.api.join(5)
     assert not t.api.is_alive() and t.api.stats["up"] is False
     t.store.close()
