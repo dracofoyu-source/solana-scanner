@@ -48,8 +48,7 @@ class Tracker:
         self.api_port = api_port
         # the running list's DexScreener calls share the tracker's DexScreener budget (same bucket)
         self.running = RunningCache(dex_fetcher(http or Http(self.buckets, log=log)), clock=clock)
-        self.api = ApiThread(self.dir / "tracker.db", api_port, log=log, running=self.running,
-                             live_status=self.live_status)
+        self.api = self._api_thread()
         self.seq = itertools.count()
         self.start_threads = start_threads
         self.started = set()
@@ -70,11 +69,20 @@ class Tracker:
                 self._drop_live(f"not started ({type(e).__name__}: {str(e)[:200]})")
 
     def live_status(self):
-        """For /api/status (the Radar tab): is the live alerts part on, and its status words."""
+        """For /api/status (the Radar tab): is the live alerts part on, its status words, and how many ideas can
+        actually alert right now ("ideas"; 0 while it starts, when nothing is live, or when it is off)."""
         live = self.live
         if live is not None:
-            return {"on": live.state == "on", "text": live.status_text(self.clock())}
-        return {"on": False, "text": f"off: {self.live_off}" if self.live_off else "off"}
+            on = live.state == "on"
+            return {"on": on, "text": live.status_text(self.clock()), "ideas": self._live_ideas(live) if on else 0}
+        return {"on": False, "text": f"off: {self.live_off}" if self.live_off else "off", "ideas": 0}
+
+    @staticmethod
+    def _live_ideas(live):
+        tries = getattr(live, "tries", None)                # None until the runner has read the owner's ideas
+        if tries is None or getattr(tries, "status", None) != "live":
+            return 0
+        return len(getattr(tries, "tries", None) or ())
 
     def _drop_live(self, reason):
         """The live part is off for good (until a restart); the recording carries on."""
@@ -158,10 +166,15 @@ class Tracker:
         return True
 
     # ---------------------------------------------------------------- threads
+    def _api_thread(self):
+        """The first API thread and any revived one are built the same way (same running list, same live status)."""
+        return ApiThread(self.dir / "tracker.db", self.api_port, log=log, running=self.running,
+                         live_status=self.live_status)
+
     def _new_thread(self, name):
         old = getattr(self, name)
         if name == "api":
-            new = ApiThread(self.dir / "tracker.db", self.api_port, log=log, running=self.running)
+            new = self._api_thread()
             new.stats = old.stats
             return new
         if name == "worker":

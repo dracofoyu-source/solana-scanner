@@ -169,6 +169,15 @@ def build(alerts, live, freezes, migrated=None, now=None, fallback_sol_usd=None)
             "luck_limit": luck_limit, "proven_min": PROVEN_MIN}
 
 
+def _one_in(graded, runners):
+    """The N of '1 in N': one decimal below 100 (a whole N keeps no '.0'), whole numbers from 100 up. Rounded up, never
+    down, so 1 runner in 20.5 (or 20.04) never prints as '1 in 20' next to the bar's 'fewer than 1 runner in 20'."""
+    if graded < 100 * runners:
+        tenths = -(-10 * graded // runners)                 # whole-number maths: no float rounding at the edges
+        return f"{tenths // 10}.{tenths % 10}".removesuffix(".0")
+    return str(-(-graded // runners))
+
+
 def text(card):
     """One line for the morning report (live ideas only; the paper test is not real money)."""
     live = [c for c in card["ideas"] if c["live"]]
@@ -177,7 +186,7 @@ def text(card):
         return (f"Runner radar: {card['status']} -- no idea is live"
                 + (f" ({old} older alert(s) from ideas no longer live)." if old else ", no alerts."))
     g, r = card["graded_total"], card["runners_total"]
-    hit = f"1 in {round(g / r)}" if r else "none"
+    hit = f"1 in {_one_in(g, r)}" if r else "none"
     early = " -- too early to judge, each idea needs %d" % PROVEN_MIN if all(
         c["all"]["graded"] < PROVEN_MIN for c in live) else ""
     return (f"Runner radar: {card['status']} ({len(live)} idea(s) live; {card['alerts_today']} alert(s) today, "

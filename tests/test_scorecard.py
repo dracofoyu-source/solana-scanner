@@ -115,4 +115,18 @@ def test_load_from_files_and_text_line():
     assert line.startswith("Runner radar: Unproven (1 idea(s) live") and "runners 5 (1 in 6)" in line
 
 
+def test_one_in_n_never_rounds_past_the_bar():
+    def line(graded, runners):
+        card = build([], {"freeze": "F1", "tries": ["H10a@T2"]}, {})
+        card.update(graded_total=graded, runners_total=runners)
+        return text(card)
+    assert "runners 2 (1 in 20.5)" in line(41, 2)                     # was "1 in 20" next to "fewer than 1 in 20"
+    assert "runners 25 (1 in 20.1)" in line(501, 25)                  # 20.04: rounded up, never down to 20
+    assert "runners 3 (1 in 20)" in line(60, 3)                       # a whole number keeps no ".0"
+    assert "runners 3 (1 in 6.7)" in line(20, 3)
+    assert "runners 2 (1 in 99.5)" in line(199, 2)                    # just under 100: still one decimal
+    assert "runners 1 (1 in 250)" in line(250, 1) and "runners 2 (1 in 101)" in line(201, 2)   # 100 and up: whole
+    assert "runners 0 (none)" in line(30, 0)
+
+
 if __name__ == "__main__": run(globals())

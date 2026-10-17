@@ -44,7 +44,7 @@ def test_live_part_runs_in_the_main_loop():
     d, t = live_tracker(now)
     assert t.tick(now) is False and t.live.state == "on"
     assert "live=on (none: 0 live" in t.status_line()
-    assert t.live_status() == {"on": True, "text": t.live.status_text(now)}           # for /api/status (Radar tab)
+    assert t.live_status() == {"on": True, "text": t.live.status_text(now), "ideas": 0}   # for /api/status (Radar tab)
     t.store.add_coin({"mint": "m1", "created": now})                     # heard by the live part
     t.tick(now + 2)
     assert "m1" in t.live.lc.young
@@ -63,10 +63,36 @@ def test_a_broken_live_part_never_stops_the_tracker():
     assert t.tick(now + 2) is False                                       # the tracker carries on
     assert t.live.state.startswith("off: ValueError") and "live=off: ValueError" in t.status_line()
     assert t.live_status()["on"] is False and t.live_status()["text"].startswith("off: ValueError")
+    assert t.live_status()["ideas"] == 0                                 # off: nothing can alert
     t.store.add_coin({"mint": "m2", "created": now + 3})
     assert t.store.coin("m2") is not None and t.tick(now + 4) is False
     t.live.stop()
     t.store.close()
+
+
+def test_live_status_counts_only_ideas_that_can_alert():
+    from tracker.live_tries import LiveTries
+    now = 1792030000.0
+    d, t = mk(now, live=True)
+    assert t.live_status() == {"on": False, "text": "not started", "ideas": 0}       # built, not started yet
+    t.live.state, t.live.tries = "on", None                                         # starting: ideas not read yet
+    assert t.live_status()["ideas"] == 0
+    t.live.tries = LiveTries("live", "2 ideas live", "F1", tries=["a", "b"], not_live=["c"])
+    assert t.live_status() == {"on": True, "text": t.live.status_text(now), "ideas": 2}
+    t.live.tries = LiveTries("not_live", "none can run on time", "F1", not_live=["c"])
+    assert t.live_status()["ideas"] == 0
+    t.live.tries = LiveTries("refused", "No alerts: the freeze changed", "F1", tries=["a"])
+    assert t.live_status()["ideas"] == 0                                            # refused: nothing fires
+    t.live.tries = LiveTries("live", "1 idea live", "F1", tries=["a"])
+    t.live.state = "off: ValueError: bad row"                                       # switched off: nothing fires
+    assert t.live_status()["ideas"] == 0
+    t.live = None
+    t.live_off = "start failed (OSError: x)"
+    assert t.live_status() == {"on": False, "text": "off: start failed (OSError: x)", "ideas": 0}
+    d2, t2 = mk(now)                                                                # the live part not asked for
+    assert t2.live_status() == {"on": False, "text": "off", "ideas": 0}
+    t.store.close()
+    t2.store.close()
 
 
 def test_a_broken_alert_file_never_stops_the_tracker():
@@ -271,6 +297,24 @@ def test_dead_thread_is_revived():
     t.store.close()
 
 
+def test_a_revived_api_thread_keeps_the_live_status():
+    d, t = mk(1000.0)
+    t.start_thread("api")
+    assert wait_for(lambda: t.api.stats["up"])
+    old = t.api
+    old.stop.set(); old.join(5)
+    assert not old.is_alive()
+    t.check_threads()
+    new = t.api
+    assert new is not old and new.is_alive() and t.revived["api"] == 1
+    assert new.live_status == t.live_status and new.running is t.running and new.stats is old.stats
+    assert wait_for(lambda: new.stats["up"])
+    with urllib.request.urlopen(f"http://127.0.0.1:{new.port}/api/status", timeout=5) as r:
+        assert json.loads(r.read())["live"] == {"on": False, "text": "off", "ideas": 0}   # not missing after the revive
+    new.stop.set(); new.join(5)
+    t.store.close()
+
+
 
 def test_on_start_skips_old_schedule_ages():
     d, t = mk(5000.0)
@@ -298,7 +342,7 @@ def test_api_thread_serves_status():
     assert wait_for(lambda: t.api.stats["up"])
     with urllib.request.urlopen(f"http://127.0.0.1:{t.api.port}/api/status", timeout=5) as r:
         st = json.loads(r.read())
-        assert r.status == 200 and st["running"] is True and st["live"] == {"on": False, "text": "off"}
+        assert r.status == 200 and st["running"] is True and st["live"] == {"on": False, "text": "off", "ideas": 0}
     t.api.stop.set(); t.api.join(5)
     assert not t.api.is_alive() and t.api.stats["up"] is False
     t.store.close()

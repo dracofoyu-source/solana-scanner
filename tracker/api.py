@@ -1,7 +1,8 @@
 """Read-only local web service for the owner's browser extension (127.0.0.1 only, GET only, no CORS headers).
 
 GET /api/status            -> is the tracker recording, coins in the last hour / 24 h, last launch seen, and
-                              whether its live alerts part is on ("live": {"on", "text"})
+                              whether its live alerts part is on and how many ideas can alert
+                              ("live": {"on", "text", "ideas"})
 GET /api/coin/<mint>       -> what the tracker knows about one coin (or {"known": false})
 GET /api/alerts            -> the live alerts (newest first, ?limit=), with their reasons and 24 h grades
 GET /api/scorecard         -> the honest scorecard of the live ideas (?format=text: one line for reports); kept
@@ -280,7 +281,7 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
                         try:
                             out["live"] = live_status()
                         except Exception:  # noqa: BLE001 -- the status page must answer anyway
-                            out["live"] = {"on": False, "text": "unknown"}
+                            out["live"] = {"on": False, "text": "unknown", "ideas": 0}
                     return self._send(200, out)
                 if path == "/api/alerts":
                     limit = query.get("limit", "100")

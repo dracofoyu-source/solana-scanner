@@ -137,8 +137,9 @@ def test_scorecard_is_cached_briefly():
 
 def test_status_reports_the_live_part():
     d, db = fixture()
-    for live_status, want in ((lambda: {"on": True, "text": "on (ok: 1 live)"}, {"on": True, "text": "on (ok: 1 live)"}),
-                              (lambda: 1 / 0, {"on": False, "text": "unknown"})):
+    on = {"on": True, "text": "on (live: 1 live, 0 not live; alerts today 0 UTC)", "ideas": 1}
+    for live_status, want in ((lambda: on, on),
+                              (lambda: 1 / 0, {"on": False, "text": "unknown", "ideas": 0})):   # broken: nothing alerts
         srv = make_server(db, 0, clock=lambda: NOW, live_status=live_status)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
