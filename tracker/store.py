@@ -62,6 +62,7 @@ class Store:
                     self.db.execute("UPDATE coins SET peak_m5=last_m5")
         self.db.execute("CREATE INDEX IF NOT EXISTS coins_created ON coins(created)")
         self.buf = {}
+        self.listeners = []
         if self.meta_get("snaps_seeded") is None:
             # One pass over the done snapshots (a per-coin subquery took minutes on the live DB and stalled the
             # start-up); runs once, also when an earlier start added the column but was stopped mid-seeding.
@@ -80,12 +81,37 @@ class Store:
             self.db.execute("ROLLBACK")
             raise
 
+    # ------------------------------------------------------------------ live events (stage 3)
+    LIVE_KINDS = ("snapshots", "trades", "candles")           # day-file kinds the live part hears about
+
+    def listen(self, fn):
+        """Under the lock: write the day-file buffer out, add fn, and return now. Everything saved before now is in the
+        files (or the database); everything after reaches fn(kind, payload), in the order the store saw it."""
+        with self.lock:
+            self.flush()
+            self.listeners.append(fn)
+            return self.clock()
+
+    def unlisten(self, fn):
+        with self.lock:
+            if fn in self.listeners:
+                self.listeners.remove(fn)
+
+    def _emit(self, kind, payload):
+        for fn in list(self.listeners):
+            try:
+                fn(kind, payload)
+            except Exception:  # noqa: BLE001 -- a listener must never break recording
+                pass
+
     # ------------------------------------------------------------------ coins
     def add_coin(self, row):
         cols = [c for c in COIN_COLS if c in row]
         with self.lock:
             cur = self.db.execute(f"INSERT OR IGNORE INTO coins({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
                                   [row[c] for c in cols])
+            if cur.rowcount == 1 and self.listeners:
+                self._emit("launch", dict(row))
             return cur.rowcount == 1
 
     def coin(self, mint):
@@ -102,9 +128,15 @@ class Store:
                             [*fields.values(), mint])
 
     def mark_migrated(self, mint, ts):
+        """The FIRST migrate event sets the graduation time (a repeat, seen for old tokens, no longer moves it)."""
         with self.lock:
-            self.db.execute("UPDATE coins SET migrated=?, instant=CASE WHEN ?-created<=? THEN 1 ELSE instant END "
+            self.db.execute("UPDATE coins SET migrated=COALESCE(migrated, ?), "
+                            "instant=CASE WHEN migrated IS NULL AND ?-created<=? THEN 1 ELSE instant END "
                             "WHERE mint=?", (ts, ts, INSTANT_MIGRATE_S, mint))
+            if self.listeners:
+                c = self.coin(mint)
+                if c is not None and c["migrated"] == ts:
+                    self._emit("migrate", c)
 
     # ------------------------------------------------------------------ checkpoints
     def schedule(self, mint, kind, age_min, due, deadline=None):
@@ -137,6 +169,8 @@ class Store:
         with self.lock:
             self.db.execute("UPDATE checkpoints SET state=? WHERE mint=? AND kind=? AND age_min=?",
                             (state, mint, kind, age_min))
+            if kind == "trades" and self.listeners:
+                self._emit("settled", {"mint": mint, "age": age_min, "state": state})
 
     def skip_rest(self, mint, kind, after_age):
         with self.lock:
@@ -201,6 +235,8 @@ class Store:
         with self.lock:
             self.db.execute(f"INSERT OR REPLACE INTO grades(mint, moment, {','.join(cols)}) "
                             f"VALUES(?,?,{','.join('?' * len(cols))})", [mint, moment, *[g[c] for c in cols]])
+            if self.listeners:
+                self._emit("grade", {"mint": mint, "moment": moment, **g, "at": self.clock()})
 
     def add_pair(self, pair, mint, dex):
         with self.lock:
@@ -228,6 +264,8 @@ class Store:
         line = json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n"
         with self.lock:
             self.buf.setdefault(self.dir / kind / f"{day}.jsonl.gz", []).append(line)
+            if kind in self.LIVE_KINDS and self.listeners:
+                self._emit(kind, obj)
 
     def flush(self):
         with self.lock:

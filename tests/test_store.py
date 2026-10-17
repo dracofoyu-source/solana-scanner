@@ -224,4 +224,68 @@ def test_snaps_seeded_once_even_if_column_already_exists():
     s.close()
 
 
+def test_listen_flushes_then_hears_everything_after():
+    """listen() = flush the day files + add the listener + 'now', all under the lock: what came before is in the
+    files, what comes after reaches the listener -- nothing in between is lost or heard twice."""
+    d, s = mk(clock=lambda: 1792030000.0)
+    s.append("snapshots", {"mint": "early", "ts": 1.0})
+    heard = []
+    now = s.listen(lambda kind, x: heard.append((kind, x)))
+    assert now == 1792030000.0 and heard == []
+    day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+    with gzip.open(pathlib.Path(d.name) / "snapshots" / f"{day}.jsonl.gz", "rt", encoding="utf-8") as f:
+        assert [json.loads(l)["mint"] for l in f] == ["early"]        # flushed before listening
+    assert s.add_coin(coin("m1")) is True and s.add_coin(coin("m1")) is False   # a repeat create: no second launch
+    s.append("snapshots", {"mint": "m1", "ts": 2.0})
+    s.append("trades", {"mint": "m1", "age": 10, "fetched": 3.0, "new": []})
+    s.append("candles", {"mint": "m1", "interval": "5m", "fetched": 4.0, "candles": []})
+    s.append("events", {"ev": "create"})                                # not a live event
+    s.put_grade("m1", 2, {"runner": 1, "audit": 0})
+    s.finish("m1", "trades", 10, 3)
+    s.finish("m1", "dex", 2, 2)                                         # not a trade checkpoint
+    kinds = [k for k, _ in heard]
+    assert kinds == ["launch", "snapshots", "trades", "candles", "grade", "settled"], kinds
+    assert heard[0][1]["mint"] == "m1" and heard[4][1] == {"mint": "m1", "moment": 2, "runner": 1, "audit": 0,
+                                                           "at": 1792030000.0}
+    assert heard[5][1] == {"mint": "m1", "age": 10, "state": 3}
+    s.close()
+
+
+def test_first_graduation_stays():
+    """A second migrate event for the same coin (seen for old tokens) no longer moves its graduation time; only the
+    first one is announced."""
+    d, s = mk()
+    heard = []
+    s.listen(lambda kind, x: heard.append((kind, x)))
+    s.add_coin(coin("a", 100.0))
+    s.mark_migrated("a", 103.0)
+    s.mark_migrated("a", 900.0)
+    s.mark_migrated("unknown", 50.0)
+    c = s.coin("a")
+    assert c["migrated"] == 103.0 and c["instant"] == 1
+    migr = [x for k, x in heard if k == "migrate"]
+    assert len(migr) == 1 and migr[0]["migrated"] == 103.0 and migr[0]["instant"] == 1
+    s.close()
+
+
+def test_a_failing_listener_never_breaks_the_store():
+    d, s = mk()
+    s.listen(lambda kind, x: 1 / 0)
+    assert s.add_coin(coin("m1")) is True
+    s.append("snapshots", {"mint": "m1", "ts": 2.0})
+    assert s.coin("m1")["mint"] == "m1"
+    s.close()
+
+
+def test_unlisten():
+    d, s = mk()
+    heard = []
+    fn = lambda kind, x: heard.append(kind)                             # noqa: E731
+    s.listen(fn)
+    s.unlisten(fn)
+    s.add_coin(coin("m1"))
+    assert heard == []
+    s.close()
+
+
 if __name__ == "__main__": run(globals())
