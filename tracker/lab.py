@@ -7,6 +7,7 @@ check B (last 20%). Reads a dataset file only (tracker/dataset.py); writes only 
 import argparse
 import hashlib
 import json
+import platform
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from scipy.stats import binom
 
+from tracker import config
 from tracker.config import DATA_DIR
 from tracker.dataset import CLUE_COLUMNS, build_dataset
 from tracker.money import paper_trade
@@ -35,6 +37,12 @@ PERIODS = ("learn", "checkA", "checkB")
 MIN_LEARN_DAYS = 7
 COUNTED_LABELS = ("graded", "assumed_no")
 DAY = 86400
+
+
+def read_dataset(path):
+    """The dataset as the lab reads it -- exact floats ("round_trip"): pandas' fast parser rounds ~40% of values in the
+    last digit, so a frozen threshold could differ from the same value computed live and a tie could flip."""
+    return pd.read_csv(path, low_memory=False, float_precision="round_trip")
 
 
 def counted(df):
@@ -296,6 +304,7 @@ class FreezeMismatch(Exception):
 
 ROOT = Path(__file__).resolve().parents[1]
 CLUE_CODE = ("tracker/features.py", "tracker/context.py", "tracker/dataset.py")
+CLUE_CONSTANTS = ("EARLY_FAKE_SAMPLE_PCT", "GRADE_GIVE_UP_H", "TRADE_AGES_MIN", "TRADE_GATE_M5_TXNS")  # config the clues use
 RULES_CODE = ("tracker/lab.py", "tracker/money.py")          # the bar, the luck test, the money test
 H13_HOLD = 0.2           # H13 cut-offs are set on the last 20% of the learn period, which the models never saw
 MODEL_NAMES = ("lr", "gb")
@@ -320,7 +329,19 @@ def _code_sha256(files):
 
 
 def clue_code_sha256():
-    return _code_sha256(CLUE_CODE)
+    """The clue code files plus the config values they read (the busy gate, the download ages, the sample share, the
+    grade give-up time): changing any of them changes the rows."""
+    h = hashlib.sha256(_code_sha256(CLUE_CODE).encode())
+    h.update(json.dumps({k: getattr(config, k) for k in CLUE_CONSTANTS}, sort_keys=True).encode())
+    return h.hexdigest()
+
+
+def library_versions():
+    """Python and the libraries that read the dataset and run the models: a freeze is only valid with the same ones."""
+    import scipy
+    import sklearn
+    return {"python": platform.python_version(), "numpy": np.__version__, "pandas": pd.__version__,
+            "scikit-learn": sklearn.__version__, "scipy": scipy.__version__, "joblib": joblib.__version__}
 
 
 def rules_sha256():
@@ -375,7 +396,7 @@ def _with_scores(rows, moment, models):
 def learn(dataset_path, lab_dir, synthetic=False):
     """Fit every registered try on the learn period only and freeze it. Returns the freeze id."""
     dataset_path, lab_dir = Path(dataset_path), Path(lab_dir)
-    c = counted(pd.read_csv(dataset_path, low_memory=False))
+    c = counted(read_dataset(dataset_path))
     days = span_days(c)
     if not synthetic and days < MIN_LEARN_DAYS:
         raise NotEnoughData(f"only {days:.1f} days of usable coins so far; the lab needs at least {MIN_LEARN_DAYS} days "
@@ -415,7 +436,7 @@ def learn(dataset_path, lab_dir, synthetic=False):
               "tries": out, "dataset_path": str(dataset_path.resolve()), "dataset_sha256": _sha256_file(dataset_path),
               "clue_code_sha256": clue_code_sha256(), "rules_sha256": rules_sha256(), "model_sha256": model_sha,
               "h13_held_out_from": hold_from, "git_commit": _git_commit(), "synthetic": bool(synthetic),
-              "created": time.time()}
+              "versions": library_versions(), "created": time.time()}
     (fdir / "freeze.json").write_text(json.dumps(freeze, indent=1), encoding="utf-8")
     _write_learn_report(fdir, fid, freeze)
     _log(lab_dir, event="learn", freeze=fid, synthetic=bool(synthetic), dataset_sha256=freeze["dataset_sha256"],
@@ -450,6 +471,9 @@ def check(lab_dir, freeze_id):
     if fr["rules_sha256"] != rules_sha256():
         raise FreezeMismatch("the test rules (tracker/lab.py or tracker/money.py) changed since this freeze: run "
                              "`learn` again instead of checking an old freeze under new rules")
+    if fr.get("versions", library_versions()) != library_versions():
+        raise FreezeMismatch(f"Python or its libraries changed since this freeze ({fr['versions']} -> "
+                             f"{library_versions()}): run `learn` again")
     for name, sha in fr["model_sha256"].items():
         if not (fdir / name).exists() or _sha256_file(fdir / name) != sha:
             raise FreezeMismatch(f"the frozen model file {name} changed or is missing: run `learn` again")
@@ -460,7 +484,7 @@ def check(lab_dir, freeze_id):
     if not path.exists() or _sha256_file(path) != fr["dataset_sha256"]:
         raise FreezeMismatch("the dataset file changed since this freeze: a check must score exactly the data the "
                              "freeze was made from; run `learn` again on the new file")
-    c = counted(pd.read_csv(path, low_memory=False))
+    c = counted(read_dataset(path))
     parts = {p: period(c, tuple(fr["cuts"][p])).copy() for p in PERIODS}
     fallback = c["meta_sol_usd"].median()
     for p in ("checkA", "checkB"):
