@@ -89,6 +89,20 @@ class AlertBook:
                             "ON CONFLICT(day, try_id, kind) DO UPDATE SET n = n + excluded.n",
                             (self.day(ts if ts is not None else datetime.now(timezone.utc).timestamp()), try_id, kind, n))
 
+    def count_many(self, counts, ts=None):
+        """Many counters at once, in one transaction: {(try_id, kind): n}."""
+        day = self.day(ts if ts is not None else datetime.now(timezone.utc).timestamp())
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                self.db.executemany("INSERT INTO daily(day, try_id, kind, n) VALUES(?,?,?,?) "
+                                    "ON CONFLICT(day, try_id, kind) DO UPDATE SET n = n + excluded.n",
+                                    [(day, tid, kind, n) for (tid, kind), n in counts.items()])
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+
     def counts(self, since_day=None):
         with self.lock:
             rows = self.db.execute("SELECT day, try_id, kind, n FROM daily WHERE day >= ?", (since_day or "",)).fetchall()

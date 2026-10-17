@@ -19,7 +19,6 @@ from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job, is_
 from tracker.http import Http
 from tracker.jobs import Job, JobQueue, Worker
 from tracker.limiter import TokenBucket
-from tracker.scanner import LiveRunner
 from tracker.snapshots import Snapshotter
 from tracker.store import Store
 from tracker.trades import trade_job
@@ -58,8 +57,26 @@ class Tracker:
         self.last_tick = None
         self.last_flush = self.last_hb = self.last_status = now
         self.last_prune = 0.0                               # prune once right after start, then daily
-        # stage 3: live rows + the owner's chosen ideas -> alerts (data/v1/alerts.db); never stops the recording
-        self.live = LiveRunner(self.store, self.dir, self.dir.parent / "lab", log=log) if live else None
+        # stage 3: live rows + the owner's chosen ideas -> alerts (data/v1/alerts.db). It must never stop the
+        # recording: its heavy libraries load only when it is on, and any failure just switches it off.
+        self.live, self.live_off = None, None
+        if live:
+            try:
+                from tracker.scanner import LiveRunner      # pandas / scikit-learn: only when the live part is on
+                self.live = LiveRunner(self.store, self.dir, self.dir.parent / "lab", log=log)
+            except Exception as e:  # noqa: BLE001
+                self._drop_live(f"not started ({type(e).__name__}: {str(e)[:200]})")
+
+    def _drop_live(self, reason):
+        """The live part is off for good (until a restart); the recording carries on."""
+        live, self.live = self.live, None
+        self.live_off = reason
+        if live is not None:
+            try:
+                self.store.unlisten(live._hear)
+            except Exception:  # noqa: BLE001
+                pass
+        log(f"live: switched off -- {reason} (the tracker keeps recording)")
 
     # ---------------------------------------------------------------- scheduling
     @staticmethod
@@ -163,7 +180,8 @@ class Tracker:
         grades = f"grade_backlog={n}" + (f" (oldest {(self.clock() - oldest) / 60:.0f} min)" if n else "")
         revived = f" revived={dict(self.revived)}" if self.revived else ""
         revived += f" api={'up' if self.api.stats['up'] else 'down'}"
-        live = f" live={self.live.status_text(self.clock())}" if self.live else ""
+        live = f" live={self.live.status_text(self.clock())}" if self.live else \
+            (f" live=off: {self.live_off}" if self.live_off else "")
         line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} pump={dict(pump)}{revived} "
                 f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
                 f"{grades} free_gb={free:.1f}{live}")
@@ -188,7 +206,10 @@ class Tracker:
         except Exception as e:  # noqa: BLE001 -- keep running; the next pass retries
             log(f"main loop error {type(e).__name__}: {str(e)[:200]}")
         if self.live:
-            self.live.tick(now)                             # catches its own errors: it switches itself off
+            try:
+                self.live.tick(now)                         # catches its own errors; this is the last safety net
+            except Exception as e:  # noqa: BLE001
+                self._drop_live(f"{type(e).__name__}: {str(e)[:200]}")
         if (self.dir / "STOP").exists():
             for t in (self.feed, self.snapshotter, self.worker, self.api):  # stop writers first, then flush + close
                 t.stop.set()
@@ -213,10 +234,16 @@ class Tracker:
         if self.start_threads:
             for name in ("feed", "snapshotter", "worker", "api"):
                 self.start_thread(name)
-        if self.live:
-            self.live.start()                               # rebuilds in the background; recording isn't held up
+        self.start_live()
         while not self.tick(self.clock()):
             time.sleep(2)
+
+    def start_live(self):
+        if self.live:
+            try:
+                self.live.start()                           # rebuilds in the background; recording isn't held up
+            except Exception as e:  # noqa: BLE001
+                self._drop_live(f"start failed ({type(e).__name__}: {str(e)[:200]})")
 
 
 if __name__ == "__main__":

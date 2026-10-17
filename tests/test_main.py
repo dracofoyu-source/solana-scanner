@@ -67,6 +67,35 @@ def test_a_broken_live_part_never_stops_the_tracker():
     t.store.close()
 
 
+def test_a_broken_alert_file_never_stops_the_tracker():
+    now = 1792030000.0
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    (pathlib.Path(d.name) / "alerts.db").write_bytes(b"this is not a database " * 200)
+    t = Tracker(data_dir=pathlib.Path(d.name), clock=lambda: now, http=NoHttp(), start_threads=False, api_port=0,
+                live=True)                                          # building it never opens the file
+    t.start_live()
+    assert t.live.state.startswith("off: start failed") and t.store.listeners == []
+    assert t.tick(now) is False and "live=off: start failed" in t.status_line()
+    t.store.close()
+
+
+def test_a_start_or_tick_that_raises_drops_only_the_live_part():
+    now = 1792030000.0
+    d, t = mk(now, live=True)
+
+    def boom(*a, **k):
+        raise OSError("disk says no")
+    t.live.start = boom
+    t.start_live()
+    assert t.live is None and "live=off: start failed (OSError" in t.status_line()
+    assert t.tick(now) is False
+    d2, t2 = live_tracker(now)
+    t2.live.tick = boom
+    assert t2.tick(now) is False and t2.live is None and "live=off: OSError" in t2.status_line()
+    t.store.close()
+    t2.store.close()
+
+
 def test_stop_file_with_the_live_part():
     now = 1792030000.0
     d, t = live_tracker(now)

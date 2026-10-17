@@ -242,12 +242,25 @@ def test_listen_flushes_then_hears_everything_after():
     s.append("events", {"ev": "create"})                                # not a live event
     s.put_grade("m1", 2, {"runner": 1, "audit": 0})
     s.finish("m1", "trades", 10, 3)
-    s.finish("m1", "dex", 2, 2)                                         # not a trade checkpoint
+    s.finish("m1", "dex", 2, 2)
+    s.finish("m1", "grade5m", 1530, 2)                                  # not a live checkpoint
     kinds = [k for k, _ in heard]
-    assert kinds == ["launch", "snapshots", "trades", "candles", "grade", "settled"], kinds
+    assert kinds == ["launch", "snapshots", "trades", "candles", "grade", "settled", "settled"], kinds
     assert heard[0][1]["mint"] == "m1" and heard[4][1] == {"mint": "m1", "moment": 2, "runner": 1, "audit": 0,
                                                            "at": 1792030000.0}
-    assert heard[5][1] == {"mint": "m1", "age": 10, "state": 3}
+    assert heard[5][1] == {"mint": "m1", "kind": "trades", "age": 10, "state": 3}
+    assert heard[6][1] == {"mint": "m1", "kind": "dex", "age": 2, "state": 2}
+    s.close()
+
+
+def test_stale_snapshots_dropped_are_announced():
+    d, s = mk()
+    for a in (1, 2):
+        s.schedule("m1", "dex", a, 100.0 + 60 * a)
+    heard = []
+    s.listen(lambda kind, x: heard.append(x))
+    assert s.drop_stale("dex", 10_000.0, 60, 0.5) == 2
+    assert sorted((x["age"], x["state"], x["kind"]) for x in heard) == [(1, 4, "dex"), (2, 4, "dex")]
     s.close()
 
 

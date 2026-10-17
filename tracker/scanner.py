@@ -13,14 +13,16 @@ import json
 import queue
 import re
 import sqlite3
+import sys
 import threading
+import time
 from pathlib import Path
 from urllib.parse import quote
 
 from tracker.alerts import AlertBook
 from tracker.config import GRADE_GIVE_UP_H
 from tracker.dataset import _files, _inflate, _next_member
-from tracker.live_context import TEN, TEN_FALLBACK_S, LiveContext, _day, _next_day, wallet_lookup
+from tracker.live_context import SNAP_WAIT_S, TEN, TEN_FALLBACK_S, LiveContext, _day, _next_day, wallet_lookup
 from tracker.live_tries import LIVE_FILE, LiveTries
 
 # An alert later than this after its moment T is not the situation the lab tested (its paper test buys a minute after
@@ -30,8 +32,26 @@ LIVE_MAX_LATE_S = {2: 90, 5: 90, 10: 300}
 TRIES_RECHECK_S = 300             # live.json is re-read when it changes, and re-verified this often anyway
 PRUNE_EVERY_S = 600
 COUNTS_EVERY_S = 60
-EVENT_BACKLOG_MAX = 200_000       # a live part that can't keep up switches off instead of eating memory
+EVENT_BACKLOG_MAX = 50_000        # ~10+ minutes of events: a live part that can't keep up switches off instead
 _MOMENT = re.compile(r"@T(\d+)")
+# The start-up rebuild parses ~100 MB of JSON in a background thread. Python lets one thread run at a time, and the
+# recorder's database work hands the interpreter back and forth hundreds of times per download -- so while the rebuild
+# runs it gets short, frequent turns (switch interval) and the rebuild rests 2 ms after every 10 ms of work.
+REBUILD_SWITCH_S, PACE_WORK_S, PACE_REST_S = 0.0005, 0.010, 0.002
+
+
+class Pacer:
+    """Called between units of heavy work: rests now and then so other threads (the recorder) keep their pace."""
+    def __init__(self, work_s=PACE_WORK_S, rest_s=PACE_REST_S):
+        self.work_s, self.rest_s = work_s, rest_s
+        self.since = time.perf_counter()
+        self.rested = 0
+
+    def __call__(self):
+        if time.perf_counter() - self.since >= self.work_s:
+            time.sleep(self.rest_s)
+            self.rested += 1
+            self.since = time.perf_counter()
 
 
 def _ro(db_path):
@@ -86,7 +106,7 @@ class LiveRunner:
         self.store, self.dir, self.lab_dir, self.log = store, Path(data_dir), Path(lab_dir), log
         self.trade_feed = trade_feed
         self.load_tries = tries_loader or (lambda lab_dir, trade_feed: LiveTries.load(lab_dir, trade_feed=trade_feed))
-        self.book = alert_book or AlertBook(self.dir / "alerts.db")
+        self.book = alert_book                              # opened at start(): nothing here touches the disk
         self.events = collections.deque()
         self.state = "not started"
         self.lc = None
@@ -102,8 +122,15 @@ class LiveRunner:
 
     # ---------------------------------------------------------------- start / stop
     def start(self, background=True):
-        """Listen to the store (it flushes its files first), then rebuild what was known at that moment."""
-        now = self.store.listen(self._hear)
+        """Listen to the store (it flushes its files first), then rebuild what was known at that moment. Never raises:
+        a failure switches the live part off."""
+        try:
+            if self.book is None:
+                self.book = AlertBook(self.dir / "alerts.db")
+            now = self.store.listen(self._hear)
+        except Exception as e:  # noqa: BLE001
+            self._off(f"start failed ({type(e).__name__}: {str(e)[:200]})")
+            return None
         self.state = "starting"
         threading.Thread(target=self._runner_loader, daemon=True, name="live-runners").start()
         if background:
@@ -114,6 +141,8 @@ class LiveRunner:
 
     def stop(self):
         self.store.unlisten(self._hear)
+        if self.book is None:
+            return
         try:
             self._flush_counts()
         finally:
@@ -123,34 +152,55 @@ class LiveRunner:
         self.events.append((kind, payload))                 # called under the store's lock: queue only
 
     def _rebuild(self, now):
+        old = sys.getswitchinterval()
+        sys.setswitchinterval(REBUILD_SWITCH_S)
         try:
+            trades_done, dex_done = self._settled_young(now)
             lc, report = LiveContext.rebuild(self.dir, now, wallet_id=wallet_lookup(self.dir / "tracker.db"),
-                                             settled=self._settled_young(now))
+                                             settled=trades_done, settled_dex=dex_done, pace=Pacer())
             self._ready = (lc, report)
         except Exception as e:  # noqa: BLE001
             self._failed = f"start-up failed ({type(e).__name__}: {str(e)[:200]})"
+        finally:
+            sys.setswitchinterval(old)
 
     def _settled_young(self, now):
+        """Young coins' finished checkpoints, from the database: ({mint} whose 10-minute trade checkpoint is done,
+        {mint: {snapshot ages done}})."""
         db = _ro(self.dir / "tracker.db")
         try:
-            return {r[0] for r in db.execute(
-                "SELECT k.mint FROM checkpoints k JOIN coins c ON c.mint = k.mint WHERE k.kind = 'trades' AND "
-                "k.age_min = ? AND k.state IN (2, 3, 4) AND c.created >= ?", (TEN, now - TEN_FALLBACK_S - 300))}
+            rows = db.execute("SELECT k.mint, k.kind, k.age_min FROM checkpoints k JOIN coins c ON c.mint = k.mint "
+                              "WHERE k.state IN (2, 3, 4) AND k.kind IN ('trades', 'dex') AND c.created >= ?",
+                              (now - TEN_FALLBACK_S - 300,)).fetchall()
         finally:
             db.close()
+        trades = {m for m, kind, age in rows if kind == "trades" and age == TEN}
+        dex = collections.defaultdict(set)
+        for m, kind, age in rows:
+            if kind == "dex":
+                dex[m].add(age)
+        return trades, dict(dex)
 
     def _off(self, reason):
         self.state = f"off: {reason}"
-        self.store.unlisten(self._hear)
         self.events.clear()
         self.lc = None
-        self.log(f"live: switched off -- {reason} (the tracker keeps recording)")
+        try:
+            self.store.unlisten(self._hear)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.log(f"live: switched off -- {reason} (the tracker keeps recording)")
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------------------------------------------------------- the main-loop step
     def tick(self, now):
         if self.state in ("not started",) or self.state.startswith("off"):
             return
         try:
+            if len(self.events) > EVENT_BACKLOG_MAX:
+                return self._off(f"fell behind ({len(self.events)} events waiting)")
             if self.lc is None:
                 if self._failed:
                     return self._off(self._failed)
@@ -159,8 +209,6 @@ class LiveRunner:
                 (self.lc, report), self._ready = self._ready, None
                 self.state = "on"
                 self.log(f"live: on -- {report}")
-            if len(self.events) > EVENT_BACKLOG_MAX:
-                return self._off(f"fell behind ({len(self.events)} events waiting)")
             self._drain()
             self._check_tries(now)
             rows = self.lc.due(now)
@@ -188,7 +236,10 @@ class LiveRunner:
             elif kind == "trades":
                 lc.download(x)
             elif kind == "settled":
-                lc.settled(x["mint"], x["age"])
+                if x.get("kind") == "dex":
+                    lc.dex_settled(x["mint"], x["age"], x["state"])
+                elif x["state"] in (2, 3, 4):
+                    lc.settled(x["mint"], x["age"])
             elif kind == "candles":
                 t = x.get("fetched")
                 if x.get("interval") == "5m" and x.get("mint") and isinstance(t, (int, float)):
@@ -248,10 +299,11 @@ class LiveRunner:
             if r.mint in self.lc.old or r.row.get("instant") == 1:
                 self.counts[("all", "excluded")] += 1         # old tokens and instant coins: never tested, never alerted
                 continue
-            if r.scored_at - r.due > LIVE_MAX_LATE_S[r.moment]:
+            why = "late" if r.scored_at - r.due > LIVE_MAX_LATE_S[r.moment] else None if r.complete else "incomplete"
+            if why:                                           # late, or a snapshot / download that should be in it isn't
                 for t in tries.tries:                        # only rows the idea could have fired on
                     if t.moment == r.moment and (t.idea.group == "all" or r.row.get("busy_by_t") == 1):
-                        self.counts[(t.try_id, "late")] += 1
+                        self.counts[(t.try_id, why)] += 1
                 continue
             fresh.append(r)
         for tid, _ in tries.not_live:                        # not-live ideas are trade ideas: busy coins only
@@ -280,8 +332,8 @@ class LiveRunner:
 
     def _flush_counts(self, now=None):
         counts, self.counts = self.counts, collections.Counter()
-        for (tid, kind), n in counts.items():
-            self.book.count(tid, kind, n, ts=now)
+        if counts:
+            self.book.count_many(counts, ts=now)              # one transaction, not one disk sync per counter
         if now is not None:
             self._counted = now
 

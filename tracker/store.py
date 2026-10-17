@@ -155,9 +155,15 @@ class Store:
 
     def drop_stale(self, kind, now, min_late_s, frac):
         """Pending checkpoints later than max(min_late_s, frac x their age) are dropped (state 4)."""
+        where = "kind=? AND state=0 AND due < ? - MAX(?, age_min*60*?)"
+        args = (kind, now, min_late_s, frac)
         with self.lock:
-            return self.db.execute("UPDATE checkpoints SET state=4 WHERE kind=? AND state=0 AND due < ? - MAX(?, age_min*60*?)",
-                                   (kind, now, min_late_s, frac)).rowcount
+            gone = self.db.execute(f"SELECT mint, age_min FROM checkpoints WHERE {where}", args).fetchall() \
+                if self.listeners else ()
+            n = self.db.execute(f"UPDATE checkpoints SET state=4 WHERE {where}", args).rowcount
+            for mint, age in gone:
+                self._emit("settled", {"mint": mint, "kind": kind, "age": age, "state": 4})
+            return n
 
     def peek_due(self, kind, now):
         with self.lock:
@@ -169,8 +175,8 @@ class Store:
         with self.lock:
             self.db.execute("UPDATE checkpoints SET state=? WHERE mint=? AND kind=? AND age_min=?",
                             (state, mint, kind, age_min))
-            if kind == "trades" and self.listeners:
-                self._emit("settled", {"mint": mint, "age": age_min, "state": state})
+            if kind in ("trades", "dex") and self.listeners:
+                self._emit("settled", {"mint": mint, "kind": kind, "age": age_min, "state": state})
 
     def skip_rest(self, mint, kind, after_age):
         with self.lock:
