@@ -1,5 +1,6 @@
-// Toolbar pop-up, same Candle card: tracker status + "Running now" (biggest 1-hour rise -- already moving,
-// not a prediction) with each coin's contract address and a copy button.
+// Toolbar pop-up, same Candle card: tracker status, the live "Alerts" (stage 3: latest 5 with their 24 h grades and
+// the scorecard's verdict; opening the pop-up clears the badge number) + "Running now" (biggest 1-hour rise --
+// already moving, not a prediction) with each coin's contract address and a copy button.
 (() => {
   const style = document.createElement("style");
   style.textContent = CARD_CSS.replace(":host { all: initial !important; }", "");
@@ -62,6 +63,32 @@
     return sec;
   }
 
+  function alertsSection(m) {
+    const sec = rtEl("div", "run");
+    const head = rtEl("div", "runhead");
+    head.append(rtEl("span", "h", "Alerts"), rtEl("span", "side", m.status || ""));
+    sec.append(head);
+    if (m.state === "loading") sec.append(rtEl("div", "note", "Checking alerts…"));
+    if (m.state === "down") sec.append(rtEl("div", "note", "Alerts unavailable (an older tracker, or busy)"));
+    if (m.state === "empty") sec.append(rtEl("div", "note", m.message));
+    if (m.state === "ok") {
+      for (const r of m.rows) {
+        const row = rtEl("div", "row");
+        const top = rtEl("div", "rtop");
+        top.append(rtEl("span", "rt", r.title), rtEl("span", `chg ${r.grade.tone}`, r.grade.text));
+        const ca = rtEl("div", "rca");
+        const btn = rtEl("button", "btn", "Copy CA");
+        btn.addEventListener("click", () => copy(r.mint, btn));
+        ca.append(btn, link(r.pump, "pump.fun"), link(r.gmgn, "GMGN"));
+        row.append(top, rtEl("div", "rsub muted", r.sub), ca);
+        sec.append(row);
+      }
+    }
+    if (m.note) sec.append(rtEl("div", "note", m.note));
+    return sec;
+  }
+
+  let alerts = null;
   function draw(s, running) {
     const body = rtEl("div", "body");
     if (s.running) {
@@ -69,8 +96,9 @@
     } else {
       body.append(rtEl("div", "msg bad", "The tracker isn't running"), rtEl("div", "note", s.hint));
     }
-    body.append(rtEl("div", "note", "Watch-only: it never trades. No predictions yet."));
+    body.append(rtEl("div", "note", "Watch-only: it never trades."));
     const parts = [rtHead(s.running ? "Recording" : "Not recording", s.running ? "good" : "bad"), body];
+    if (s.running && alerts) parts.push(alertsSection(alerts));
     if (s.running && running) parts.push(runningSection(running));
     card.replaceChildren(...parts);
   }
@@ -78,12 +106,20 @@
   chrome.runtime.sendMessage({ type: "status" }, (resp) => {
     if (chrome.runtime.lastError) resp = { ok: false };
     const s = statusModel(resp);
-    draw(s, s.running ? { state: "loading" } : null);
+    let run = s.running ? { state: "loading" } : null;
+    alerts = s.running ? { state: "loading" } : null;
+    draw(s, run);
     if (!s.running) return;
+    chrome.runtime.sendMessage({ type: "alerts" }, (a) => {
+      if (chrome.runtime.lastError || !a) a = { alerts: { ok: false } };
+      alerts = alertsModel(a.alerts, a.card, Date.now() / 1000);
+      draw(s, run);
+    });
     chrome.runtime.sendMessage({ type: "running" }, (r) => {
       if (chrome.runtime.lastError) r = { ok: false };
       const m = runningModel(r);
-      draw(s, m.state === "down" ? { state: "error", message: "Prices unavailable right now" } : m);
+      run = m.state === "down" ? { state: "error", message: "Prices unavailable right now" } : m;
+      draw(s, run);
     });
   });
 })();
