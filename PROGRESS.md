@@ -159,12 +159,23 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   (owner: "point the honeypot at #mr-beast and restart"): config.json `"honeypot": "mr-beast"`, restarted, log
   "honeypot on in #mr-beast" (old warning kept, not reposted). Rename it again -> change config.json too. Note: tests/test_discord_safety.py
   needs tests/data/*.json, which `.gitignore`'s `data/` hides from git (copy in .worktrees/discord-cards/tests/data).
-- **Renamed channels keep working -- BUILT 16 Oct, NOT merged (branch `channel-ids`, 73fa501, worktree
-  .worktrees/channel-ids; waits for the owner's OK to merge + restart the dry run):** the first time a config.json name
+- **Renamed channels keep working -- MERGED 16 Oct 21:43 (9720f3b; owner: "Merge it, no restart"), LIVE since the dry
+  run restart 21:48 (owner, asked twice: "Merge + restart dry run" / "Yes, restart now").** All 7 channel ids saved at
+  that start (honeypot = `channel:mr-beast` -> 1556078955172331665); log clean, bot.err empty. The first time a config.json name
   matches, the channel id is remembered (state.db kv `channel:<name>`); later, a renamed channel is still used and the
   log says "#old was renamed to #new -- still using it; update ... in config.json" (checklist `=renamed`). A name match
   always wins; a deleted channel or a never-matched name -> feature OFF + "SETUP PROBLEM" line. Covers all 7 channel
-  settings incl. verify.channel. 7 new tests; all 13 Discord test files pass (111). Roles are still found by name only.
+  settings incl. verify.channel. 7 new tests; all 13 Discord test files pass (111). Roles: see the next line.
+- **Renamed roles keep working -- BUILT 16 Oct ~21:50, NOT merged (branch `role-ids`, 6b3c65f, worktree
+  .worktrees/role-ids; waits for the owner's OK to merge + restart the dry run):** same idea as the channels, for
+  premium_role, exempt_roles (OWNER, MODERATOR) and verify.role: the first time a config.json role name matches, its id
+  is remembered (state.db kv `role:<name>`, all ids if several share the name); later a renamed role is still used --
+  mods stay exempt (also when renamed while the bot runs), the ✅ gate stays on -- and the log says "role 'X' was
+  renamed to 'Y' -- still using it; in config.json change ..."; checklist adds "roles premium=ok, MODERATOR=ok, ...".
+  A name match always wins; a deleted role or a never-matched name -> "SETUP PROBLEM" line (mods NOT exempt / gate
+  OFF, as before). Gate safety unchanged (admin-like roles, 2 roles sharing the name -- also after a rename) plus it now
+  refuses the Premium / exempt roles by id, so renaming Premium to "member" can't hand it out. 10 new tests; all 13
+  Discord test files pass (121). The 21:48 log shows every role name matches today, so the first start just saves ids.
 - **Still to do for going live:** owner's OK to switch from dry run to live (`stop_discord.ps1`, then
   `start_discord.ps1` without -TestChannel): cards to 🗣️callouts, scans in #coin-scan, the CA guard everywhere.
 
