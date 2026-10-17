@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from tracker.alerts import ALERT_COLS, GRADE_COLS
 from tracker.config import API_RETRY_S, DEX_URL
 
 # "Running now" (owner, 15 Oct): biggest 1-hour rise among today's busy coins, fresh DexScreener prices.
@@ -66,6 +67,8 @@ def _ro(db_path):
 
 
 ALERTS_MAX = 500
+# every column but the clue row (the biggest by far, never sent): the extension asks for up to 500 every 30 s
+ALERT_LIST_COLS = ", ".join(("id",) + tuple(c for c in ALERT_COLS if c != "row") + GRADE_COLS)
 
 
 def alerts_info(db_path, limit=100):
@@ -75,7 +78,7 @@ def alerts_info(db_path, limit=100):
         return {"alerts": []}
     db = _ro(data_dir / "alerts.db")
     try:
-        rows = [dict(r) for r in db.execute("SELECT * FROM alerts ORDER BY alert_ts DESC, id DESC LIMIT ?",
+        rows = [dict(r) for r in db.execute(f"SELECT {ALERT_LIST_COLS} FROM alerts ORDER BY alert_ts DESC, id DESC LIMIT ?",
                                             (max(1, min(int(limit), ALERTS_MAX)),))]
     finally:
         db.close()
@@ -90,7 +93,6 @@ def alerts_info(db_path, limit=100):
             db.close()
     for r in rows:
         r["reasons"] = json.loads(r.get("reasons") or "[]")
-        r.pop("row", None)                                    # the full clue row stays in the book
         r["name"], r["symbol"] = names.get(r["mint"], (None, None))
         r["age_at_alert_s"] = round(r["alert_ts"] - r["created"], 1)
     return {"alerts": rows}

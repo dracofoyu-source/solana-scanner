@@ -129,7 +129,7 @@ an honest scorecard. If nothing passed the bar, there are no alerts and every sc
    would make the luck test track market changes (review M3); "not alertable" alerts are counted and shown, not judged.
 6. **API.** `/api/alerts` (recent + today's, with grades), `/api/scorecard` and `/api/scorecard?format=text` (one line
    for the morning report). Same Host / read-only rules as today. *17 Oct:* the scorecard is kept 30 s; odd inputs and
-   damaged lab files get an answer (500, never a dropped connection); `/api/status` adds `"live": {"on", "text"}` for
+   damaged lab files get an answer (500, never a dropped connection); `/api/status` adds `"live": {"on", "ideas", "text"}` for
    the Radar tab.
 7. **Candle dashboard "Runner radar"** (bot repo, own worktree, test copy on 8797, ships with the owner's OK by
    restarting only dashboard.py): status line; today's alerts (coin, age at alert, which idea, 3 reasons, price at

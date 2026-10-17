@@ -120,7 +120,7 @@ def test_one_in_n_never_rounds_past_the_bar():
         card = build([], {"freeze": "F1", "tries": ["H10a@T2"]}, {})
         card.update(graded_total=graded, runners_total=runners)
         return text(card)
-    assert "runners 2 (1 in 20.5)" in line(41, 2)                     # was "1 in 20" next to "fewer than 1 in 20"
+    assert "runners 2 (1 in 20.5)" in line(41, 2)                     # was "1 in 20" next to "fewer than 1 runner in 20"
     assert "runners 25 (1 in 20.1)" in line(501, 25)                  # 20.04: rounded up, never down to 20
     assert "runners 3 (1 in 20)" in line(60, 3)                       # a whole number keeps no ".0"
     assert "runners 3 (1 in 6.7)" in line(20, 3)

@@ -89,6 +89,7 @@ def test_alerts_and_scorecard_endpoints():
         assert a["name"] == "Goose" and a["symbol"] == "GOOSE" and a["reasons"] == ["No other coin with this name in "
                                                                                     "the last hour"]
         assert a["age_at_alert_s"] == 122.0 and a["runner"] is None and "row" not in a
+        assert a["try_id"] == "H10a@T2" and a["freeze_id"] == "F1" and a["sol_usd"] == 150.0 and "graded_ts" in a
         code, _, card = get(f"{base}/api/scorecard")
         assert code == 200 and card["status"] == "Unproven" and card["alerts_today"] in (0, 1)
         code, _, line = get(f"{base}/api/scorecard?format=text")
