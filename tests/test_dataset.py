@@ -6,8 +6,13 @@ import tempfile
 from datetime import datetime, timezone
 import pandas as pd
 from tests._t import run
-from tracker.dataset import CLUE_COLUMNS, COLUMNS, _read, build_dataset, grade_times, load_snaps, load_trades, seen_times
-from tracker.features import clues
+import copy
+import tracker.dataset as ds
+from tracker.config import GRADE_GIVE_UP_H
+from tracker.context import Context
+from tracker.dataset import (CLUE_COLUMNS, COLUMNS, _read, build_dataset, coin_basis, feed_runner, grade_times, load_snaps,
+                             load_trades, row_for, seen_times, trade_gate)
+from tracker.features import SNAP_KEYS, TRADE_KEYS, clues
 from tracker.store import Store
 
 DAY0 = datetime(2026, 10, 16, tzinfo=timezone.utc).timestamp()      # after the 15 Oct trade-schedule change (era v2)
@@ -282,6 +287,103 @@ def test_odd_snapshot_shapes_dont_stop_the_build():
     build_dataset(root, out, DAY0, NOW, now=NOW)                      # no crash
     df = pd.read_csv(out)
     assert (df["mint"] == mint("Q")).any()
+
+
+def _same(csv_value, value):
+    return (value is None and pd.isna(csv_value)) or csv_value == value
+
+
+def test_row_for_reproduces_every_batch_row():
+    """Live alerts build rows with row_for alone: given the batch's inputs it must give back every column the batch
+    wrote except the labels (mint/created/moment, labels, money, meta_why)."""
+    seen = {}
+
+    class Recording(Context):
+        def at(self, coin):
+            known = super().at(coin)
+            seen[coin["mint"]] = (dict(coin), copy.deepcopy(known))   # its sets are live views: keep a copy
+            return known
+
+    real, ds.Context = ds.Context, Recording
+    try:
+        d, summary, df, row = built()
+    finally:
+        ds.Context = real
+    root = pathlib.Path(d.name)
+    df = pd.read_csv(root / "lab" / "ds.csv.gz", float_precision="round_trip")   # exact floats, not pandas' fast ones
+    trades, meta = load_trades(root, set(seen))
+    snaps = load_snaps(root, set(seen))
+    batch_only = {"mint", "created", "moment", "label_status", "runner", "peak_x", "mins_to_10x", "coarse", "meta_why",
+                  "meta_entry_sol", "meta_p24_x", "meta_migrated_s"}
+    checked = quiet = 0
+    for m, (coin, known) in seen.items():
+        basis = coin_basis(coin, meta.get(m, {}).get("fetches", []), snaps.get(m, []))
+        for moment in (2, 5, 10):
+            r = row_for(coin, trades.get(m), snaps.get(m, []), known, moment, basis)
+            got = df[(df["mint"] == m) & (df["moment"] == moment)]
+            if r is None:
+                quiet += 1
+                assert got.empty, (m, moment)
+                continue
+            assert set(r) == set(COLUMNS) - batch_only
+            for k, v in r.items():
+                assert _same(got.iloc[0][k], v), (m[:1], moment, k, got.iloc[0][k], v)
+            checked += 1
+    assert checked == len(df) and quiet == summary["quiet_skipped"]
+
+
+def test_row_for_live_10_minute_download():
+    """Free live mode at 10 min: the real download records give the same trade clues the lab used."""
+    d, root = fixture()
+    trades, meta = load_trades(root, {mint("R")})
+    snaps = load_snaps(root, {mint("R")})
+    coin = {"mint": mint("R"), "created": DAY0 + 3600, "creator": "CR", "creator_wallet": 1, "sol_amount": 1.0}
+    first = [f for f in meta[mint("R")]["fetches"] if f[2] == 10]               # only the 10-minute grab exists yet
+    basis = coin_basis(coin, first, snaps[mint("R")])
+    r10 = row_for(coin, trades[mint("R")], snaps[mint("R")], {}, 10, basis)
+    assert r10["n_trades"] == 3 and r10["meta_trades_ok"] == 1 and r10["meta_weight"] == 1
+    assert trade_gate(coin, snaps[mint("R")], 10, basis) == (True, True, True)
+
+
+def test_row_for_live_before_any_download():
+    """At 2 or 5 min free live mode has no trades: the row keeps its snapshot clues and has no trade clues."""
+    d, root = fixture()
+    snaps = load_snaps(root, {mint("R")})[mint("R")]
+    coin = {"mint": mint("R"), "created": DAY0 + 3600, "creator": "CR", "sol_amount": 1.0}
+    basis = coin_basis(coin, [], snaps)
+    r2 = row_for(coin, None, snaps, {}, 2, basis)
+    assert all(r2[k] is None for k in TRADE_KEYS) and r2["m5_txns"] == 41 and r2["busy_by_t"] == 1
+    assert r2["meta_trades_ok"] is None                                         # no download: not in the trade group
+    assert row_for(coin, None, [], {}, 2, basis) is None                         # nothing seen by T: no row at all
+    assert row_for(coin, None, None, {}, 2, coin_basis(coin, [], None)) is None
+
+
+def test_row_for_with_a_live_trade_stream():
+    """A future live stream sees every coin from launch: weight=1 and one 'download' at the scoring time."""
+    d, root = fixture()
+    trades, _ = load_trades(root, {mint("R")})
+    snaps = load_snaps(root, {mint("R")})[mint("R")]
+    created = DAY0 + 3600
+    coin = {"mint": mint("R"), "created": created, "creator": "CR", "creator_wallet": 1, "sol_amount": 1.0}
+    basis = coin_basis(coin, [(created + 125, True, None, "stream")], snaps, weight=1)
+    r2 = row_for(coin, trades[mint("R")], snaps, {}, 2, basis)
+    assert r2["n_trades"] == 2 and r2["meta_trades_ok"] == 1 and r2["meta_weight"] == 1   # only trades by 2 min
+    assert coin_basis(coin, [], snaps, v2_from=NOW, weight=1)[1] == 0                      # old era: still none
+
+
+def test_feed_runner_proves_early_buyers_after_the_grade():
+    created = DAY0 + 3600
+    coin = {"mint": mint("R"), "created": created, "creator": "CR", "creator_wallet": 1}
+    trades = [tr(created, 0, 1), tr(created, 30, 2), tr(created, 599, 3), tr(created, 700, 4), tr(created, 40, 5, "s")]
+    ctx = Context()
+    assert feed_runner(ctx, coin, trades, grade_time=created + 90000)
+    assert ctx.at({"mint": "x", "created": created + 89999})["proven_wallets"] == set()
+    assert ctx.at({"mint": "y", "created": created + 90000})["proven_wallets"] == {2, 3}   # not the creator, a seller,
+    late = Context()                                                                          # or a buyer after 10 min
+    feed_runner(late, coin, trades)                                                           # grade time unknown
+    assert late.at({"mint": "z", "created": created + GRADE_GIVE_UP_H * 3600})["proven_wallets"] == {2, 3}
+    old = [tr(created, -1200, 7)] + trades                                                    # traded before "launch"
+    assert not feed_runner(Context(), coin, old)
 
 
 if __name__ == "__main__": run(globals())
