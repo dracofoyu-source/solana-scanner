@@ -11,6 +11,11 @@ and are quiet by then), so "has trades" alone means "was still busy at 10 min". 
 given only to coins that were busy by T (`busy_by_t`, known at T), launched under that schedule (era v2), and whose
 downloaded trades are complete from launch to T. `meta_weight` says how many coins a row stands for under that design:
 10 for a sampled early fake, 0 for a coin that was due a 10-minute download and has none, 1 otherwise.
+
+One row is built by `row_for` (with `coin_basis` / `trade_gate`), and the context is fed only through `feed_launch`,
+`feed_trades` and `feed_runner` (`is_runner`, `counts_as_graduation`): live alerts (stage 3) call the same functions,
+so a frozen idea sees exactly the clues it was tested on. The lab's freeze fingerprints this file: after a freeze,
+any edit here stops live alerts until the next learn.
 """
 import argparse
 import bisect
@@ -285,6 +290,95 @@ def sol_usd(snaps, t_end):
     return None
 
 
+# ---------------------------------------------------------------- one row: the same code for the lab and live alerts
+def coin_basis(coin, fetches, snaps, v2_from=TRADE_V2_FROM, weight=None):
+    """What every moment's row of a coin shares: (era, design weight, first download reached launch, trades unbroken
+    to). fetches = [(fetched, complete, age, why)] by time, as load_trades' meta gives them. A live trade stream that
+    sees every coin passes weight=1: the 1-in-10 download sample is how the lab stands in for coins it never saw."""
+    era = "v2" if coin["created"] >= v2_from else "v1"
+    if weight is None:
+        weight = design_weight(coin, fetches, snaps) if era == "v2" else 0
+    elif era != "v2":
+        weight = 0
+    start_ok, covered_to = coverage(fetches)
+    return era, weight, start_ok, covered_to
+
+
+def trade_gate(coin, trades, snaps, moment, basis):
+    """(busy by T, in the trade group, trade clues allowed): trade clues need a busy v2 coin of weight > 0 whose
+    downloaded trades are unbroken from launch to T -- and not empty: a busy coin with no downloaded trades at all is
+    broken data (7 "complete" empty downloads before the 16 Oct strict-pages fix), not "no snipers, creator kept"."""
+    era, weight, start_ok, covered_to = basis
+    t_end = coin["created"] + 60 * moment
+    busy = busy_by(coin, snaps, t_end)
+    in_group = era == "v2" and weight > 0 and busy
+    return busy, in_group, in_group and start_ok and covered_to >= t_end and bool(trades)
+
+
+def row_for(coin, trades, snaps, known, moment, basis):
+    """One (coin, moment) row -- clues and meta -- exactly as the lab sees it, or None when nothing was seen by T (not
+    alertable). known = Context.at(coin): facts from before the launch. Labels are the batch build's job.
+
+    coin must carry "creator_wallet" (the creator's wallet id, None when unknown): without it the creator's own buys
+    would count as snipers. The meta_* fields describe the LAB's sampling and are not clues: a live row must never be
+    filtered on them (a free live 2-minute row has meta_weight 0 because no download exists yet); frozen rules read
+    CLUE_COLUMNS only."""
+    if "creator_wallet" not in coin:
+        raise KeyError("row_for: coin needs 'creator_wallet' (the creator's wallet id, or None when unknown)")
+    busy, in_group, ok = trade_gate(coin, trades, snaps, moment, basis)
+    t_end = coin["created"] + 60 * moment
+    cl_ = clues(coin, trades if ok else None, snaps, known, moment)
+    if not cl_["has_trades"] and not any(s["ts"] <= t_end for s in snaps or []):
+        return None
+    cl_.pop("t_min")
+    cl_.pop("has_trades")
+    return {"meta_era": basis[0], "meta_weight": basis[1], "meta_trades_ok": int(ok) if in_group else None,
+            "meta_sol_usd": sol_usd(snaps, t_end), "busy_by_t": int(busy), **cl_}
+
+
+def feed_runner(ctx, coin, trades, grade_time=None):
+    """Tell ctx about a runner: the wallets that bought in its first EARLY_BUYER_S (not its creator) become "proven" once
+    its grade exists -- at grade_time, or at the give-up time when that's unknown (later, never earlier). Old tokens
+    are skipped (returns False). coin needs "creator_wallet", the creator's wallet id."""
+    if is_old(coin, trades, None):
+        return False
+    early = {x[1] for x in trades or [] if x[2] == "b" and x[0] <= coin["created"] + EARLY_BUYER_S
+             and x[1] != coin["creator_wallet"]}
+    ctx.add_runner(coin["created"], early, coin.get("creator"),
+                   visible_at=grade_time if grade_time is not None else coin["created"] + GRADE_GIVE_UP_H * 3600)
+    return True
+
+
+def is_runner(grades):
+    """grades = {moment: grade row}: a runner by a normal (not audit) grade at any moment."""
+    return any(g["runner"] and not g["audit"] for g in grades.values())
+
+
+def counts_as_graduation(coin):
+    """A graduation that says something about the creator: an instant one (the creator bought the whole curve at
+    launch) doesn't count."""
+    return bool(coin.get("migrated")) and not coin.get("instant")
+
+
+def feed_launch(ctx, coin):
+    """A launch enters ctx -- never an old token's (check is_old first) -- with its graduation if already known. One that
+    happens later goes in via ctx.add_graduation(creator, migrated) when counts_as_graduation(coin)."""
+    ctx.add_launch(coin)
+    if counts_as_graduation(coin):
+        ctx.add_graduation(coin.get("creator"), coin["migrated"])
+
+
+def feed_trades(ctx, coin, trades, fetches):
+    """Downloaded trades enter ctx, each known only from the first download at or after it (seen_times). Live feeds each
+    download as it lands, passing that download's record as fetches.
+
+    Old tokens: the lab judges is_old with all of a coin's data; live can only judge with what it has by then. Their
+    trades arrive with the download that shows them old, so live drops them like the lab does; only an old token's
+    launch can slip into the 2- and 5-minute contexts (a creator/name count; ~0.3% of launches are old tokens)."""
+    if trades:
+        ctx.add_trades(coin["mint"], trades, seen_at=seen_times(trades, fetches))
+
+
 # ---------------------------------------------------------------- the build
 def _ro(db_path):
     db = sqlite3.connect("file:" + quote(Path(db_path).as_posix(), safe="/:") + "?mode=ro", uri=True, timeout=5)
@@ -320,18 +414,12 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
     problems = {}
 
     ctx = Context()
-    runners = {m for m, gs in grades.items() if any(g["runner"] and not g["audit"] for g in gs.values()) and m in by_mint}
+    runners = {m for m, gs in grades.items() if is_runner(gs) and m in by_mint}
     gtimes = grade_times(data_dir)
     rdays = {_day(by_mint[m]["created"] + k * 86400) for m in runners for k in (0, 1)}
     rtrades, _ = load_trades(data_dir, runners, rdays, problems)
     for m in runners:
-        c = by_mint[m]
-        if is_old(c, rtrades.get(m), None):
-            continue
-        early = {x[1] for x in rtrades.get(m, []) if x[2] == "b" and x[0] <= c["created"] + EARLY_BUYER_S
-                 and x[1] != c["creator_wallet"]}
-        ctx.add_runner(c["created"], early, c.get("creator"),       # unknown grade time: the give-up time (later)
-                       visible_at=gtimes.get(m, c["created"] + GRADE_GIVE_UP_H * 3600))
+        feed_runner(ctx, by_mint[m], rtrades.get(m), gtimes.get(m))
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -362,47 +450,34 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
                 tr = trades.get(c["mint"])
                 n_with_trades += tr is not None
                 fetches = tmeta.get(c["mint"], {}).get("fetches", [])
-                era = "v2" if c["created"] >= v2_from else "v1"
-                eras[era] += 1
-                weight = design_weight(c, fetches, sn) if era == "v2" else 0
-                start_ok, covered_to = coverage(fetches)
+                basis = coin_basis(c, fetches, sn, v2_from)
+                eras[basis[0]] += 1
                 known = ctx.at(c)
                 capped = False
                 for m in LAB_MOMENTS:
-                    t_end = c["created"] + 60 * m
-                    busy = busy_by(c, sn, t_end)
-                    in_group = era == "v2" and weight > 0 and busy
-                    ok = in_group and start_ok and covered_to >= t_end
+                    _, in_group, ok = trade_gate(c, tr, sn, m, basis)
                     capped |= in_group and not ok
-                    cl_ = clues(c, tr if ok else None, sn, known, m)
-                    if not cl_["has_trades"] and not any(s["ts"] <= t_end for s in sn):
+                    row = row_for(c, tr, sn, known, m, basis)
+                    if row is None:
                         n_quiet += 1
                         continue                               # nothing seen by T: not alertable
                     status, runner, peak_x, mins, coarse = label_for(c, grades.get(c["mint"], {}), m, now, old)
                     g = grades.get(c["mint"], {}).get(m) or {}
-                    cl_.pop("t_min")
-                    cl_.pop("has_trades")
                     labels[status] += 1
                     runners_by_m[m] += status == "graded" and runner == 1
                     trade_rows[m] += ok
                     rows.append({"mint": c["mint"], "created": c["created"], "moment": m, "label_status": status,
                                  "runner": runner, "peak_x": peak_x, "mins_to_10x": mins, "coarse": coarse,
-                                 "meta_era": era, "meta_weight": weight, "meta_trades_ok": int(ok) if in_group else None,
                                  "meta_why": ",".join(tmeta.get(c["mint"], {}).get("why", [])) or None,
                                  "meta_entry_sol": g.get("entry"), "meta_p24_x": g.get("p24"),
                                  "meta_migrated_s": round(c["migrated"] - c["created"], 3)
-                                 if c.get("migrated") is not None else None,
-                                 "meta_sol_usd": sol_usd(sn, t_end),
-                                 "busy_by_t": int(busy), **cl_})
+                                 if c.get("migrated") is not None else None, **row})
                 n_capped += capped
             if old:
                 continue                                       # an old token's "creator" and trades would skew the context
-            ctx.add_launch(c)
-            if c.get("migrated") and not c.get("instant"):
-                ctx.add_graduation(c.get("creator"), c["migrated"])   # at() only counts graduations before each launch
-            if c["created"] >= start - 3600 and trades.get(c["mint"]):
-                ctx.add_trades(c["mint"], trades[c["mint"]],
-                           seen_at=seen_times(trades[c["mint"]], tmeta.get(c["mint"], {}).get("fetches", [])))
+            feed_launch(ctx, c)                                # at() only counts graduations before each launch
+            if c["created"] >= start - 3600:
+                feed_trades(ctx, c, trades.get(c["mint"]), tmeta.get(c["mint"], {}).get("fetches", []))
         out.writerows(rows)
         n_rows = sum(labels.values())
     os.replace(part, out_path)                                 # a crash never leaves a half file under the real name

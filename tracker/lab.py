@@ -312,9 +312,10 @@ def _sha256_file(path):
 
 
 def _code_sha256(files):
+    """Line endings don't count: git on Windows may check the same code out with CRLF or LF."""
     h = hashlib.sha256()
     for f in files:
-        h.update((ROOT / f).read_bytes())
+        h.update((ROOT / f).read_bytes().replace(b"\r\n", b"\n"))
     return h.hexdigest()
 
 
