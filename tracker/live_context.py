@@ -300,8 +300,10 @@ class LiveContext:
         by_mint = {c["mint"]: c for c in coins}
         runners = {m for m, gs in grades.items() if is_runner(gs) and m in by_mint}
         young_from = now - TEN_DEADLINE_S - 300
+        young = [c for c in coins if c["created"] >= young_from]
+        since = min([now - TRADES_BACK_S] + [c["created"] for c in young])
         hist = History(data_dir, cache_path or data_dir / "live" / "cache.json", now)
-        judged = hist.judge(by_mint, young_from, runners)
+        judged = hist.judge(by_mint, young_from, runners, since, {c["mint"] for c in young})   # one pass over each file
         lc.old = set(judged["old"])
         for c in coins:                                       # every earlier launch, in launch order
             if c["created"] >= young_from:
@@ -315,9 +317,7 @@ class LiveContext:
         for m in sorted(runners):
             t = judged["grade_time"].get(m, by_mint[m]["created"] + GRADE_GIVE_UP_H * 3600)
             lc.runner(m, t, judged["runner_trades"].get(m), coin=by_mint[m])
-        young = [c for c in coins if c["created"] >= young_from]
-        recent = hist.recent_rows(now, min([now - TRADES_BACK_S] + [c["created"] for c in young]),
-                                  {c["mint"] for c in young})
+        recent = judged["recent"]
         events = [(c["created"], 0, "launch", c) for c in young]
         events += [(c["migrated"], 2, "migrate", c) for c in young
                    if c.get("migrated") is not None and c["migrated"] <= now]
@@ -384,9 +384,10 @@ class History:
             self.files_read += 1
             yield from _read(p)
 
-    def judge(self, by_mint, young_from, runners):
+    def judge(self, by_mint, young_from, runners, since=None, young_mints=()):
         """{"old": mints, "grade_time": {mint: t}, "runner_trades": {mint: trades}} for coins launched before
-        young_from, from data up to now only. Finished days come from the cache, which is extended and saved."""
+        young_from, from data up to now only, plus "recent": the trade downloads fetched in [since, now] and the young
+        coins' snapshots (the same pass over the files). Finished days come from the cache, extended and saved here."""
         cache = self._load()
         now_day = _day(self.now)
         final = (datetime.strptime(now_day, "%Y-%m-%d") - timedelta(days=2)).strftime("%Y-%m-%d")
@@ -398,11 +399,17 @@ class History:
         want_trades = (runners & todo) | late_runners
         days = {_day(coins[m]["created"]) for m in todo | late_runners}
         days |= {_next_day(d) for d in days}
+        if since is not None:
+            days |= set(_days_between(_day(since), now_day))
+        young_mints = set(young_mints)
         first, pc = {}, {}
         keep = collections.defaultdict(dict)
+        recent_t, recent_s = [], []
         for r in self._rows("trades", days):
-            m = r.get("mint")
-            if (m not in todo and m not in late_runners) or (r.get("fetched") or 0) > self.now:
+            m, fetched = r.get("mint"), r.get("fetched") or 0
+            if since is not None and since <= fetched <= self.now:
+                recent_t.append(r)
+            if (m not in todo and m not in late_runners) or fetched > self.now:
                 continue
             for x in r.get("new") or []:
                 if m not in first or x[0] < first[m]:
@@ -417,7 +424,11 @@ class History:
                         keep[m][key] = lst
         for r in self._rows("snapshots", days):
             m = r.get("mint")
-            if m not in todo or r.get("ts") is None or r["ts"] > self.now:
+            if r.get("ts") is None or r["ts"] > self.now:
+                continue
+            if m in young_mints:
+                recent_s.append(r)
+            if m not in todo:
                 continue
             for p in r.get("pairs") or []:
                 v = p.get("pc") if isinstance(p, dict) else None
@@ -439,7 +450,8 @@ class History:
                  for m, v in keep.items()}
         trades = {m: [tuple(x) for x in v] for m, v in cache["runner_trades"].items()}
         trades.update(early)
-        out = {"old": set(cache["old"]) | old_new, "grade_time": gtime, "runner_trades": trades}
+        out = {"old": set(cache["old"]) | old_new, "grade_time": gtime, "runner_trades": trades,
+               "recent": {"trades": recent_t, "snapshots": recent_s}}
         if done is None or final > done:                      # days now finished: remember them
             fin = {m for m in todo if _day(coins[m]["created"]) <= final}
             keep_trades = {m: v for m, v in trades.items() if m in cache["runner_trades"] or m in late_runners
@@ -448,14 +460,6 @@ class History:
                         "old": sorted(set(cache["old"]) | (old_new & fin)),
                         "grade_time": gtime, "runner_trades": {m: [list(x) for x in v] for m, v in keep_trades.items()}})
         return out
-
-    def recent_rows(self, now, since, young_mints):
-        """Trade downloads fetched in [since, now] and the young coins' snapshots up to now."""
-        days = set(_days_between(_day(since), _day(now)))
-        trades = [r for r in self._rows("trades", days) if since <= (r.get("fetched") or 0) <= now]
-        snaps = [r for r in self._rows("snapshots", days)
-                 if r.get("mint") in young_mints and r.get("ts") is not None and r["ts"] <= now]
-        return {"trades": trades, "snapshots": snaps}
 
 
 # ---------------------------------------------------------------- replaying saved data as if it were live
