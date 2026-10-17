@@ -35,6 +35,17 @@ class Rules:
     notice: str = texts.NOTICE_USE_SCAN
 
 
+def honeypot_hit(msg, honeypot_channel, exempt_roles):
+    """The honeypot (owner, 16 Oct): ANY message there gets its author kicked -- spam bots post in every channel they
+    can see; people are warned by the bot's note. Never the server owner, the exempt roles, bots, webhooks or system
+    messages. A thread counts as its parent channel."""
+    if not honeypot_channel or msg.is_dm or msg.is_webhook or msg.is_system or msg.author_is_bot:
+        return False
+    if (msg.parent_channel or msg.channel) != honeypot_channel:
+        return False
+    return not (msg.author_is_owner or msg.role_names & set(exempt_roles))
+
+
 def decide(msg, rules, scan, known, user_limit, now, note_limit=None):
     """Actions: ("reply", embed) / ("note", text) / ("delete",) / ("notice", text, ttl_s)."""
     if msg.is_dm or msg.is_webhook or msg.is_system or msg.author_is_bot:

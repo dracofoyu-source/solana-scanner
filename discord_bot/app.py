@@ -63,6 +63,7 @@ class Bot(discord.Client):
         self.started = False
         self.rounds_task = None
         self.gate_task = None
+        self.honeypot_task = None
         self.gate = None                               # {"message_id", "role"} once the ✅ gate is on
         self.pool = concurrent.futures.ThreadPoolExecutor(1)   # all blocking work, one job at a time
         self.last_problem = 0.0
@@ -101,7 +102,7 @@ class Bot(discord.Client):
             return
         names = {"basic": self.config.channels["basic"], "premium": self.config.channels["premium"],
                  "coin_scan": self.config.channels["coin_scan"], "test": self.config.test_channel,
-                 "test_guard": self.config.test_guard_channel}
+                 "test_guard": self.config.test_guard_channel, "honeypot": self.config.honeypot_channel}
         found = {k: discord.utils.get(self.guild.text_channels, name=n) if n else None for k, n in names.items()}
         for k, n in names.items():
             if n and found[k] is None:
@@ -119,6 +120,7 @@ class Bot(discord.Client):
         self.rounds_task = asyncio.get_running_loop().create_task(self.rounds())
         self.gate_task = asyncio.get_running_loop().create_task(self.setup_gate())
         self.commands_task = asyncio.get_running_loop().create_task(self.sync_commands())
+        self.honeypot_task = asyncio.get_running_loop().create_task(self.honeypot_note())
         await self.pin_notes()
 
     async def sync_commands(self):
@@ -164,6 +166,43 @@ class Bot(discord.Client):
             await ch.send(text, reference=ref, mention_author=False)
         except Exception as e:
             self.problem("tracking reply", e)
+
+    async def honeypot_note(self):
+        """One warning in the honeypot so people don't post there by mistake (remembered; posted again if deleted)."""
+        cid = self.runner.ids.get("honeypot")
+        ch = self.guild.get_channel(int(cid)) if cid else None
+        if ch is None:
+            return
+        key = f"honeypot_note:{ch.id}"
+        try:
+            mid = await self.blocking(self.runner.state.get, key)
+            if mid:
+                try:
+                    await ch.fetch_message(int(mid))
+                    log(f"honeypot on in #{ch.name}")
+                    return
+                except discord.NotFound:
+                    pass
+            note = await ch.send(texts.HONEYPOT_NOTE)
+            await self.blocking(self.runner.state.put, key, str(note.id))
+            log(f"honeypot on in #{ch.name} (warning posted)")
+        except Exception as e:
+            log(f"setup problem: couldn't post the honeypot warning in #{ch.name} ({safe_str(e)}) -- the kick still "
+                f"works")
+
+    async def trap(self, m):
+        """Someone posted in the honeypot: remove the message, then kick them (they can rejoin with an invite)."""
+        try:
+            await m.delete()
+        except Exception as e:
+            self.problem("honeypot delete", e)
+        try:
+            await self.guild.kick(m.author, reason="Posted in the honeypot channel (spam trap)")
+        except Exception as e:                          # e.g. their role sits above the bot's in the role list
+            log(f"honeypot: couldn't kick user {m.author.id} ({safe_str(e)}) -- their role may be above the bot's")
+            return
+        self.runner.kicked()
+        log(f"honeypot: kicked user {m.author.id}")
 
     async def setup_gate(self):
         """The ✅ gate, at start: find its channel and role, make sure the verify message (with the bot's own ✅ under
@@ -403,6 +442,9 @@ class Bot(discord.Client):
         if m.author == self.user:
             return
         msg = to_msg(m, edited)
+        if self.runner.honeypot_hit(msg):              # before anything else: the trap wins
+            await self.trap(m)
+            return
         actions = await self.blocking(self.runner.decide_message, msg, time.time())
         removed = False
         for a in actions:

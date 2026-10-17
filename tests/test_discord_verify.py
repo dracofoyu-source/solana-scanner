@@ -73,6 +73,12 @@ def test_gate_never_gives_premium_or_exempt_roles():
     assert "moderator" in problem and "'member'" in problem
 
 
+def test_config_honeypot():
+    assert load_config(conf(honeypot="#\U0001f36fhoneypot")).honeypot_channel == "\U0001f36fhoneypot"
+    assert load_config(conf()).honeypot_channel is None and load_config(conf(honeypot="")).honeypot_channel is None
+    assert load_config(conf(honeypot=["x"])).honeypot_channel is None             # not a name: no honeypot
+
+
 def test_state_remembers_values():
     path = pathlib.Path(tempfile.mkdtemp()) / "state.db"
     s = State(path)

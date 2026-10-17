@@ -52,7 +52,7 @@ at its next start to everyone who clicked meanwhile.
 
 ## 3c. The coin cards, result tracking and /stats
 - Every Running-now post and every #coin-scan reply is a full card: a screen score (STRONG / MIXED / WEAK, or
-  "pending" without safety data), market, buying pressure, why it's here, safety check, risk flags, Candle tracker
+  "?/100 (partial)" without safety data), market, buying pressure, why it's here, safety check, risk flags, Candle tracker
   facts (creator's launches today, copycat names), score breakdown, and how much a $100 buy moves the price. The score
   rules are in docs/superpowers/specs/2026-10-16-discord-cards-design.md -- a screen of today's numbers, not a forecast.
 - The bot follows each of its posts for 24 h and replies under it at 2x / 3x / 5x / 10x, at -50%, and with the 24 h
@@ -60,6 +60,14 @@ at its next start to everyone who clicked meanwhile.
 - `/stats` (anyone, private answer): the whole record for the last 7 days, all time and per score band, losses
   included. If the log says it "couldn't add the /stats command": in the developer page, OAuth2 -> URL Generator, tick
   **bot** and **applications.commands**, open the link and authorize the bot in your server again (nothing is lost).
+
+## 3d. The honeypot (optional): posting there gets you kicked
+Spam bots post in every channel they can see. The bot posts one warning in the honeypot channel; anyone who still posts
+there has the message removed and is kicked from the server (they can rejoin with an invite). Never kicked: the
+server owner, the exempt roles, bots and webhooks. Works in the real channel also during the dry run.
+- Settings: `"honeypot": "🍯honeypot"` (the exact name, copied from Discord).
+- The bot needs **Kick Members**, and can only kick people whose highest role is BELOW the bot's role in Server
+  Settings -> Roles (a refused kick is logged, the message is still removed).
 
 ## 4. Settings file
 Copy `discord_bot\config.example.json` to `discord_bot\config.json`, then change the names to match your server

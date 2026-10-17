@@ -4,7 +4,7 @@ app.py only turns these decisions into Discord calls, so everything here is test
 Channels are known by id once app.py has found them by name at start (configure()), so renaming a channel later
 can't confuse the guard; until then -- or if #coin-scan can't be found -- the bot neither scans nor removes anything."""
 from discord_bot import cards, texts, tracking
-from discord_bot.handlers import Rules, decide
+from discord_bot.handlers import Rules, decide, honeypot_hit
 from discord_bot.limits import PerKeyLimit, TtlCache
 from discord_bot.running import RunningQueue
 from discord_bot.sources import is_known_coin, scan_info
@@ -38,7 +38,7 @@ class Runner:
         self.cache = TtlCache(SCAN_CACHE_S)
         self.user_limit = PerKeyLimit(SCANS_PER_MIN, 60)
         self.note_limit = PerKeyLimit(1, 60)
-        self.counts = {"posts": 0, "scans": 0, "removals": 0, "verified": 0, "unverified": 0}
+        self.counts = {"posts": 0, "scans": 0, "removals": 0, "verified": 0, "unverified": 0, "kicks": 0}
         self.tracker_up = None
         self.last_error = None
         self.ids, self.rules = {}, None
@@ -139,6 +139,13 @@ class Runner:
     def role_changed(self, given):
         self.counts["verified" if given else "unverified"] += 1
 
+    def honeypot_hit(self, msg):
+        """Works in the real honeypot also during the dry run (owner, 16 Oct), like the ✅ gate."""
+        return honeypot_hit(msg, self.ids.get("honeypot"), self.config.exempt_roles)
+
+    def kicked(self):
+        self.counts["kicks"] += 1
+
     def _scan(self, mint, now):
         self.counts["scans"] += 1
         return scan_info(mint, self.tracker, self.dex, self.cache, now, safety=self.safety, trackerdb=self.trackerdb)
@@ -149,4 +156,5 @@ class Runner:
                 f"queue={len(self.queue)} tracker={up} guard={'on' if self.rules else 'OFF'} "
                 f"tracking={len(self.state.active_tracked())} "
                 f"gate={'on' if self.gate_on else 'OFF'} verified={self.counts['verified']} "
-                f"unverified={self.counts['unverified']} test_mode={self.test_mode} last_error={self.last_error}")
+                f"unverified={self.counts['unverified']} kicks={self.counts['kicks']} test_mode={self.test_mode} "
+                f"last_error={self.last_error}")
