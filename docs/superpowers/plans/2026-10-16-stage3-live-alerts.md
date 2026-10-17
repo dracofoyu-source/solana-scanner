@@ -83,6 +83,16 @@ an honest scorecard. If nothing passed the bar, there are no alerts and every sc
    lab.py's own group / alert_mask / model_scores; trade-group tries at 2 / 5 min are "not live: needs the trade feed"
    in free mode; plain-words reasons (one template per idea, top 3 clues for the logistic model, "model score" for
    boosting). Proof: lab demo on made-up coins -> live evaluation fires on exactly the coins past_alerts.csv marks.
+   *Built 17 Oct (branch stage3-alerts) + review fixes:* the lab now reads its dataset with exact floats
+   (`lab.read_dataset`, round_trip -- pandas' fast parser changed ~40% of values in the last digit, which could flip a
+   tie between a frozen threshold and a live value); the clue fingerprint also covers the config values the clues use
+   (TRADE_GATE_M5_TXNS, TRADE_AGES_MIN, EARLY_FAKE_SAMPLE_PCT, GRADE_GIVE_UP_H); freezes record library versions and
+   check/live refuse other ones; live compares the freeze with the code the process RUNS (hashed at start) and refuses
+   after a merge without a restart; live.json records the live code's hash.
+   **For step 4:** refuse alerts that come too late after T (the lab's paper test enters at T; a 10-minute row can be
+   ready up to ~29 min after launch) and count them as "late"; scored counts = rows in the try's group.
+   **Owner question for later:** when a newer lab check exists, the older chosen freeze stays live (the status says a
+   newer check exists) until the owner chooses again.
    Original line: `alerts(id, mint, try_id, freeze_id, moment_min, alert_ts, age_s, score, threshold,
    reasons, ref_price_sol, ref_mc_usd, sol_usd, grade fields...)` and `live.json` (which freeze, which passing tries
    are live: the owner chooses after 23 Oct; empty = "nothing has passed the bar yet").

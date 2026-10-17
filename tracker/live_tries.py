@@ -24,10 +24,20 @@ from tracker.dataset import CLUE_COLUMNS
 LIVE_FILE = "live.json"
 FREE_MODE_TRADE_MOMENT = 10          # without a trade feed, trades exist only after the 10-minute download
 ROW_COLS = list(CLUE_COLUMNS) + ["meta_trades_ok"]
+LIVE_CODE = ("tracker/live_context.py", "tracker/live_tries.py")
 
 
 def lab_dir_default():
     return DATA_DIR.parent / "lab"
+
+
+def live_code_sha256():
+    return lab._code_sha256(LIVE_CODE)
+
+
+# What this process is running (hashed once, when it starts): a freeze must match the RUNNING code, and code changed on
+# disk since the start (a merge without a restart) means no alerts until a restart.
+RUNNING = {"clue": lab.clue_code_sha256(), "rules": lab.rules_sha256(), "live": live_code_sha256()}
 
 
 # ---------------------------------------------------------------- plain words
@@ -78,21 +88,25 @@ def _num(v):
     return f"{v:.3g}"
 
 
+INDICATOR = "missingindicator_"
+
+
 def lr_top_clues(model, x, n=3):
-    """The n clues that pushed this coin's logistic-model score up the most: (clue, value) pairs. x = one row of
-    CLUE_COLUMNS floats. A 'missing' indicator counts as its clue being missing."""
+    """The n inputs that pushed this coin's logistic-model score up the most: (clue, value) pairs, value = the clue's
+    number, or "missing" / "known" when it is the model's was-it-missing input that pushed. x = one row of
+    CLUE_COLUMNS floats. Names come from the imputer itself (it drops clues that were never seen in training)."""
     steps = model.named_steps
-    z = model[:-1].transform(x)[0]
+    z = np.asarray(model[:-1].transform(x))[0]
     contrib = z * steps["model"].coef_[0]
-    names = list(CLUE_COLUMNS)
-    ind = getattr(steps["impute"], "indicator_", None)
-    if ind is not None:
-        names += [f"{CLUE_COLUMNS[i]}|missing" for i in ind.features_]
-    order = [i for i in np.argsort(-contrib) if contrib[i] > 0][:n]
+    names = list(steps["impute"].get_feature_names_out())
     out = []
-    for i in order:
-        clue, missing = names[i].split("|")[0], names[i].endswith("|missing")
-        out.append((clue, None if missing else float(x.iloc[0][clue])))
+    for i in [i for i in np.argsort(-contrib) if contrib[i] > 0][:n]:
+        name = names[i]
+        if name.startswith(INDICATOR):
+            clue = name[len(INDICATOR):]
+            out.append((clue, "missing" if pd.isna(x.iloc[0][clue]) else "known"))
+        else:
+            out.append((name, float(x.iloc[0][name])))
     return out
 
 
@@ -103,7 +117,7 @@ def reasons_for(t, row, score):
         if t.model_name == "lr":
             top = lr_top_clues(t.model, row[list(CLUE_COLUMNS)].to_frame().T.astype(float))
             return [f"Model score {score:.1%} (logistic; cut-off {t.threshold:.1%})"] + \
-                   [f"Raises the score: {CLUE_WORDS.get(c, c)} = {_num(v)}" for c, v in top]
+                   [f"Raises the score: {CLUE_WORDS.get(c, c)} = {v if isinstance(v, str) else _num(v)}" for c, v in top]
         return [f"Model score {score:.1%} (boosting model; cut-off {t.threshold:.1%}; no simple reasons)"]
     return [REASONS[iid](row[t.idea.clue])]
 
@@ -135,7 +149,15 @@ class LiveTries:
 
     @classmethod
     def load(cls, lab_dir=None, trade_feed=False, allow_synthetic=False):
-        lab_dir = Path(lab_dir or lab_dir_default())
+        """Never raises: anything unexpected (a half-written log line, an old freeze format, a model that won't load
+        after a library upgrade) means status "refused" with the reason, and no alerts."""
+        try:
+            return cls._load(Path(lab_dir or lab_dir_default()), trade_feed, allow_synthetic)
+        except Exception as e:  # noqa: BLE001 -- no alerts is always the safe answer
+            return cls("refused", f"No alerts: the live ideas couldn't be loaded ({type(e).__name__}: {str(e)[:200]}).")
+
+    @classmethod
+    def _load(cls, lab_dir, trade_feed, allow_synthetic):
         path = lab_dir / LIVE_FILE
         if not path.exists():
             return cls("none", "Nothing has passed the bar yet: no idea is live, so there are no alerts.")
@@ -148,6 +170,9 @@ class LiveTries:
             fr, passed = verify_freeze(lab_dir, fid, allow_synthetic=allow_synthetic)
         except lab.FreezeMismatch as e:
             return cls("refused", f"No alerts: {e}", fid)
+        if live.get("live_code_sha256") != RUNNING["live"]:
+            return cls("refused", "No alerts: the live code (live_context.py / live_tries.py) is not the code these "
+                                  "ideas were chosen with -- choose them again after checking it.", fid)
         chosen = passed if chosen == "all" else chosen
         bad = [t for t in chosen if t not in passed]
         if bad:
@@ -165,10 +190,13 @@ class LiveTries:
             if t.model_name:
                 t.model = joblib.load(lab_dir / fid / f"model_T{t.moment}_{t.model_name}.joblib")
             tries.append(t)
+        newer = [e.get("freeze") for e in lab._events(lab_dir) if e.get("event") == "check"
+                 and e.get("time", 0) > live.get("chosen_at", 0) and e.get("freeze") != fid]
+        note = f" A newer lab check exists (freeze {newer[-1]}): consider choosing again." if newer else ""
         if not tries:
-            return cls("not_live", "Ideas passed, but none can run on time without a trade feed: no alerts.", fid,
-                       (), not_live)
-        return cls("live", f"{len(tries)} idea(s) live from freeze {fid}.", fid, tries, not_live)
+            return cls("not_live", "Ideas passed, but none can run on time without a trade feed: no alerts." + note,
+                       fid, (), not_live)
+        return cls("live", f"{len(tries)} idea(s) live from freeze {fid}.{note}", fid, tries, not_live)
 
     def evaluate(self, rows):
         """rows: dicts with mint, moment and the row_for fields (None = missing). Returns (fired, scored) where
@@ -178,12 +206,12 @@ class LiveTries:
         if not self.tries or not rows:
             return fired, scored
         df = pd.DataFrame(rows)
-        for c in ROW_COLS:                                    # None -> NaN, as the lab reads its CSV
-            df[c] = pd.to_numeric(df[c] if c in df else np.nan, errors="coerce").astype(float)
+        for c in ROW_COLS:                                    # None -> NaN, as the lab reads its CSV; a missing column
+            df[c] = pd.to_numeric(df[c], errors="coerce").astype(float) if c in df else np.nan   # is all-missing
         for t in self.tries:
             sub = df[df["moment"] == t.moment]
-            scored[t.try_id] = len(sub)
             g = lab.group(sub, t.idea.group)
+            scored[t.try_id] = len(g)                         # the rows the lab measures this try against
             if t.model_name:
                 g = g.copy()
                 g[t.idea.clue] = lab.model_scores(t.model, g)
@@ -210,11 +238,17 @@ def verify_freeze(lab_dir, fid, allow_synthetic=False):
     fr = json.loads((fdir / "freeze.json").read_text(encoding="utf-8"))
     if fr.get("synthetic") and not allow_synthetic:
         raise lab.FreezeMismatch("that freeze was made on made-up coins")
-    if fr["rules_sha256"] != lab.rules_sha256():
+    if lab.clue_code_sha256() != RUNNING["clue"] or lab.rules_sha256() != RUNNING["rules"]:
+        raise lab.FreezeMismatch("the code on disk changed since the tracker started (a merge without a restart): "
+                                 "restart the tracker first")
+    if fr["rules_sha256"] != RUNNING["rules"]:
         raise lab.FreezeMismatch("the test rules (tracker/lab.py or tracker/money.py) changed since the freeze")
-    if fr["clue_code_sha256"] != lab.clue_code_sha256():
-        raise lab.FreezeMismatch("the clue code (features.py / context.py / dataset.py) changed since the freeze: "
-                                 "live clues would not be the ones that were tested")
+    if fr["clue_code_sha256"] != RUNNING["clue"]:
+        raise lab.FreezeMismatch("the clue code (features.py / context.py / dataset.py or the config values they use) "
+                                 "changed since the freeze: live clues would not be the ones that were tested")
+    if fr.get("versions") != lab.library_versions():
+        raise lab.FreezeMismatch(f"Python or its libraries differ from the freeze's ({fr.get('versions')} -> "
+                                 f"{lab.library_versions()})")
     for name, sha in fr["model_sha256"].items():
         if not (fdir / name).exists() or lab._sha256_file(fdir / name) != sha:
             raise lab.FreezeMismatch(f"the frozen model file {name} changed or is missing")
@@ -232,8 +266,11 @@ def choose(lab_dir, fid, tries="all", allow_synthetic=False, note=None):
     bad = [t for t in chosen if t not in passed]
     if bad:
         raise lab.FreezeMismatch(f"{', '.join(bad)} did not pass freeze {fid}'s check")
+    if live_code_sha256() != RUNNING["live"]:
+        raise lab.FreezeMismatch("the live code on disk differs from the code this process runs: restart first")
     (lab_dir / LIVE_FILE).write_text(json.dumps({"freeze": fid, "tries": chosen, "chosen_at": time.time(),
-                                                 "note": note}, indent=1), encoding="utf-8")
+                                                 "live_code_sha256": RUNNING["live"], "note": note}, indent=1),
+                                     encoding="utf-8")
     lab._log(lab_dir, event="live_chosen", freeze=fid, tries=chosen, note=note)
     return chosen
 

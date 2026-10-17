@@ -6,6 +6,7 @@ once. Daily counters say how many rows each try scored, fired on, or couldn't us
 scorecard can show alerts against everything that was looked at. Nothing here trades.
 """
 import json
+import math
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -29,10 +30,16 @@ CREATE TABLE IF NOT EXISTS alerts(
   UNIQUE(mint, try_id, freeze_id));
 CREATE INDEX IF NOT EXISTS alerts_ts ON alerts(alert_ts);
 CREATE INDEX IF NOT EXISTS alerts_ungraded ON alerts(graded_ts, created);
-CREATE TRIGGER IF NOT EXISTS alerts_never_edited BEFORE UPDATE OF {', '.join(ALERT_COLS)} ON alerts
+-- the first alert for a coin + try stays: a later one (even INSERT OR REPLACE, whose delete fires no trigger) is dropped
+CREATE TRIGGER IF NOT EXISTS alerts_first_stays BEFORE INSERT ON alerts
+  WHEN EXISTS (SELECT 1 FROM alerts WHERE mint = NEW.mint AND try_id = NEW.try_id AND freeze_id = NEW.freeze_id)
+  BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER IF NOT EXISTS alerts_never_edited BEFORE UPDATE OF id, {', '.join(ALERT_COLS)} ON alerts
   BEGIN SELECT RAISE(ABORT, 'a written alert is never edited'); END;
 CREATE TRIGGER IF NOT EXISTS alerts_graded_once BEFORE UPDATE OF {', '.join(GRADE_COLS)} ON alerts
   WHEN OLD.graded_ts IS NOT NULL BEGIN SELECT RAISE(ABORT, 'an alert is graded once'); END;
+CREATE TRIGGER IF NOT EXISTS alerts_grade_has_time BEFORE UPDATE OF {', '.join(GRADE_COLS)} ON alerts
+  WHEN NEW.graded_ts IS NULL BEGIN SELECT RAISE(ABORT, 'a grade needs its time (graded_ts)'); END;
 CREATE TRIGGER IF NOT EXISTS alerts_never_deleted BEFORE DELETE ON alerts
   BEGIN SELECT RAISE(ABORT, 'alerts are never deleted'); END;
 CREATE TABLE IF NOT EXISTS daily(day TEXT, try_id TEXT, kind TEXT, n INTEGER, PRIMARY KEY(day, try_id, kind));
@@ -54,20 +61,23 @@ class AlertBook:
         return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
 
     def add(self, a):
-        """Write one alert; False when this coin already has an alert for this try (the first one stays)."""
+        """Write one alert; False when this coin already has an alert for this try (the first one stays). A missing
+        required field raises (sqlite3.IntegrityError) -- never a silent "not written"."""
         vals = dict(a)
         vals["reasons"] = json.dumps(list(a.get("reasons") or []), ensure_ascii=False)
-        vals["row"] = json.dumps(a.get("row") or {}, ensure_ascii=False, default=_plain)
+        vals["row"] = json.dumps(_clean(a.get("row") or {}), ensure_ascii=False, allow_nan=False)
         with self.lock:
-            cur = self.db.execute(f"INSERT OR IGNORE INTO alerts({', '.join(ALERT_COLS)}) "
+            cur = self.db.execute(f"INSERT INTO alerts({', '.join(ALERT_COLS)}) "
                                   f"VALUES({', '.join('?' * len(ALERT_COLS))})", [vals.get(c) for c in ALERT_COLS])
             return cur.rowcount == 1
 
     def set_grade(self, alert_id, grade):
-        """Add an alert's grade (only grade fields; the database refuses a second grade)."""
+        """Add an alert's grade: grade fields only, graded_ts required; the database refuses a second grade."""
         bad = set(grade) - set(GRADE_COLS)
         if bad:
             raise KeyError(f"not grade fields: {sorted(bad)}")
+        if grade.get("graded_ts") is None:
+            raise ValueError("a grade needs its time (graded_ts)")
         with self.lock:
             self.db.execute(f"UPDATE alerts SET {', '.join(f'{k}=?' for k in grade)} WHERE id=?",
                             [*grade.values(), alert_id])
@@ -102,12 +112,19 @@ class AlertBook:
             self.db.close()
 
 
-def _plain(v):
-    """numpy numbers and other odd values in a row become plain JSON."""
-    try:
-        return v.item()
-    except AttributeError:
-        return str(v)
+def _clean(row):
+    """A row as plain JSON values: numpy numbers -> Python, NaN / infinity -> null (browsers can't read NaN), anything
+    else odd -> its text."""
+    out = {}
+    for k, v in row.items():
+        if hasattr(v, "item") and getattr(v, "ndim", 0) == 0:
+            v = v.item()
+        if isinstance(v, float) and not math.isfinite(v):
+            v = None
+        elif v is not None and not isinstance(v, (bool, int, float, str)):
+            v = str(v)
+        out[str(k)] = v
+    return out
 
 
 def _out(r):

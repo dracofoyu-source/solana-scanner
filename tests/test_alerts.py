@@ -88,6 +88,39 @@ def test_daily_counters():
     assert c[(day, "H5@T2/1%", "not_live")] == 7
 
 
+def test_no_way_around_write_once():
+    b = book()
+    b.add(alert())
+    cols = "mint, try_id, freeze_id, moment_min, created, due_ts, alert_ts, score"
+    b.db.execute(f"INSERT OR REPLACE INTO alerts({cols}) VALUES('M1','H10a@T2','F1',2,0,0,0,99)")   # ignored
+    first = b.recent()[0]
+    assert len(b.recent()) == 1 and first["score"] == 0.0 and first["alert_ts"] == T0 + 151
+    b.add(alert(mint="M2"))
+    assert _raises(lambda: b.db.execute("UPDATE alerts SET id = 77 WHERE mint = 'M1'"))
+    assert _raises(lambda: b.db.execute("UPDATE OR REPLACE alerts SET id = (SELECT id FROM alerts WHERE mint='M2') "
+                                        "WHERE mint = 'M1'"))
+    assert len(b.recent()) == 2
+    assert _raises(lambda: b.add(alert(mint="M3", created=None)))                  # loud, never a silent skip
+    assert _raises(lambda: b.db.execute("UPDATE alerts SET runner = 1 WHERE mint = 'M1'"))   # a grade without its time
+    for bad in ({}, {"runner": 1}):
+        try:
+            b.set_grade(first["id"], bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("set_grade accepted a grade without graded_ts")
+
+
+def test_rows_stored_as_plain_json():
+    import numpy as np
+    b = book()
+    b.add(alert(row={"a": np.float64(1.5), "b": float("nan"), "c": np.int64(3), "d": np.bool_(True), "e": float("inf"),
+                     "f": None}))
+    raw = b.db.execute("SELECT row FROM alerts").fetchone()[0]
+    assert "NaN" not in raw and "Infinity" not in raw
+    assert b.recent()[0]["row"] == {"a": 1.5, "b": None, "c": 3, "d": True, "e": None, "f": None}
+
+
 def test_survives_reopening():
     d = tempfile.mkdtemp()
     p = pathlib.Path(d) / "alerts.db"
