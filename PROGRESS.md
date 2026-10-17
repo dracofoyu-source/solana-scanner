@@ -148,8 +148,12 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   Owner deleted the bot's first honeypot warning (has their own) -- offer made: make the bot's warning optional.
 - **Result replies show market cap, not price -- MERGED 16 Oct 21:22 (fca9c9a; owner: "change this to the MC of the
   coin not price")**: 2x/3x/5x/10x and -50% replies read "MC $14.2K → $7.0K". MC now = ref_mc x the price change
-  (fixed supply, so the % is unchanged); no ref_mc -> prices as before. Dry run restarted 21:22 on it. Same session
+  (fixed supply, so the % is unchanged). Dry run restarted 21:22 on it. Same session
   deleted the 4 old 20:44-run test cards with the CA twice in #bot-test (owner OK); 34 older ones (18:33-20:42) remain.
+- **No prices anywhere, market cap only -- MERGED 16 Oct 21:34 (36e43c0; owner: "remove the price on everything")**:
+  card Market line = MC + liq + age (no price); "MC change: 5m/1h/24h"; "A $100 buy moves the market cap about x%";
+  "Reference MC $x"; replies with no ref_mc show no numbers; 24 h result / /stats / not-found say market cap / market
+  data. texts.price() removed; test_no_prices_anywhere guards it. Dry run restarted 21:35.
 - **Honeypot = #mr-beast (owner renamed 🍯honeypot; same channel id 1556078955172331665).** The bot finds it by the
   name in config.json `"honeypot"`, so the 21:22 restart logged "honeypot=missing" (trap off 21:22-21:27). FIXED 21:27
   (owner: "point the honeypot at #mr-beast and restart"): config.json `"honeypot": "mr-beast"`, restarted, log
