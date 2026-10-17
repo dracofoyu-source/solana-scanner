@@ -15,8 +15,16 @@ downloaded trades with bot wallets frozen 30 s after each launch; proven wallets
 with `data/v1/live/cache.json`). Real copy, full day, rows every 10 s: 59,360 rows = the full lab, 3 differ (one old
 token). Start ~27 s with the cache, +60 MB. Also two lab look-ahead fixes in dataset.py (NO_WALLET_ID creators; trades
 dated by the download they first appeared in) and `.gitignore` `/data/` + the Discord safety samples. Tests 29 + 15.
-**Next: step 3 (alerts table + live.json)**, then step 4 (wiring; notes in the stage-3 plan; needs a tracker restart
-with the owner's OK). Never edit features.py / context.py / dataset.py after the ~23 Oct freeze.
+**Step 3 MERGED 17 Oct ~03:25 (854a1af, owner OK, no restart):** `tracker/alerts.py` (AlertBook, data/v1/alerts.db:
+one alert per coin per try, the database refuses edits / deletes / a second grade) and `tracker/live_tries.py`
+(data/lab/live.json via `python -m tracker.live_tries choose --freeze <id>` -- the OWNER chooses after the lab check;
+`status` / `off`; every load re-verifies the freeze against the RUNNING code, library versions and model files and
+refuses with a plain reason; trade ideas at 2/5 min "not live" without a trade feed; plain-words reasons). Proof: on
+the lab demo, live fires on exactly the rows past_alerts.csv marks; every frozen try = the lab's functions. Also in
+lab.py (before the freeze): exact-float dataset reading, config values in the clue fingerprint, library versions.
+Status now: "Nothing has passed the bar yet". **Next: step 4 (scanner + wiring into the tracker; needs a tracker
+restart with the owner's OK)** -- notes in the stage-3 plan (lateness limit, store hooks, background rebuild,
+mark_migrated COALESCE). Never edit features.py / context.py / dataset.py after the ~23 Oct freeze.
 **STAGE 1 DONE -- the tracker replaced the spike on 16 Oct 12:01 EDT (owner-approved plan, Task 10).**
 - **Running now:** ONLY the tracker. `start_tracker.ps1` / `stop_tracker.ps1`; data + logs in data/v1/; pid in
   data/v1/tracker.pid (pid 23664 since 12:01).
