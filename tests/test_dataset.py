@@ -448,7 +448,27 @@ def test_row_for_live_10_minute_download():
     basis = coin_basis(coin, [rec], snaps)
     r10 = row_for(coin, [tuple(x) for x in first["new"]], snaps, {}, 10, basis)
     assert r10["n_trades"] == 3 and r10["meta_trades_ok"] == 1 and r10["meta_weight"] == 1
-    assert trade_gate(coin, snaps, 10, basis) == (True, True, True)
+    assert trade_gate(coin, first["new"], snaps, 10, basis) == (True, True, True)
+
+
+def test_empty_complete_download_gives_no_trade_clues():
+    """A busy coin whose 'complete' download had no trades (pump.fun answered an empty list before the 16 Oct
+    strict-pages fix) is broken data: no trade clues, counted as incomplete -- never zeros the lab would trust."""
+    d, root = fixture()
+    c = DAY0 + 3600 + 960
+    s = Store(root)
+    s.add_coin({"mint": mint("E"), "name": "name E", "symbol": "E", "sol_amount": 1.0, "created": c, "creator": "CE",
+                "trades_saved": 1, "peak_m5": 60, "trade_fetches": 1})
+    s.close()
+    gz(root / "trades" / f"{day(c)}.jsonl.gz", [fetch(mint("E"), c, [])])
+    gz(root / "snapshots" / f"{day(c)}.jsonl.gz", [snap_row(mint("E"), c, 60)])
+    out = root / "lab" / "empty.csv.gz"
+    summary = build_dataset(root, out, DAY0, NOW, now=NOW)
+    df = pd.read_csv(out)
+    for m in (2, 5, 10):
+        r = df[(df["mint"] == mint("E")) & (df["moment"] == m)].iloc[0]
+        assert pd.isna(r["n_trades"]) and pd.isna(r["snipers_2s"]) and r["meta_trades_ok"] == 0, m
+    assert summary["coins_trades_incomplete"] == 3                     # C, G and now E
 
 
 def test_row_for_live_before_any_download():

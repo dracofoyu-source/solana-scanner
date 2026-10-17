@@ -304,14 +304,15 @@ def coin_basis(coin, fetches, snaps, v2_from=TRADE_V2_FROM, weight=None):
     return era, weight, start_ok, covered_to
 
 
-def trade_gate(coin, snaps, moment, basis):
+def trade_gate(coin, trades, snaps, moment, basis):
     """(busy by T, in the trade group, trade clues allowed): trade clues need a busy v2 coin of weight > 0 whose
-    downloaded trades are unbroken from launch to T."""
+    downloaded trades are unbroken from launch to T -- and not empty: a busy coin with no downloaded trades at all is
+    broken data (7 "complete" empty downloads before the 16 Oct strict-pages fix), not "no snipers, creator kept"."""
     era, weight, start_ok, covered_to = basis
     t_end = coin["created"] + 60 * moment
     busy = busy_by(coin, snaps, t_end)
     in_group = era == "v2" and weight > 0 and busy
-    return busy, in_group, in_group and start_ok and covered_to >= t_end
+    return busy, in_group, in_group and start_ok and covered_to >= t_end and bool(trades)
 
 
 def row_for(coin, trades, snaps, known, moment, basis):
@@ -324,7 +325,7 @@ def row_for(coin, trades, snaps, known, moment, basis):
     CLUE_COLUMNS only."""
     if "creator_wallet" not in coin:
         raise KeyError("row_for: coin needs 'creator_wallet' (the creator's wallet id, or None when unknown)")
-    busy, in_group, ok = trade_gate(coin, snaps, moment, basis)
+    busy, in_group, ok = trade_gate(coin, trades, snaps, moment, basis)
     t_end = coin["created"] + 60 * moment
     cl_ = clues(coin, trades if ok else None, snaps, known, moment)
     if not cl_["has_trades"] and not any(s["ts"] <= t_end for s in snaps or []):
@@ -454,7 +455,7 @@ def build_dataset(data_dir, out_path, start, end, now=None, db_path=None, v2_fro
                 known = ctx.at(c)
                 capped = False
                 for m in LAB_MOMENTS:
-                    _, in_group, ok = trade_gate(c, sn, m, basis)
+                    _, in_group, ok = trade_gate(c, tr, sn, m, basis)
                     capped |= in_group and not ok
                     row = row_for(c, tr, sn, known, m, basis)
                     if row is None:
