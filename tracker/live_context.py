@@ -32,7 +32,7 @@ from tracker.context import BOT_WINDOW_S, Context, norm
 from tracker.dataset import (COIN_COLS, EARLY_BUYER_S, NO_WALLET_ID, _files, _read, _ro, _slim, coin_basis,
                              counts_as_graduation, creator_wallet_id, feed_launch, feed_runner, feed_trades, is_old,
                              is_runner, load_trades, row_for)
-from tracker.features import CTX_KEYS, LAB_MOMENTS
+from tracker.features import CTX_KEYS, LAB_MOMENTS, _best_pair
 
 COIN_FIELDS = tuple(s.strip() for s in COIN_COLS.split(","))     # the coin columns the lab reads
 KEEP_FIELDS = ("mint", "created", "creator", "name", "symbol", "instant", "migrated")   # older coins: just these
@@ -109,11 +109,30 @@ class Young:
         self.scored = set()
 
 
-class LiveRow:
-    __slots__ = ("mint", "moment", "due", "scored_at", "row", "known")
+def reference(y, t_end, row):
+    """What the coin looked like at T, for the alert card: the price in SOL (the last trade by T, else the best pair of
+    the last snapshot by T), its market cap and the SOL price in dollars."""
+    price = None
+    trades = [x for x in y.trades if x[0] <= t_end and isinstance(x[5], (int, float)) and x[5] > 0]
+    if trades:
+        price = float(trades[-1][5])
+    else:
+        seen = [s for s in y.snaps if s["ts"] <= t_end]
+        p = _best_pair(seen[-1]["pairs"]) if seen else None
+        try:
+            price = float(p.get("pxn")) if p else None
+        except (TypeError, ValueError):
+            price = None
+    return {"price_sol": price, "mc_usd": row.get("mc_usd") if row else None,
+            "sol_usd": row.get("meta_sol_usd") if row else None}
 
-    def __init__(self, mint, moment, due, scored_at, row, known):
+
+class LiveRow:
+    __slots__ = ("mint", "moment", "due", "scored_at", "row", "known", "created", "ref")
+
+    def __init__(self, mint, moment, due, scored_at, row, known, created=None, ref=None):
         self.mint, self.moment, self.due, self.scored_at, self.row, self.known = mint, moment, due, scored_at, row, known
+        self.created, self.ref = created, ref or {}
 
     def __repr__(self):
         return f"LiveRow({self.mint[:6]}.., {self.moment} min, late {self.scored_at - self.due:.0f} s)"
@@ -248,7 +267,9 @@ class LiveContext:
                 if moment not in y.scored and self.ready(y, moment, now):
                     y.scored.add(moment)
                     row, known = self.row(y, moment)
-                    out.append(LiveRow(m, moment, y.coin["created"] + 60 * moment, now, row, known))
+                    due_at = y.coin["created"] + 60 * moment
+                    out.append(LiveRow(m, moment, due_at, now, row, known, y.coin["created"],
+                                       reference(y, due_at, row)))
             if len(y.scored) == len(LAB_MOMENTS):
                 del self.young[m]
         self.stats["rows"] += sum(r.row is not None for r in out)
