@@ -9,6 +9,10 @@ DB_PATH = DATA_DIR / "tracker.db"
 # Politeness budgets (shared IP with Candle's bot). pump.fun's edge blocks for 60 s after ~25 fast calls.
 PUMP_PER_MIN, PUMP_BURST = 20, 1      # strict 3 s spacing: bursts of 3 drew a 429 on 15 Oct
 DEX_PER_MIN, DEX_BURST = 15, 2
+# The "Running now" list's on-demand calls (2 per refresh, at most one refresh a minute) get their own allowance on
+# top, so they never take the snapshots' calls. 17 Oct: sharing the 15 failed ~40% of refreshes; carving 2 out of the
+# 15 made snapshots up to ~1 min late whenever the snapshotter was busy. 3/min refills both calls well within a minute.
+DEX_LIST_PER_MIN, DEX_LIST_BURST = 3, 2
 
 WS_URL = "wss://pumpportal.fun/api/data"
 DEX_URL = "https://api.dexscreener.com/tokens/v1/solana/"
