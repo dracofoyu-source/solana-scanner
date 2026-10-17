@@ -96,6 +96,23 @@ def test_a_start_or_tick_that_raises_drops_only_the_live_part():
     t2.store.close()
 
 
+def test_a_dropped_live_part_still_writes_its_counters():
+    from tracker.alerts import AlertBook
+    now = 1792030000.0
+    d, t = live_tracker(now)
+    t.tick(now)
+    t.live.counts[("H10a@T2", "scored")] += 4
+
+    def boom(_):
+        raise RuntimeError("x")
+    t.live.tick = boom
+    t.tick(now + 2)
+    assert t.live is None
+    got = AlertBook(pathlib.Path(d.name) / "alerts.db").counts()
+    assert got == {(AlertBook.day(now), "H10a@T2", "scored"): 4}, got     # dated by the tracker's clock, not the PC's
+    t.store.close()
+
+
 def test_stop_file_with_the_live_part():
     now = 1792030000.0
     d, t = live_tracker(now)

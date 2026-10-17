@@ -26,8 +26,9 @@ from tracker.live_context import SNAP_WAIT_S, TEN, TEN_FALLBACK_S, LiveContext, 
 from tracker.live_tries import LIVE_FILE, LiveTries
 
 # An alert later than this after its moment T is not the situation the lab tested (its paper test buys a minute after
-# T): skipped and counted as "late". 2/5-minute rows are normally scored 30 s after T; the 10-minute row waits for its
-# download, which lands ~40-100 s after T (up to ~15 min when pump.fun is slow).
+# T): skipped and counted as "late". 2/5-minute rows are normally scored a few seconds after T (once the snapshots due
+# before T are done); the 10-minute row of a busy coin waits for its download, which lands a median 92 s after T
+# (90% within 300 s on the real data, 16 Oct).
 LIVE_MAX_LATE_S = {2: 90, 5: 90, 10: 300}
 TRIES_RECHECK_S = 300             # live.json is re-read when it changes, and re-verified this often anyway
 PRUNE_EVERY_S = 600
@@ -59,9 +60,10 @@ def _ro(db_path):
                            check_same_thread=False)
 
 
-def _matching_rows(path, needle):
+def _matching_rows(path, needle, pace=None):
     """dataset._read, but only lines containing `needle` are parsed (a whole day of trades is ~40 MB of gzip; the coin
-    we want is a few lines of it). Damaged gzip members are handled the same way."""
+    we want is a few lines of it). Damaged gzip members are handled the same way. pace() between lines."""
+    pace = pace or (lambda: None)
     try:
         raw = memoryview(Path(path).read_bytes())
     except OSError:
@@ -75,6 +77,7 @@ def _matching_rows(path, needle):
             out = out[:out.rfind(b"\n") + 1]
             end = nxt
         for line in out.splitlines():
+            pace()
             if needle in line:
                 try:
                     r = json.loads(line)
@@ -85,11 +88,11 @@ def _matching_rows(path, needle):
         pos = end
 
 
-def trades_of(data_dir, mint, days):
+def trades_of(data_dir, mint, days, pace=None):
     """One coin's saved trades over these day files, merged exactly as dataset.load_trades merges them."""
     best = {}
     for p in _files(data_dir, "trades", days):
-        for r in _matching_rows(p, mint.encode()):
+        for r in _matching_rows(p, mint.encode(), pace):
             if r.get("mint") != mint:
                 continue
             copies = collections.defaultdict(list)
@@ -112,6 +115,7 @@ class LiveRunner:
         self.lc = None
         self.tries = None
         self._ready = self._failed = None
+        self._last_now = None                              # the time of the last tick (dates counters at stop)
         self._live_mtime, self._tries_at = None, None
         self._pruned = self._counted = 0.0
         self.counts = collections.Counter()               # (try_id, kind) -> n, written to the book every minute
@@ -144,7 +148,7 @@ class LiveRunner:
         if self.book is None:
             return
         try:
-            self._flush_counts()
+            self._flush_counts(self._last_now)                # dated by the last pass, like every other count
         finally:
             self.book.close()
 
@@ -158,7 +162,8 @@ class LiveRunner:
             trades_done, dex_done = self._settled_young(now)
             lc, report = LiveContext.rebuild(self.dir, now, wallet_id=wallet_lookup(self.dir / "tracker.db"),
                                              settled=trades_done, settled_dex=dex_done, pace=Pacer())
-            self._ready = (lc, report)
+            if not self.state.startswith("off"):               # switched off meanwhile: let the memory go
+                self._ready = (lc, report)
         except Exception as e:  # noqa: BLE001
             self._failed = f"start-up failed ({type(e).__name__}: {str(e)[:200]})"
         finally:
@@ -183,12 +188,12 @@ class LiveRunner:
 
     def _off(self, reason):
         self.state = f"off: {reason}"
-        self.events.clear()
-        self.lc = None
         try:
-            self.store.unlisten(self._hear)
+            self.store.unlisten(self._hear)                  # first stop hearing, then drop what was heard
         except Exception:  # noqa: BLE001
             pass
+        self.events.clear()
+        self.lc, self._ready = None, None
         try:
             self.log(f"live: switched off -- {reason} (the tracker keeps recording)")
         except Exception:  # noqa: BLE001
@@ -198,6 +203,7 @@ class LiveRunner:
     def tick(self, now):
         if self.state in ("not started",) or self.state.startswith("off"):
             return
+        self._last_now = now
         try:
             if len(self.events) > EVENT_BACKLOG_MAX:
                 return self._off(f"fell behind ({len(self.events)} events waiting)")
@@ -270,7 +276,7 @@ class LiveRunner:
                     raise LookupError("not in the database")
                 coin = dict(row)
                 day = _day(coin["created"])
-                trades = trades_of(self.dir, mint, {day, _next_day(day)})
+                trades = trades_of(self.dir, mint, {day, _next_day(day)}, pace=Pacer())
                 t = c5m if c5m is not None else coin["created"] + GRADE_GIVE_UP_H * 3600
                 self.events.append(("runner", (mint, t, trades, coin)))
             except Exception as e:  # noqa: BLE001
@@ -299,8 +305,10 @@ class LiveRunner:
             if r.mint in self.lc.old or r.row.get("instant") == 1:
                 self.counts[("all", "excluded")] += 1         # old tokens and instant coins: never tested, never alerted
                 continue
-            why = "late" if r.scored_at - r.due > LIVE_MAX_LATE_S[r.moment] else None if r.complete else "incomplete"
-            if why:                                           # late, or a snapshot / download that should be in it isn't
+            # incomplete: a snapshot or download that the lab's row would hold never came (the cause, so it wins);
+            # late: complete, but scored too long after T (a PC sleep, a backlog)
+            why = "incomplete" if not r.complete else "late" if r.scored_at - r.due > LIVE_MAX_LATE_S[r.moment] else None
+            if why:
                 for t in tries.tries:                        # only rows the idea could have fired on
                     if t.moment == r.moment and (t.idea.group == "all" or r.row.get("busy_by_t") == 1):
                         self.counts[(t.try_id, why)] += 1

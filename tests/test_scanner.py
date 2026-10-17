@@ -1,5 +1,6 @@
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import json
+import sys
 import tempfile
 import time
 from tests._t import run
@@ -239,8 +240,8 @@ def test_background_start_with_real_threads():
 
 
 def test_counters_for_everything_that_did_not_alert():
-    """not live (trade idea at 2 min in free mode), excluded (old token), late (trade idea, busy coin), incomplete
-    (a snapshot still out) -- and stop() writes the counters out."""
+    """not live (trade idea at 2 min in free mode), excluded (old token), incomplete (a busy coin's 10-minute download
+    never came) -- and stop() writes the counters out. (late: test_late_rows_are_skipped_and_counted)"""
     d, store, clock, runner, logs = setup(NAME_IDEA, SOLD_IDEA, not_live=[("H5@T2/1%", "not live: needs the feed")])
     launch(store, "A", T, name="Unique")
     snapshot(store, "A", T)                                         # busy (41 trades in 5 minutes)
@@ -251,14 +252,13 @@ def test_counters_for_everything_that_did_not_alert():
     store.append("snapshots", old, T + 65)
     runner.tick(T + 125 + 2)
     snapshots_done(store, "A")
-    runner.tick(T + 600 + LIVE_MAX_LATE_S[10] + 1 + 1000)           # A's 10-min row: late (no download; fallback)
+    runner.tick(T + 600 + LIVE_MAX_LATE_S[10] + 1 + 1000)           # A's 10-min row: its download never came
     runner.stop()
     c = AlertBook(d / "alerts.db").counts()
-    day = AlertBook.day(T + 2000)
     got = {(k[1], k[2]): n for k, n in c.items()}
     assert got[("H5@T2/1%", "not_live")] == 1                       # A's 2-minute row (busy)
     assert got[("all", "excluded")] >= 1                            # the old token
-    assert got[("H6@T10", "late")] == 1 and ("H6@T10", "fired") not in got
+    assert got[("H6@T10", "incomplete")] == 1 and ("H6@T10", "late") not in got and ("H6@T10", "fired") not in got
     assert got[("H10a@T2", "fired")] == 1
 
 
@@ -279,7 +279,83 @@ def test_incomplete_rows_never_alert():
     runner._flush_counts(T + 999)
     got = {(k[1], k[2]): n for k, n in runner.book.counts().items()}
     assert got == {("H11a@T10", "incomplete"): 1}, got
-    assert S.SNAP_WAIT_S > S.LIVE_MAX_LATE_S[2] and S.SNAP_WAIT_S > S.LIVE_MAX_LATE_S[5]   # 2/5-min: always "late"
+
+
+def test_restart_knows_skipped_snapshot_jobs_from_the_database():
+    """Before the start the tracker skipped A's 2-minute snapshot job (merged into the 3-minute one). Only the
+    database knows it is done: the 5-minute row must be complete right after T, not wait and end up incomplete."""
+    idea = entry("H11a@T5", "H11a", "socials", "ge1", "all", 5, 1.0)
+    d = pathlib.Path(tempfile.mkdtemp())
+    store = Store(d, clock=Clock(T))
+    launch(store, "A", T)
+    for a in (1, 2, 3, 5):
+        store.schedule(mint("A"), "dex", a, T + 60 * a)
+    snapshot(store, "A", T)                                         # the 1-minute snapshot
+    s = snap_row(mint("A"), T, 190)
+    s["age"], s["pairs"][0]["soc"] = 3, ["twitter", "telegram"]
+    store.clock.t = T + 190
+    store.append("snapshots", s, T + 190)                           # the 3-minute one (the 2-minute job was skipped)
+    for a, state in ((1, 2), (2, 3), (3, 2)):
+        store.finish(mint("A"), "dex", a, state)
+    store.clock.t = T + 250
+    runner = LiveRunner(store, d, d.parent / "lab-none", log=lambda m: None, tries_loader=fixed_tries(idea))
+    runner.start(background=False)                                 # the restart
+    runner.tick(T + 300 + 3)
+    assert [(a["try_id"], a["moment_min"]) for a in runner.book.recent()] == [("H11a@T5", 5)]
+
+
+def test_switch_interval_restored_after_a_failed_start():
+    d = pathlib.Path(tempfile.mkdtemp())
+    store = Store(d, clock=Clock(T))
+    before = sys.getswitchinterval()
+    real = S.LiveContext.rebuild
+    S.LiveContext.rebuild = lambda *a, **k: 1 / 0
+    try:
+        runner = LiveRunner(store, d, d.parent / "lab-none", log=lambda m: None, tries_loader=fixed_tries(NAME_IDEA))
+        runner.start(background=False)
+    finally:
+        S.LiveContext.rebuild = real
+    assert sys.getswitchinterval() == before
+    runner.tick(T)
+    assert runner.state.startswith("off: start-up failed")
+
+
+def test_backlog_cap_while_starting_frees_everything():
+    import threading
+    d = pathlib.Path(tempfile.mkdtemp())
+    store = Store(d, clock=Clock(T))
+    gate = threading.Event()
+    real, cap = S.LiveContext.rebuild, S.EVENT_BACKLOG_MAX
+
+    def slow(*a, **k):
+        gate.wait(10)
+        return real(*a, **k)
+    S.LiveContext.rebuild, S.EVENT_BACKLOG_MAX = slow, 3
+    try:
+        runner = LiveRunner(store, d, d.parent / "lab-none", log=lambda m: None, tries_loader=fixed_tries(NAME_IDEA))
+        runner.start(background=True)
+        for i in range(5):
+            launch(store, f"Z{i}", T + i)
+        runner.tick(T + 10)
+        assert runner.state.startswith("off: fell behind") and not runner.events and store.listeners == []
+        gate.set()
+        deadline = time.time() + 10
+        while time.time() < deadline and runner._ready is None and runner.state.startswith("off"):
+            time.sleep(0.05)
+            if threading.active_count() and not any(t.name == "live-start" for t in threading.enumerate()):
+                break
+        assert runner._ready is None and runner.lc is None          # the finished rebuild was let go
+    finally:
+        S.LiveContext.rebuild, S.EVENT_BACKLOG_MAX = real, cap
+
+
+def test_importing_the_tracker_loads_no_heavy_libraries():
+    import subprocess
+    repo = pathlib.Path(__file__).resolve().parents[1]
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import tracker.main; "
+            "print(int('pandas' in sys.modules), int('sklearn' in sys.modules), int('tracker.scanner' in sys.modules))")
+    out = subprocess.run([sys.executable, "-c", code, str(repo)], capture_output=True, text=True, timeout=120)
+    assert out.stdout.split() == ["0", "0", "0"], (out.stdout, out.stderr[-500:])
 
 
 def test_settled_checkpoint_releases_the_ten_minute_row():

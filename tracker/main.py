@@ -73,9 +73,12 @@ class Tracker:
         self.live_off = reason
         if live is not None:
             try:
-                self.store.unlisten(live._hear)
+                live.stop()                                 # stops hearing, writes its last counters, closes its book
             except Exception:  # noqa: BLE001
-                pass
+                try:
+                    self.store.unlisten(live._hear)
+                except Exception:  # noqa: BLE001
+                    pass
         log(f"live: switched off -- {reason} (the tracker keeps recording)")
 
     # ---------------------------------------------------------------- scheduling
