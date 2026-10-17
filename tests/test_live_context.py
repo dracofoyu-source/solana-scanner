@@ -1,0 +1,196 @@
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import tempfile
+import pandas as pd
+from tests._t import run
+import tests.test_dataset as TD
+from tests.test_dataset import DAY0, NOW, fetch, gz, mint, snap_row, tr
+from tracker.context import BOT_MIN_COINS
+from tracker.dataset import CLUE_COLUMNS
+from tracker.features import CTX_KEYS, TRADE_KEYS
+from tracker.live_context import (COINS_KEEP_S, NAMES_KEEP_S, TEN_DEADLINE_S, LiveContext, events_between, replay)
+
+
+def _live(root, start, end, cache):
+    lc, report = LiveContext.rebuild(root, start, cache_path=cache)
+    rows = replay(lc, events_between(root, start, end), end)
+    return lc, report, rows
+
+
+def test_replay_matches_the_lab():
+    """Saved data replayed as if live (rebuilt empty at DAY0) gives every coin the lab's 'known before launch' and the
+    lab's rows: whole rows at 10 min (or once a download has landed), the non-trade clues at 2 and 5 min."""
+    d, root, summary, df, seen = TD._recorded_build()
+    lc, report, rows = _live(root, DAY0, NOW, root / "live" / "cache.json")
+    got = [r for r in rows if r.row is not None]
+    assert len(got) == len(df) and report["young"] == 0
+    non_trade = [k for k in CLUE_COLUMNS if k not in TRADE_KEYS]
+    for r in got:
+        lab = df[(df["mint"] == r.mint) & (df["moment"] == r.moment)].iloc[0]
+        batch_known = seen[r.mint][1]
+        assert {k: r.known[k] for k in CTX_KEYS} == {k: batch_known[k] for k in CTX_KEYS}, (r.mint[:1], r.moment)
+        assert set(r.known["bot_wallets"]) == set(batch_known["bot_wallets"]), (r.mint[:1], r.moment)
+        traders = {x[1] for x in lc_trades(root, r.mint)}
+        assert r.known["proven_wallets"] == set(batch_known["proven_wallets"]) & traders
+        on_time = r.moment == 10 or r.row["meta_trades_ok"] == 1
+        keys = [k for k in r.row if k not in TD.BATCH_ONLY] if on_time else non_trade
+        for k in keys:
+            assert TD._same(lab[k], r.row[k]), (r.mint[:1], r.moment, k, lab[k], r.row[k])
+        if not on_time:
+            assert all(r.row[k] is None for k in TRADE_KEYS)
+    assert all(r.scored_at >= r.due for r in rows)
+
+
+def lc_trades(root, m):
+    trades, _ = TD.load_trades(root, {m})
+    return trades.get(m, [])
+
+
+def test_restart_midway_changes_nothing():
+    """Rebuilt from the saved files at X (half-way through the launches) and carried on, the rows after X are the same
+    as never stopping; the rows that came due before X are skipped (they'd be late) and counted."""
+    d, root = TD.fixture()
+    cache = pathlib.Path(tempfile.mkdtemp()) / "c.json"
+    _, _, rows1 = _live(root, DAY0, NOW, cache)
+    first = {(r.mint, r.moment): r for r in rows1}
+    x = DAY0 + 3600 + 450
+    lc2, report, rows2 = _live(root, x, NOW, pathlib.Path(tempfile.mkdtemp()) / "c.json")
+    assert report["rows_skipped"] > 0 and len(rows2) + report["rows_skipped"] == len(rows1)
+    for r in rows2:
+        a = first[(r.mint, r.moment)]
+        assert r.row == a.row and r.known == a.known, (r.mint[:1], r.moment)
+
+
+def _coin(tag, created, creator="C1", name=None, sol=1.0):
+    return {"mint": mint(tag), "created": created, "creator": creator, "name": name or f"name {tag}", "symbol": tag,
+            "sol_amount": sol, "instant": 0, "migrated": None}
+
+
+def _snap(tag, created, sec, pc_age_s=0.5):
+    s = snap_row(mint(tag), created, sec)
+    s["pairs"][0]["pc"] = (created - pc_age_s) * 1000
+    return s
+
+
+def test_old_token_taken_back_out():
+    t = DAY0 + 3600
+    lc = LiveContext()
+    lc.launch(_coin("A", t, name="Foo"))
+    lc.launch(_coin("B", t + 30))
+    lc.snapshot(_snap("A", t, 60, pc_age_s=400 * 86400))        # A's pair is 400 days old: an old token
+    lc.launch(_coin("C", t + 90, name="Foo"))
+    for tag, created in (("B", t + 30), ("C", t + 90)):
+        lc.snapshot(_snap(tag, created, 60))
+    rows = {(r.mint, r.moment): r for r in lc.due(t + 400)}
+    assert rows[(mint("B"), 2)].known["creator_launches"] == 0      # A no longer counts for its creator...
+    assert rows[(mint("C"), 2)].known["same_name_1h"] == 0          # ...or its name
+    assert mint("A") in lc.old
+
+
+def test_bot_wallets_frozen_at_launch():
+    """A wallet that turns bot after a coin launched is not a bot for that coin; it is for coins launched after."""
+    t = DAY0 + 3600
+    lc = LiveContext()
+    lc.launch(_coin("X", t))
+    for i in range(BOT_MIN_COINS):                                 # wallet 77 trades in 5 coins, seen at t + 50
+        lc.download(fetch(mint(f"Q{i}"), t - 600, [tr(t - 600, 590 + i, 77)], at=650))
+    lc.launch(_coin("Y", t + 60))
+    assert 77 not in lc.young[mint("X")].bots and 77 in lc.young[mint("Y")].bots
+    for tag, created in (("X", t), ("Y", t + 60)):
+        lc.snapshot(_snap(tag, created, 60))
+        lc.download(fetch(mint(tag), created, [tr(created, 0, 1), tr(created, 20, 77)], at=640))
+    rows = {(r.mint, r.moment): r for r in lc.due(t + 60 + 650)}
+    assert rows[(mint("X"), 10)].row["bot_trade_share"] == 0 and 77 not in rows[(mint("X"), 2)].known["bot_wallets"]
+    assert rows[(mint("Y"), 10)].row["bot_trade_share"] == 0.5
+
+
+def test_proven_wallets_count_from_the_grade_time():
+    t = DAY0 + 3600
+    lc = LiveContext()
+    runner = _coin("R", t - 90000, creator="CR")
+    lc.coins[runner["mint"]] = runner
+    assert lc.runner(runner["mint"], t + 100, [tr(runner["created"], 5, 31), tr(runner["created"], 9, 32)], coin=runner)
+    for tag, created in (("E", t), ("L", t + 200)):
+        lc.launch(_coin(tag, created))
+        lc.snapshot(_snap(tag, created, 60))
+        lc.download(fetch(mint(tag), created, [tr(created, 0, 9), tr(created, 30, 31)], at=640))
+    rows = {(r.mint, r.moment): r for r in lc.due(t + 200 + TEN_DEADLINE_S)}
+    assert rows[(mint("E"), 10)].known["proven_wallets"] == set()   # graded after E launched
+    assert rows[(mint("L"), 10)].known["proven_wallets"] == {31}
+    assert rows[(mint("L"), 10)].row["proven_buyers"] == 1 and rows[(mint("E"), 10)].row["proven_buyers"] == 0
+    assert rows[(mint("L"), 2)].known["creator_runners"] == 0       # R's creator is CR, not C1
+
+
+def test_ten_minute_row_waits_for_its_download():
+    t = DAY0 + 3600
+    lc = LiveContext()
+    for tag in ("D", "S", "N"):
+        lc.launch(_coin(tag, t))
+        lc.snapshot(_snap(tag, t, 60))
+    assert {(r.mint, r.moment) for r in lc.due(t + 600)} == {(mint(tag), m) for tag in "DSN" for m in (2, 5)}
+    lc.download(fetch(mint("D"), t, [tr(t, 0, 1), tr(t, 30, 2)], at=650))
+    lc.settled(mint("S"), 10)                                       # not busy: the tracker skipped its download
+    assert {r.mint for r in lc.due(t + 660)} == {mint("D"), mint("S")}
+    assert lc.due(t + TEN_DEADLINE_S - 1) == []
+    late = lc.due(t + TEN_DEADLINE_S)
+    assert [(r.mint, r.moment) for r in late] == [(mint("N"), 10)] and not lc.young
+
+
+def test_graduations_count_only_when_earned():
+    t = DAY0 + 3600
+    lc = LiveContext()
+    lc.launch(_coin("G", t))
+    lc.migrate(mint("G"), t + 900, 0)
+    lc.launch(_coin("I", t + 10, creator="C2", sol=85))
+    lc.migrate(mint("I"), t + 12, 1)
+    old = _coin("Z", t - 5 * 86400, creator="C3")                   # no longer kept: the database row comes along
+    lc.migrate(old["mint"], t + 950, 0, coin=old)
+    for tag, creator in (("H", "C1"), ("J", "C2"), ("K", "C3")):
+        lc.launch(_coin(tag, t + 1000, creator=creator))
+        lc.snapshot(_snap(tag, t + 1000, 60))
+    rows = {r.mint: r.known for r in lc.due(t + 1130) if r.moment == 2}
+    assert rows[mint("H")]["creator_graduated"] == 1 and rows[mint("J")]["creator_graduated"] == 0
+    assert rows[mint("K")]["creator_graduated"] == 1
+
+
+def test_prune_keeps_only_what_rows_can_need():
+    t = DAY0 + 3600
+    lc = LiveContext()
+    lc.launch(_coin("P", t, name="Old name"))
+    lc.launch(_coin("Q", t + NAMES_KEEP_S + 10, name="New name"))
+    lc.prune(t + NAMES_KEEP_S + 20)
+    assert set(lc.k.names) == {"newname", "q"}                      # P's name and symbol are older than 7 h
+    lc.due(t + COINS_KEEP_S + 3600)
+    lc.prune(t + COINS_KEEP_S + 3600)
+    assert not lc.k.names and set(lc.coins) == {mint("Q")} and not lc.young   # P is 4 days old, Q isn't yet
+    assert lc.k.launches["C1"] == [t, t + NAMES_KEEP_S + 10]        # launch counts are for all time
+
+
+def test_cache_remembers_finished_days():
+    """The first start reads every day file and caches the finished days; the next one reads far fewer and agrees."""
+    d, root = TD.fixture()
+    cache = root / "live" / "cache.json"
+    lc1, rep1 = LiveContext.rebuild(root, NOW, cache_path=cache)
+    assert cache.exists() and rep1["cache"] == "no cache yet: built"
+    lc2, rep2 = LiveContext.rebuild(root, NOW, cache_path=cache)
+    assert rep2["cache"] == "cache used" and rep2["files_read"] < rep1["files_read"]
+    assert lc1.old == lc2.old == {mint("O"), mint("U")}
+    assert lc1.proven_at == lc2.proven_at and lc1.k.launches == lc2.k.launches and lc1.k.runners == lc2.k.runners
+
+
+def test_late_runner_after_its_day_was_cached():
+    """A coin graded a runner after its day was cached still gets its first trades read (from its own day files)."""
+    d, root = TD.fixture()
+    cache = root / "live" / "cache.json"
+    s = TD.Store(root)
+    s.put_grade(mint("K"), 2, TD.grade(0))
+    s.close()
+    LiveContext.rebuild(root, NOW, cache_path=cache)
+    s = TD.Store(root)
+    for m in (2, 5, 10):
+        s.put_grade(mint("K"), m, TD.grade(1))                     # K turns out a runner after the cache was written
+    s.close()
+    lc, _ = LiveContext.rebuild(root, NOW, cache_path=cache)
+    assert 5 in lc.proven_at                                        # K's early buyer (wallet 5 at +30 s)
+
+
+if __name__ == "__main__": run(globals())

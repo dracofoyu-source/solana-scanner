@@ -1,0 +1,522 @@
+"""Stage 3: what the live tracker knew before each coin launched -- the same facts the lab's dataset gives the coin.
+
+Two unchanged `context.Context` objects and a little bookkeeping (design: the stage-3 plan, step 2):
+- `k` answers the per-creator / per-name counts. Launches go in at once (dataset.feed_launch), graduations when they
+  happen, runners' creators at their grade time. Its answers are time-filtered, so a coin can be asked about at any
+  later moment; an old token (an established coin the launch feed reported as new) is taken back out as soon as a
+  snapshot or download shows it is old.
+- `w` holds downloaded trades (dataset.feed_trades, after the old check) and is advanced in launch order as coins
+  arrive: each young coin keeps a frozen copy of the bot wallets at its launch.
+- Proven wallets are kept as wallet -> when it became proven (dataset.feed_runner's own early-buyer rule); a row asks
+  only about the coin's own traders.
+Rows are dataset.row_for's, scored at 2 and 5 min and at 10 min once the 10-minute download has landed or been settled
+(or its deadline passed). Nothing here trades, calls the network or writes anything except its cache file.
+"""
+import bisect
+import collections
+import json
+import math
+import os
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from tracker.config import (GRADE_GIVE_UP_H, INSTANT_MIGRATE_S, INSTANT_SOL, TRADE_AGES_MIN, TRADE_DEADLINE_S,
+                            TRADE_DELAY_S)
+from tracker.context import BOT_WINDOW_S, Context, norm
+from tracker.dataset import (COIN_COLS, EARLY_BUYER_S, NO_WALLET_ID, _files, _read, _ro, _slim, coin_basis,
+                             counts_as_graduation, creator_wallet_id, feed_launch, feed_runner, feed_trades, is_old,
+                             is_runner, load_trades, row_for)
+from tracker.features import CTX_KEYS, LAB_MOMENTS
+
+COIN_FIELDS = tuple(s.strip() for s in COIN_COLS.split(","))     # the coin columns the lab reads
+TEN = TRADE_AGES_MIN[0]
+TEN_DEADLINE_S = 60 * TEN + TRADE_DELAY_S + TRADE_DEADLINE_S[TEN]   # by then the 10-minute grab is done or dropped
+NAMES_KEEP_S = 7 * 3600            # Context.at() looks 6 h back for same-name coins
+COINS_KEEP_S = 4 * 86400           # graduations / grades of older coins still find their creator in the database
+TRADES_BACK_S = 2 * BOT_WINDOW_S   # at a rebuild, downloads this far back fill the bot-wallet window
+CACHE_VERSION = 1
+INF = math.inf
+
+
+def _day(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+
+
+def _next_day(d):
+    return (datetime.strptime(d, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def wallet_lookup(db_path):
+    """wallet address -> saved id or None, through its own read-only connection (never loads the whole table)."""
+    db = _ro(db_path)
+    db.row_factory = None
+
+    def lookup(addr):
+        r = db.execute("SELECT id FROM wallets WHERE addr=?", (addr,)).fetchone()
+        return r[0] if r else None
+    return lookup
+
+
+def _days_between(a, b):
+    """Day names from a to b inclusive (YYYY-MM-DD strings)."""
+    d, end, out = datetime.strptime(a, "%Y-%m-%d"), datetime.strptime(b, "%Y-%m-%d"), []
+    while d <= end:
+        out.append(d.strftime("%Y-%m-%d"))
+        d += timedelta(days=1)
+    return out
+
+
+class _Tap:
+    """Stands in for a Context so feed_runner's own rule says which wallets it would prove, and from when."""
+    def __init__(self):
+        self.got = None
+
+    def add_runner(self, created, wallets, creator=None, visible_at=None):
+        self.got = (created, frozenset(wallets), creator, visible_at)
+
+
+class Young:
+    """A coin still waiting for one of its rows."""
+    __slots__ = ("coin", "bots", "snaps", "snap_ts", "best", "trades", "fetches", "settled10", "scored")
+
+    def __init__(self, coin, bots):
+        self.coin, self.bots = coin, bots
+        self.snaps, self.snap_ts = [], set()
+        self.best = collections.defaultdict(list)            # same de-duplication as dataset.load_trades
+        self.trades, self.fetches = [], []
+        self.settled10 = False
+        self.scored = set()
+
+
+class LiveRow:
+    __slots__ = ("mint", "moment", "due", "scored_at", "row", "known")
+
+    def __init__(self, mint, moment, due, scored_at, row, known):
+        self.mint, self.moment, self.due, self.scored_at, self.row, self.known = mint, moment, due, scored_at, row, known
+
+    def __repr__(self):
+        return f"LiveRow({self.mint[:6]}.., {self.moment} min, late {self.scored_at - self.due:.0f} s)"
+
+
+class LiveContext:
+    def __init__(self, wallet_id=lambda addr: None):
+        """wallet_id(addr) -> the saved wallet id or None (read-only; the tracker's wallets table)."""
+        self.k, self.w = Context(), Context()
+        self.wallet_id = wallet_id
+        self.young = {}                    # mint -> Young
+        self.coins = {}                    # mint -> coin dict (kept COINS_KEEP_S for graduations / old tokens)
+        self.fed = {}                      # mint -> graduation time fed to k (None = launch only)
+        self.old = set()
+        self.proven_at = {}                # wallet -> earliest time it counts as proven
+        self.w_now = -INF
+        self._bots = frozenset()
+        self.stats = collections.Counter()
+
+    # ---------------------------------------------------------------- events
+    def launch(self, coin):
+        """A new coin (the feed's create event). Must come in launch order."""
+        m = coin["mint"]
+        if m in self.coins:
+            return
+        c = {k: coin.get(k) for k in COIN_FIELDS}
+        self._advance_w(c["created"])
+        bots = frozenset(self.w.bots)
+        if bots != self._bots:
+            self._bots = bots                                 # consecutive coins share one copy while it is unchanged
+        self.coins[m] = c
+        self.young[m] = Young(c, self._bots)
+        if m not in self.old:
+            feed_launch(self.k, c)
+            self.fed[m] = c["migrated"] if counts_as_graduation(c) else None
+        self.stats["launches"] += 1
+
+    def migrate(self, mint, ts, instant, coin=None):
+        """A graduation; instant = the coin's instant flag after the store applied its rule (store.mark_migrated).
+        coin: the database row, for a coin older than COINS_KEEP_S that is no longer kept here."""
+        c = self.coins.get(mint)
+        if c is None and coin is not None and mint not in self.old:
+            c = {k: coin.get(k) for k in COIN_FIELDS}
+            c["migrated"] = None
+            self.coins[mint], self.fed[mint] = c, None
+        if c is None or c.get("migrated") is not None:
+            return
+        c["migrated"], c["instant"] = ts, instant
+        if mint in self.fed and self.fed[mint] is None and counts_as_graduation(c):
+            self.k.add_graduation(c.get("creator"), ts)
+            self.fed[mint] = ts
+
+    def snapshot(self, row):
+        y = self.young.get(row.get("mint"))
+        if y is None or row.get("ts") is None or row["ts"] in y.snap_ts:
+            return
+        y.snap_ts.add(row["ts"])
+        bisect.insort(y.snaps, {"ts": row["ts"], "pairs": [_slim(p) for p in row.get("pairs") or [] if isinstance(p, dict)]},
+                      key=lambda s: s["ts"])
+        self._check_old(y)
+
+    def download(self, row):
+        """A saved trade download (store.append("trades", ...)): its record and its new trades."""
+        m = row.get("mint")
+        rec = (row.get("fetched") or 0, bool(row.get("complete")), row.get("age"), row.get("why"))
+        new = [tuple(x) for x in row.get("new") or []]
+        y = self.young.get(m)
+        if y is not None:
+            copies = collections.defaultdict(list)
+            for x in new:
+                copies[(x[0], x[1], x[2], x[3], x[4])].append(x)
+            for key, lst in copies.items():
+                if len(lst) > len(y.best[key]):
+                    y.best[key] = lst
+            y.trades = sorted((x for lst in y.best.values() for x in lst), key=lambda x: (x[0], x[7] or 0))
+            bisect.insort(y.fetches, rec)
+            if row.get("age") == TEN:
+                y.settled10 = True
+            self._check_old(y)
+        if m in self.old:
+            return                                            # an old token's trades never reach the context
+        feed_trades(self.w, self.coins.get(m) or {"mint": m}, new, [rec])
+
+    def settled(self, mint, age):
+        """The tracker finished a coin's trade checkpoint without a download (not busy, or dropped)."""
+        y = self.young.get(mint)
+        if y is not None and age == TEN:
+            y.settled10 = True
+
+    def runner(self, mint, grade_time, trades, coin=None):
+        """A runner's 24 h grade was written at grade_time: its early buyers become proven, its creator gets a runner."""
+        c = dict(coin or self.coins.get(mint) or {})
+        if not c:
+            return False
+        c["creator_wallet"] = creator_wallet_id(c.get("creator"), self.wallet_id)
+        tap = _Tap()
+        if not feed_runner(tap, c, trades, grade_time):
+            return False
+        created, wallets, creator, visible = tap.got
+        self.k.add_runner(created, (), creator, visible_at=visible)
+        for w in wallets:
+            if visible < self.proven_at.get(w, INF):
+                self.proven_at[w] = visible
+        self.stats["runners"] += 1
+        return True
+
+    # ---------------------------------------------------------------- rows
+    def ready(self, y, moment, now):
+        at = y.coin["created"] + 60 * moment
+        if now < at:
+            return False
+        return moment != TEN or y.settled10 or now >= y.coin["created"] + TEN_DEADLINE_S
+
+    def due(self, now):
+        """Rows that became ready by now, oldest first; each young coin is dropped once all its rows are out."""
+        out = []
+        for m, y in list(self.young.items()):
+            for moment in LAB_MOMENTS:
+                if moment not in y.scored and self.ready(y, moment, now):
+                    y.scored.add(moment)
+                    row, known = self.row(y, moment)
+                    out.append(LiveRow(m, moment, y.coin["created"] + 60 * moment, now, row, known))
+            if len(y.scored) == len(LAB_MOMENTS):
+                del self.young[m]
+        self.stats["rows"] += sum(r.row is not None for r in out)
+        out.sort(key=lambda r: (r.due, r.mint, r.moment))
+        return out
+
+    def row(self, y, moment):
+        c = y.coin
+        if c.get("creator_wallet") in (None, NO_WALLET_ID):  # the creator may have got an id from this coin's download
+            c["creator_wallet"] = creator_wallet_id(c.get("creator"), self.wallet_id)
+        k = self.k.at(c)
+        traders = {x[1] for x in y.trades}
+        known = {key: k[key] for key in CTX_KEYS}
+        known["bot_wallets"] = y.bots
+        known["proven_wallets"] = {w for w in traders if self.proven_at.get(w, INF) <= c["created"]}
+        return row_for(c, y.trades or None, y.snaps, known, moment, coin_basis(c, y.fetches, y.snaps)), known
+
+    # ---------------------------------------------------------------- upkeep
+    def prune(self, now):
+        """Forget what no future row can need: names older than 6 h (+1 h), coins older than COINS_KEEP_S."""
+        for key, lst in list(self.k.names.items()):
+            i = bisect.bisect_left(lst, (now - NAMES_KEEP_S,))
+            if i:
+                del lst[:i]
+            if not lst:
+                del self.k.names[key]
+        old = [m for m, c in self.coins.items() if c["created"] < now - COINS_KEEP_S and m not in self.young]
+        for m in old:
+            del self.coins[m]
+            self.fed.pop(m, None)
+
+    def _advance_w(self, t):
+        if t > self.w_now:
+            self.w.at({"mint": None, "created": t})          # moves the bot-wallet window to t (launch order)
+            self.w_now = t
+
+    def _check_old(self, y):
+        m = y.coin["mint"]
+        if m not in self.old and is_old(y.coin, y.trades, y.snaps):
+            self.mark_old(m)
+
+    def mark_old(self, m):
+        """An old token: take its launch, names and graduation back out of k; its later trades are never fed."""
+        self.old.add(m)
+        self.stats["old"] += 1
+        c = self.coins.get(m)
+        if c is None or m not in self.fed:
+            return
+        grad = self.fed.pop(m)
+        lst = self.k.launches.get(c.get("creator"), [])
+        i = bisect.bisect_left(lst, c["created"])
+        if i < len(lst) and lst[i] == c["created"]:
+            del lst[i]
+        for key in {norm(c.get("name")), norm(c.get("symbol"))} - {""}:
+            names = self.k.names.get(key, [])
+            if (c["created"], m) in names:
+                names.remove((c["created"], m))
+        if grad is not None:
+            g = self.k.grads.get(c.get("creator"), [])
+            i = bisect.bisect_left(g, grad)
+            if i < len(g) and g[i] == grad:
+                del g[i]
+
+    # ---------------------------------------------------------------- start-up
+    @classmethod
+    def rebuild(cls, data_dir, now, wallet_id=None, cache_path=None, settled=(), log=None):
+        """What the tracker knew at `now`, from tracker.db + its day files (nothing after `now` is used). Rows that
+        were ready by `now` count as done: after a restart they would be late. settled: young coins whose 10-minute
+        trade checkpoint is already finished (from the tracker's checkpoints). Returns (LiveContext, report)."""
+        t0 = time.time()
+        data_dir = Path(data_dir)
+        db = _ro(data_dir / "tracker.db")
+        try:
+            coins = [dict(r) for r in db.execute(f"SELECT {COIN_COLS} FROM coins WHERE created <= ? ORDER BY created",
+                                                 (now,))]
+            grades = collections.defaultdict(dict)
+            for g in db.execute("SELECT * FROM grades ORDER BY audit DESC"):
+                grades[g["mint"]][g["moment"]] = dict(g)
+        finally:
+            db.close()
+        lc = cls(wallet_id or wallet_lookup(data_dir / "tracker.db"))
+        by_mint = {c["mint"]: c for c in coins}
+        runners = {m for m, gs in grades.items() if is_runner(gs) and m in by_mint}
+        young_from = now - TEN_DEADLINE_S - 300
+        hist = History(data_dir, cache_path or data_dir / "live" / "cache.json", now)
+        judged = hist.judge(by_mint, young_from, runners)
+        lc.old = set(judged["old"])
+        for c in coins:                                       # every earlier launch, in launch order
+            if c["created"] >= young_from:
+                break
+            m = c["mint"]
+            mig = c["migrated"] if c.get("migrated") is not None and c["migrated"] <= now else None
+            lc.coins[m] = {k: (mig if k == "migrated" else c.get(k)) for k in COIN_FIELDS}
+            if m not in lc.old:
+                feed_launch(lc.k, lc.coins[m])
+                lc.fed[m] = mig if counts_as_graduation(lc.coins[m]) else None
+        for m in sorted(runners):
+            t = judged["grade_time"].get(m, by_mint[m]["created"] + GRADE_GIVE_UP_H * 3600)
+            lc.runner(m, t, judged["runner_trades"].get(m), coin=by_mint[m])
+        young = [c for c in coins if c["created"] >= young_from]
+        recent = hist.recent_rows(now, min([now - TRADES_BACK_S] + [c["created"] for c in young]),
+                                  {c["mint"] for c in young})
+        events = [(c["created"], 0, "launch", c) for c in young]
+        events += [(c["migrated"], 2, "migrate", c) for c in young
+                   if c.get("migrated") is not None and c["migrated"] <= now]
+        events += [(r["ts"], 1, "snapshot", r) for r in recent["snapshots"]]
+        events += [(r["fetched"], 1, "download", r) for r in recent["trades"]]
+        events.sort(key=lambda e: (e[0], e[1]))
+        for _, _, kind, x in events:
+            _apply(lc, kind, x)
+        for m in settled:
+            lc.settled(m, TEN)
+        skipped = lc.due(now)                                 # ready while the tracker was down: too late now
+        lc.prune(now)
+        report = {"seconds": round(time.time() - t0, 1), "coins": len(coins), "young": len(lc.young),
+                  "old_tokens": len(lc.old), "runners": lc.stats["runners"], "rows_skipped": len(skipped),
+                  "files_read": hist.files_read, "cache": hist.cache_note}
+        if log:
+            log(f"live context rebuilt: {report}")
+        return lc, report
+
+
+def _apply(lc, kind, x, t=None):
+    """One saved event into lc, the way the tracker will hand it over live."""
+    if kind == "launch":                                      # at launch only the create event's facts are known
+        lc.launch(dict(x, migrated=None, instant=1 if (x.get("sol_amount") or 0) >= INSTANT_SOL else 0))
+    elif kind == "migrate":
+        lc.migrate(x["mint"], x["migrated"], x["instant"], coin=x)
+    elif kind == "snapshot":
+        lc.snapshot(x)
+    elif kind == "download":
+        lc.download(x)
+    elif kind == "runner":
+        coin, trades = x
+        lc.runner(coin["mint"], t, trades, coin=coin)
+
+
+class History:
+    """Facts about finished days, cached in cache.json: old tokens (dataset.is_old on all their data) and runners'
+    first-10-minute trades + grade times. A day's coins are final once the day after it has ended (no file of theirs
+    can change); later days are read again at every start."""
+
+    def __init__(self, data_dir, cache_path, now):
+        self.dir, self.path, self.now = Path(data_dir), Path(cache_path), now
+        self.files_read = 0
+        self.cache_note = "cache used"
+
+    def _load(self):
+        try:
+            c = json.loads(self.path.read_text(encoding="utf-8"))
+            if c.get("version") == CACHE_VERSION:
+                return c
+            self.cache_note = "cache from another version: rebuilt"
+        except (OSError, ValueError):
+            self.cache_note = "no cache yet: built"
+        return {"version": CACHE_VERSION, "final_through": None, "old": [], "grade_time": {}, "runner_trades": {}}
+
+    def _save(self, c):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(c, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def _rows(self, kind, days):
+        for p in _files(self.dir, kind, days):
+            self.files_read += 1
+            yield from _read(p)
+
+    def judge(self, by_mint, young_from, runners):
+        """{"old": mints, "grade_time": {mint: t}, "runner_trades": {mint: trades}} for coins launched before
+        young_from, from data up to now only. Finished days come from the cache, which is extended and saved."""
+        cache = self._load()
+        now_day = _day(self.now)
+        final = (datetime.strptime(now_day, "%Y-%m-%d") - timedelta(days=2)).strftime("%Y-%m-%d")
+        done = cache["final_through"]
+        coins = {m: c for m, c in by_mint.items() if c["created"] < young_from}
+        todo = {m for m, c in coins.items() if done is None or _day(c["created"]) > done}
+        # runners graded after their day was cached still need their first trades (grades come 25.5-80 h later)
+        late_runners = {m for m in runners & set(coins) if m not in todo and m not in cache["runner_trades"]}
+        want_trades = (runners & todo) | late_runners
+        days = {_day(coins[m]["created"]) for m in todo | late_runners}
+        days |= {_next_day(d) for d in days}
+        first, pc = {}, {}
+        keep = collections.defaultdict(dict)
+        for r in self._rows("trades", days):
+            m = r.get("mint")
+            if (m not in todo and m not in late_runners) or (r.get("fetched") or 0) > self.now:
+                continue
+            for x in r.get("new") or []:
+                if m not in first or x[0] < first[m]:
+                    first[m] = x[0]
+            if m in want_trades:
+                copies = collections.defaultdict(list)
+                for x in r.get("new") or []:
+                    if x[0] <= coins[m]["created"] + EARLY_BUYER_S:
+                        copies[(x[0], x[1], x[2], x[3], x[4])].append(list(x))
+                for key, lst in copies.items():
+                    if len(lst) > len(keep[m].get(key, ())):
+                        keep[m][key] = lst
+        for r in self._rows("snapshots", days):
+            m = r.get("mint")
+            if m not in todo or r.get("ts") is None or r["ts"] > self.now:
+                continue
+            for p in r.get("pairs") or []:
+                v = p.get("pc") if isinstance(p, dict) else None
+                if isinstance(v, (int, float)) and (m not in pc or v < pc[m]):
+                    pc[m] = v
+        gtime = dict(cache["grade_time"])
+        cdays = None if done is None else set(_days_between(done, now_day))
+        for r in self._rows("candles", cdays):
+            m, t = r.get("mint"), r.get("fetched")
+            if r.get("interval") == "5m" and m and isinstance(t, (int, float)) and t <= self.now:
+                gtime[m] = min(t, gtime.get(m, t))
+        old_new = set()
+        for m in todo:
+            tr = [(first[m],)] if m in first else None
+            sn = [{"pairs": [{"pc": pc[m]}]}] if m in pc else None
+            if is_old(coins[m], tr, sn):
+                old_new.add(m)
+        early = {m: sorted((tuple(x) for lst in v.values() for x in lst), key=lambda x: (x[0], x[7] or 0))
+                 for m, v in keep.items()}
+        trades = {m: [tuple(x) for x in v] for m, v in cache["runner_trades"].items()}
+        trades.update(early)
+        out = {"old": set(cache["old"]) | old_new, "grade_time": gtime, "runner_trades": trades}
+        if done is None or final > done:                      # days now finished: remember them
+            fin = {m for m in todo if _day(coins[m]["created"]) <= final}
+            keep_trades = {m: v for m, v in trades.items() if m in cache["runner_trades"] or m in late_runners
+                           or (m in fin and m in runners)}
+            self._save({"version": CACHE_VERSION, "final_through": final if done is None else max(final, done),
+                        "old": sorted(set(cache["old"]) | (old_new & fin)),
+                        "grade_time": gtime, "runner_trades": {m: [list(x) for x in v] for m, v in keep_trades.items()}})
+        return out
+
+    def recent_rows(self, now, since, young_mints):
+        """Trade downloads fetched in [since, now] and the young coins' snapshots up to now."""
+        days = set(_days_between(_day(since), _day(now)))
+        trades = [r for r in self._rows("trades", days) if since <= (r.get("fetched") or 0) <= now]
+        snaps = [r for r in self._rows("snapshots", days)
+                 if r.get("mint") in young_mints and r.get("ts") is not None and r["ts"] <= now]
+        return {"trades": trades, "snapshots": snaps}
+
+
+# ---------------------------------------------------------------- replaying saved data as if it were live
+def events_between(data_dir, start, end):
+    """Every event the tracker saw in [start, end), from tracker.db + day files, as (time, order, kind, payload)."""
+    data_dir = Path(data_dir)
+    db = _ro(data_dir / "tracker.db")
+    try:
+        coins = [dict(r) for r in db.execute(f"SELECT {COIN_COLS} FROM coins WHERE created < ? ORDER BY created",
+                                             (end,))]
+        grades = collections.defaultdict(dict)
+        for g in db.execute("SELECT * FROM grades ORDER BY audit DESC"):
+            grades[g["mint"]][g["moment"]] = dict(g)
+    finally:
+        db.close()
+    by_mint = {c["mint"]: c for c in coins}
+    days = set(_days_between(_day(start - 86400), _day(end)))
+    ev = []
+    for c in coins:
+        if start <= c["created"] < end:
+            ev.append((c["created"], 0, "launch", c))
+        if c.get("migrated") is not None and start <= c["migrated"] < end:
+            ev.append((c["migrated"], 2, "migrate", c))
+    for p in _files(data_dir, "snapshots", days):
+        for r in _read(p):
+            if r.get("ts") is not None and start <= r["ts"] < end:
+                ev.append((r["ts"], 1, "snapshot", r))
+    for p in _files(data_dir, "trades", days):
+        for r in _read(p):
+            if start <= (r.get("fetched") or 0) < end:
+                ev.append((r["fetched"], 1, "download", r))
+    gtimes = {}
+    for p in _files(data_dir, "candles"):
+        for r in _read(p):
+            m, t = r.get("mint"), r.get("fetched")
+            if r.get("interval") == "5m" and m and isinstance(t, (int, float)):
+                gtimes[m] = min(t, gtimes.get(m, t))
+    due = {}
+    for m, gs in grades.items():
+        if is_runner(gs) and m in by_mint:
+            t = gtimes.get(m, by_mint[m]["created"] + GRADE_GIVE_UP_H * 3600)
+            if start <= t < end:
+                due[m] = t
+    if due:
+        rdays = {_day(by_mint[m]["created"]) for m in due}
+        rtrades, _ = load_trades(data_dir, set(due), rdays | {_next_day(d) for d in rdays})
+        for m, t in due.items():
+            ev.append((t, 3, "runner", (by_mint[m], rtrades.get(m))))
+    ev.sort(key=lambda e: (e[0], e[1]))
+    return ev
+
+
+def replay(lc, events, end, step_s=60):
+    """Feed saved events to lc in time order, asking for rows every step_s of event time and at the end."""
+    rows, next_due = [], None
+    for t, _, kind, x in events:
+        if next_due is None:
+            next_due = t
+        while t >= next_due:
+            rows += lc.due(next_due)
+            next_due += step_s
+        _apply(lc, kind, x, t)
+    rows += lc.due(end)
+    return rows
