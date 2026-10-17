@@ -132,6 +132,10 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   🍯honeypot is removed and its author kicked (never the owner, OWNER/MODERATOR, bots, webhooks); a warning note is
   posted in the channel; works in the real channel during the dry run. Setting `"honeypot"` in config.json. The bot
   can't kick roles above "Candled BOT" (Premium Access sits above it) -- logged, message still removed.
+- **Server rules POSTED in #rules 16 Oct ~20:55** (session af3c0ed0; owner: "Post as written"): one bot message, two
+  orange embeds (12 rules + "Stay safe": never share keys, staff never DM first, buy only on candled.wtf, not financial
+  advice). Text + tool: `python data/discord/rules_post.py preview | post | update` (git-ignored, next to
+  lock_server.py); `update` edits the same message (id in data/discord/rules_message.json), never repost.
 - **Richer cards built + reviewed** on branch discord-cards (b4cd55f; worktree .worktrees/discord-cards): score,
   safety, tracker facts, tracking replies, /stats, CA only inside the card (owner). Awaits the owner's merge OK. Owner
   told: ~800 extra reply messages/day in callouts once live; alternative = one daily summary post.
