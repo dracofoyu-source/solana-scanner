@@ -301,4 +301,16 @@ def test_unlisten():
     s.close()
 
 
+def test_checkpoint_state():
+    d, s = mk()
+    assert s.checkpoint_state("M", "grade5m") is None                # never scheduled (or pruned)
+    s.schedule("M", "grade5m", 1530, 100.0)
+    assert s.checkpoint_state("M", "grade5m") == 0
+    s.take_due("grade5m", 200.0, 10)
+    assert s.checkpoint_state("M", "grade5m") == 1
+    s.finish("M", "grade5m", 1530, 3)
+    assert s.checkpoint_state("M", "grade5m") == 3 and s.checkpoint_state("M", "grade1m") is None
+    s.close()
+
+
 if __name__ == "__main__": run(globals())

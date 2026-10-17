@@ -48,7 +48,8 @@ class Tracker:
         self.api_port = api_port
         # the running list's DexScreener calls share the tracker's DexScreener budget (same bucket)
         self.running = RunningCache(dex_fetcher(http or Http(self.buckets, log=log)), clock=clock)
-        self.api = ApiThread(self.dir / "tracker.db", api_port, log=log, running=self.running)
+        self.api = ApiThread(self.dir / "tracker.db", api_port, log=log, running=self.running,
+                             live_status=self.live_status)
         self.seq = itertools.count()
         self.start_threads = start_threads
         self.started = set()
@@ -67,6 +68,13 @@ class Tracker:
                                        http=http or Http(self.buckets, log=log))    # its own session, same budget
             except Exception as e:  # noqa: BLE001
                 self._drop_live(f"not started ({type(e).__name__}: {str(e)[:200]})")
+
+    def live_status(self):
+        """For /api/status (the Radar tab): is the live alerts part on, and its status words."""
+        live = self.live
+        if live is not None:
+            return {"on": live.state == "on", "text": live.status_text(self.clock())}
+        return {"on": False, "text": f"off: {self.live_off}" if self.live_off else "off"}
 
     def _drop_live(self, reason):
         """The live part is off for good (until a restart); the recording carries on."""

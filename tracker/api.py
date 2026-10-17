@@ -1,9 +1,11 @@
 """Read-only local web service for the owner's browser extension (127.0.0.1 only, GET only, no CORS headers).
 
-GET /api/status            -> is the tracker recording, coins in the last hour / 24 h, last launch seen
+GET /api/status            -> is the tracker recording, coins in the last hour / 24 h, last launch seen, and
+                              whether its live alerts part is on ("live": {"on", "text"})
 GET /api/coin/<mint>       -> what the tracker knows about one coin (or {"known": false})
 GET /api/alerts            -> the live alerts (newest first, ?limit=), with their reasons and 24 h grades
-GET /api/scorecard         -> the honest scorecard of the live ideas (?format=text: one line for reports)
+GET /api/scorecard         -> the honest scorecard of the live ideas (?format=text: one line for reports); kept
+                              for CARD_TTL_S, so a page polling every few seconds costs one build a half-minute
 The database is opened read-only per request; with WAL, the tracker's writes never block these reads.
 """
 import json
@@ -27,6 +29,10 @@ RUN_TOP, RUN_CANDIDATES, RUN_TTL_S = 10, 60, 60
 RUN_FRESH_SLOTS, RUN_FRESH_S = 20, 1800       # of the 60, up to 20 go to coins snapshotted in the last 30 min
 RUN_STALE_MAX_S = 600                         # an older list isn't "running now": say prices are unavailable
 RUN_HEADER = "X-Runner-Tracker"               # only the extension sends it; a web page can't without a CORS preflight
+
+CARD_TTL_S = 30
+_card_cache = {}
+_card_lock = threading.Lock()
 
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
@@ -92,7 +98,15 @@ def alerts_info(db_path, limit=100):
 def scorecard_info(db_path, now, as_text=False):
     from tracker.scorecard import load, text
     data_dir = Path(db_path).parent
-    card = load(data_dir, data_dir.parent / "lab", now)
+    key = str(data_dir.resolve())
+    with _card_lock:
+        hit = _card_cache.get(key)
+    if hit and 0 <= now - hit[0] < CARD_TTL_S:
+        card = hit[1]
+    else:
+        card = load(data_dir, data_dir.parent / "lab", now)
+        with _card_lock:
+            _card_cache[key] = (now, card)
     return {"text": text(card)} if as_text else card
 
 
@@ -233,7 +247,8 @@ def dex_fetcher(http):
     return fetch
 
 
-def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, log=print, running=None):
+def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, log=print, running=None,
+                live_status=None):
     stats = stats if stats is not None else {"requests": 0}
 
     class Handler(BaseHTTPRequestHandler):
@@ -260,10 +275,17 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
             query = dict(p.split("=", 1) for p in parts.query.split("&") if "=" in p)
             try:
                 if path == "/api/status":
-                    return self._send(200, status_info(db_path, clock()))
+                    out = status_info(db_path, clock())
+                    if live_status is not None:
+                        try:
+                            out["live"] = live_status()
+                        except Exception:  # noqa: BLE001 -- the status page must answer anyway
+                            out["live"] = {"on": False, "text": "unknown"}
+                    return self._send(200, out)
                 if path == "/api/alerts":
                     limit = query.get("limit", "100")
-                    return self._send(200, alerts_info(db_path, int(limit) if limit.isdigit() else 100))
+                    return self._send(200, alerts_info(db_path, int(limit) if limit.isascii() and limit.isdecimal()
+                                                       else 100))
                 if path == "/api/scorecard":
                     return self._send(200, scorecard_info(db_path, clock(), query.get("format") == "text"))
                 if path == "/api/running":
@@ -280,6 +302,8 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
                 return self._send(404, {"error": "unknown path"})
             except sqlite3.Error:
                 return self._send(503, {"error": "tracker database unavailable"})
+            except Exception as e:  # noqa: BLE001 -- e.g. a damaged lab file: answer, don't drop the connection
+                return self._send(500, {"error": f"internal error ({type(e).__name__})"})
 
         def _not_allowed(self):
             self._send(405, {"error": "read-only: GET only"})
@@ -297,10 +321,10 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
 class ApiThread(threading.Thread):
     """Runs the service; if the port is taken it logs once and retries every API_RETRY_S (the tracker carries on)."""
 
-    def __init__(self, db_path, port, log=print, retry_s=API_RETRY_S, running=None):
+    def __init__(self, db_path, port, log=print, retry_s=API_RETRY_S, running=None, live_status=None):
         super().__init__(daemon=True, name="api")
         self.db_path, self.port_wanted, self.log, self.retry_s = db_path, port, log, retry_s
-        self.running = running
+        self.running, self.live_status = running, live_status
         self.stop = threading.Event()
         self.stats = {"requests": 0, "bind_failures": 0, "up": False}
         self.port = None
@@ -310,7 +334,7 @@ class ApiThread(threading.Thread):
         while not self.stop.is_set():
             try:
                 server = make_server(self.db_path, self.port_wanted, stats=self.stats, log=self.log,
-                                     running=self.running)
+                                     running=self.running, live_status=self.live_status)
             except OSError as e:
                 self.stats["bind_failures"] += 1
                 if not failing:

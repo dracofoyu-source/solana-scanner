@@ -44,6 +44,7 @@ def test_live_part_runs_in_the_main_loop():
     d, t = live_tracker(now)
     assert t.tick(now) is False and t.live.state == "on"
     assert "live=on (none: 0 live" in t.status_line()
+    assert t.live_status() == {"on": True, "text": t.live.status_text(now)}           # for /api/status (Radar tab)
     t.store.add_coin({"mint": "m1", "created": now})                     # heard by the live part
     t.tick(now + 2)
     assert "m1" in t.live.lc.young
@@ -61,6 +62,7 @@ def test_a_broken_live_part_never_stops_the_tracker():
     t.live.lc.due = boom
     assert t.tick(now + 2) is False                                       # the tracker carries on
     assert t.live.state.startswith("off: ValueError") and "live=off: ValueError" in t.status_line()
+    assert t.live_status()["on"] is False and t.live_status()["text"].startswith("off: ValueError")
     t.store.add_coin({"mint": "m2", "created": now + 3})
     assert t.store.coin("m2") is not None and t.tick(now + 4) is False
     t.live.stop()
@@ -295,7 +297,8 @@ def test_api_thread_serves_status():
     t.start_thread("api")
     assert wait_for(lambda: t.api.stats["up"])
     with urllib.request.urlopen(f"http://127.0.0.1:{t.api.port}/api/status", timeout=5) as r:
-        assert r.status == 200 and json.loads(r.read())["running"] is True
+        st = json.loads(r.read())
+        assert r.status == 200 and st["running"] is True and st["live"] == {"on": False, "text": "off"}
     t.api.stop.set(); t.api.join(5)
     assert not t.api.is_alive() and t.api.stats["up"] is False
     t.store.close()

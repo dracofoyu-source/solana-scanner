@@ -377,4 +377,4 @@ class LiveRunner:
         if t is None:
             return "on"
         today = self.alerts_today.get(_day(now), 0) if now else sum(self.alerts_today.values())
-        return f"on ({t.status}: {len(t.tries)} live, {len(t.not_live)} not live; alerts today {today})"
+        return f"on ({t.status}: {len(t.tries)} live, {len(t.not_live)} not live; alerts today {today} UTC)"

@@ -102,7 +102,53 @@ def test_scorecard_with_nothing_live():
     srv, base = serve(db)
     try:
         code, _, line = get(f"{base}/api/scorecard?format=text")
-        assert code == 200 and line["text"] == "Runner radar: Nothing has passed the bar yet -- no alerts."
+        assert code == 200 and line["text"] == ("Runner radar: Nothing has passed the bar yet -- no idea is live "
+                                                "(1 older alert(s) from ideas no longer live).")
+    finally:
+        srv.shutdown()
+
+
+def test_odd_inputs_and_damaged_lab_files_still_answer():
+    d, db = alerts_fixture()
+    lab = pathlib.Path(db).parent.parent / "lab"
+    srv, base = serve(db)
+    try:
+        for q in ("limit=%C2%B2", "limit=-1", "limit=abc", "limit=99999999999999999999"):  # "²" is a digit to isdigit()
+            code, _, body = get(f"{base}/api/alerts?{q}")
+            assert code == 200 and len(body["alerts"]) == 1, q
+        (lab / "live.json").write_text("[1, 2]")                       # damaged: nothing is live, still an answer
+        (lab / "F1" / "freeze.json").write_text('{"tries": 5}')
+        from tracker import api as api_mod
+        api_mod._card_cache.clear()
+        code, _, card = get(f"{base}/api/scorecard")
+        assert code == 200 and card["status"] == "Nothing has passed the bar yet" and card["alerts_total"] == 1
+    finally:
+        srv.shutdown()
+
+
+def test_scorecard_is_cached_briefly():
+    from tracker import api as api_mod
+    d, db = alerts_fixture()
+    first = api_mod.scorecard_info(db, NOW)
+    (pathlib.Path(db).parent.parent / "lab" / "live.json").unlink()
+    assert api_mod.scorecard_info(db, NOW + api_mod.CARD_TTL_S - 1) is first        # kept a little while
+    assert api_mod.scorecard_info(db, NOW + api_mod.CARD_TTL_S + 1)["status"] == "Nothing has passed the bar yet"
+
+
+def test_status_reports_the_live_part():
+    d, db = fixture()
+    for live_status, want in ((lambda: {"on": True, "text": "on (ok: 1 live)"}, {"on": True, "text": "on (ok: 1 live)"}),
+                              (lambda: 1 / 0, {"on": False, "text": "unknown"})):
+        srv = make_server(db, 0, clock=lambda: NOW, live_status=live_status)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            code, _, st = get(f"http://127.0.0.1:{srv.server_address[1]}/api/status")
+            assert code == 200 and st["live"] == want and st["running"] is True
+        finally:
+            srv.shutdown()
+    srv, base = serve(db)                                             # no live part given: no "live" key
+    try:
+        assert "live" not in get(f"{base}/api/status")[2]
     finally:
         srv.shutdown()
 

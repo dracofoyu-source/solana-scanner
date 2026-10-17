@@ -183,6 +183,13 @@ class Store:
             self.db.execute("UPDATE checkpoints SET state=3 WHERE mint=? AND kind=? AND age_min>? AND state=0",
                             (mint, kind, after_age))
 
+    def checkpoint_state(self, mint, kind):
+        """The state of a coin's checkpoint of this kind (0 due, 1 taken, 2 done, 3 skipped, 4 dropped, 5 retired),
+        the lowest if it has several; None when there's no such row (never scheduled, or already pruned)."""
+        with self.lock:
+            r = self.db.execute("SELECT MIN(state) FROM checkpoints WHERE mint=? AND kind=?", (mint, kind)).fetchone()
+            return r[0] if r else None
+
     def reschedule(self, mint, kind, age_min, due):
         with self.lock:
             self.db.execute("UPDATE checkpoints SET state=0, due=? WHERE mint=? AND kind=? AND age_min=?",

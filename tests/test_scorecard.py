@@ -33,17 +33,20 @@ def test_nothing_live_says_so():
 
 def test_unproven_until_200_graded():
     alerts = [alert(i, 1 if i % 10 == 0 else 0) for i in range(150)]
-    card = build(alerts, {"freeze": "F1", "tries": ["H10a@T2"]}, {"H10a@T2": {"learn": {"base": BASE}}})
+    card = build(alerts, {"freeze": "F1", "tries": ["H10a@T2"]}, {"F1": {"H10a@T2": {"learn": {"base": BASE}}}})
     idea = card["ideas"][0]
     assert card["status"] == "Unproven" and idea["status"] == "Unproven" and "150/200" in idea["why"]
+    assert "too early to judge" in idea["why"] and "too early to judge" in text(card)
     assert idea["all"]["runners"] == 15 and abs(idea["all"]["hit"] - 0.1) < 1e-9
 
 
 def test_proven_then_back_to_unproven_when_the_latest_200_fall_short():
     good = [alert(i, 1 if i % 10 == 0 else 0, p24=1.0) for i in range(PROVEN_MIN)]   # losers ~break even
-    live, fr = {"freeze": "F1", "tries": ["H10a@T2"]}, {"H10a@T2": {"learn": {"base": BASE}}}
+    live, fr = {"freeze": "F1", "tries": ["H10a@T2"]}, {"F1": {"H10a@T2": {"learn": {"base": BASE}}}}
     card = build(good, live, fr)
     assert card["status"] == "Proven" and card["ideas"][0]["all"]["paper_usd"] > 0
+    idea = card["ideas"][0]                                       # at exactly 200: two separate halves were judged
+    assert idea["older"]["graded"] == idea["newer"]["graded"] == PROVEN_MIN // 2
     bad = good + [alert(PROVEN_MIN + i, 0, p24=0.01) for i in range(PROVEN_MIN)]   # 200 more, none ran
     card2 = build(bad, live, fr)
     assert card2["status"] == "Unproven" and "below the bar" in card2["ideas"][0]["why"]
@@ -63,7 +66,31 @@ def test_the_bar_parts():
     assert j2["graded"] == 0 and j2["no_price_data"] == 3 and j2["paper_usd"] == -150.0   # counted as $50 lost each
     na = [alert(0, None, graded=False, note="not alertable")]
     na[0]["graded_ts"] = 1.0
-    assert judge(na, BASE)["no_price_data"] == 0
+    assert judge(na, BASE)["no_price_data"] == 0 and judge(na, BASE)["not_alertable"] == 1
+
+
+def test_freezes_are_never_mixed():
+    old = [alert(i, 1 if i % 10 == 0 else 0, p24=1.0) | {"freeze_id": "F0"} for i in range(150)]
+    new = [alert(1000 + i, 1 if i % 10 == 0 else 0, mint=f"M{i}", p24=1.0) for i in range(60)]   # same coins again
+    fr = {"F0": {"H10a@T2": {"learn": {"base": 1 / 100}}}, "F1": {"H10a@T2": {"learn": {"base": BASE}}}}
+    card = build(old + new, {"freeze": "F1", "tries": ["H10a@T2"]}, fr)
+    by = {c["freeze"]: c for c in card["ideas"]}
+    assert set(by) == {"F0", "F1"} and by["F1"]["live"] is True and by["F0"]["live"] is False
+    assert by["F1"]["alerts"] == 60 and by["F0"]["alerts"] == 150 and card["status"] == "Unproven"
+    assert by["F0"]["all"]["base"] == 1 / 100 and by["F1"]["all"]["base"] == BASE      # each against its own base
+    assert card["graded_total"] == 60 and card["ideas"][0]["freeze"] == "F1"           # live ideas only, live first
+
+
+def test_no_data_alerts_count_in_the_latest_200_and_luck_is_shared():
+    good = [alert(i, 1 if i % 10 == 0 else 0, p24=1.0) for i in range(300)]
+    gone = [alert(300 + i, None, graded=False) | {"graded_ts": T0 + 999999, "grade_note": "no price data"}
+            for i in range(100)]
+    card = build(good + gone, {"freeze": "F1", "tries": ["H10a@T2"]}, {"F1": {"H10a@T2": {"learn": {"base": BASE}}}})
+    idea = card["ideas"][0]
+    assert idea["latest"]["no_price_data"] == 100 and idea["latest"]["graded"] == 100
+    assert idea["latest"]["paper_usd"] < idea["all"]["paper_usd"]
+    two = build([], {"freeze": "F1", "tries": ["A", "B"]}, {})
+    assert two["luck_limit"] == 0.025 and len(two["ideas"]) == 2
 
 
 def test_load_from_files_and_text_line():
