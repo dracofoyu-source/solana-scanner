@@ -150,6 +150,37 @@ def test_trade_dated_by_the_download_that_had_it():
     assert seen_times(trades[mint("Z")], meta[mint("Z")]["fetches"]) == [c + 640, c + 640, c + 3640]   # the old dating
 
 
+def test_late_trade_doesnt_make_a_bot_early():
+    """Wallet 500 trades in 5 coins, but coin A5's trade only turns up in its 60-minute top-up. Coin Z, launched
+    between the 10-minute grabs and that top-up, must not see 500 as a bot yet (it was in only 4 coins we knew)."""
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    root = pathlib.Path(d.name)
+    t = DAY0 + 3600
+    s = Store(root)
+    for i in range(5):
+        s.add_coin({"mint": mint(f"A{i}"), "created": t + 10 * i, "creator": f"CA{i}", "name": f"a{i}", "symbol": f"A{i}",
+                    "sol_amount": 1.0, "trades_saved": 1, "peak_m5": 60, "trade_fetches": 1})
+    z = t + 700
+    s.add_coin({"mint": mint("Z"), "created": z, "creator": "CZ", "name": "zed", "symbol": "Z", "sol_amount": 1.0,
+                "trades_saved": 2, "peak_m5": 60, "trade_fetches": 1})
+    s.close()
+    rows = []
+    for i in range(4):
+        c = t + 10 * i
+        rows.append(fetch(mint(f"A{i}"), c, [tr(c, 5, 500)]))
+    c4 = t + 40
+    rows += [fetch(mint("A4"), c4, [tr(c4, 3, 501)]),                              # 10-min grab: 500's trade missing
+             fetch(mint("A4"), c4, [tr(c4, 5, 500)], age=60, at=3640)]             # ...it turns up an hour later
+    rows.append(fetch(mint("Z"), z, [tr(z, 0, 600), tr(z, 30, 500)]))
+    gz(root / "trades" / f"{day(t)}.jsonl.gz", sorted(rows, key=lambda r: r["fetched"]))
+    gz(root / "snapshots" / f"{day(t)}.jsonl.gz", [snap_row(mint("Z"), z, 60)])
+    out = root / "lab" / "late.csv.gz"
+    build_dataset(root, out, DAY0, NOW, now=NOW)
+    df = pd.read_csv(out)
+    zr = df[(df["mint"] == mint("Z")) & (df["moment"] == 10)].iloc[0]
+    assert zr["n_trades"] == 2 and zr["bot_trade_share"] == 0            # with the old dating it was 0.5
+
+
 def test_repeat_trades_in_one_fetch_kept():
     d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
     root = pathlib.Path(d.name)
