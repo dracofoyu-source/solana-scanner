@@ -50,6 +50,14 @@ at its next start to everyone who clicked meanwhile.
 - If the message is deleted or its reactions are cleared, the bot puts it (and its ✅) back by itself.
 - Safety: the gate refuses to give the Premium role, an exempt role, or any role with admin / moderator powers.
 
+## 3d. The honeypot (optional): posting there gets you kicked
+Spam bots post in every channel they can see. The bot posts one warning in the honeypot channel; anyone who still posts
+there has the message removed and is kicked from the server (they can rejoin with an invite). Never kicked: the
+server owner, the exempt roles, bots and webhooks. Works in the real channel also during the dry run.
+- Settings: `"honeypot": "🍯honeypot"` (the exact name, copied from Discord).
+- The bot needs **Kick Members**, and can only kick people whose highest role is BELOW the bot's role in Server
+  Settings -> Roles (a refused kick is logged, the message is still removed).
+
 ## 4. Settings file
 Copy `discord_bot\config.example.json` to `discord_bot\config.json`, then change the names to match your server
 EXACTLY, emojis and dashes included (channel names without the #). `guild` can stay empty while the bot is in only

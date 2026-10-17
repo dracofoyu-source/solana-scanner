@@ -124,6 +124,11 @@ class Guild:
     def get_role(self, rid):
         return next((r for r in self.roles if r.id == rid), None)
 
+    async def kick(self, user, reason=None):
+        if getattr(self, "kick_exc", None):
+            raise self.kick_exc
+        self.kicked = getattr(self, "kicked", []) + [(user.id, reason)]
+
     async def fetch_member(self, uid):
         if uid not in self.members:
             raise not_found()                                                  # left the server
@@ -133,6 +138,9 @@ class Guild:
 class Author:
     def __init__(self, uid=7, roles=("Member",), bot=False):
         self.id, self.bot, self.roles = uid, bot, [types.SimpleNamespace(name=r) for r in roles]
+
+
+POT = "\U0001f36fhoneypot"
 
 
 class Message:
@@ -156,6 +164,8 @@ CONF = Config(channels={"basic": "basic", "premium": "premium", "coin_scan": "co
               exempt_roles={"Mod"}, guild=None, test_channel="bot-test", test_guard_channel="bot-test-guard")
 GATE = Config(channels=CONF.channels, premium_role="Premium", exempt_roles={"Mod"}, guild=None, test_channel="bot-test",
               test_guard_channel="bot-test-guard", verify_channel="rules", verify_role="member")
+TRAP = Config(channels=CONF.channels, premium_role="Premium", exempt_roles={"Mod"}, guild=None, test_channel="bot-test",
+              test_guard_channel="bot-test-guard", honeypot_channel=POT)
 
 
 class FakeTracker:
@@ -195,7 +205,8 @@ def make_runner(coins, dex=None, test_mode=False, conf=CONF):
 
 def server(**kw):
     chans = [Chan(10, "basic", **kw.get("basic", {})), Chan(20, "premium"), Chan(30, kw.get("scan_name", "coin-scan")),
-             Chan(40, "general"), Chan(50, "bot-test"), Chan(60, "bot-test-guard"), Chan(80, "rules", **kw.get("rules", {}))]
+             Chan(40, "general"), Chan(50, "bot-test"), Chan(60, "bot-test-guard"), Chan(80, "rules", **kw.get("rules", {})),
+             Chan(90, POT)]
     return Guild(99, chans, **kw.get("guild", {})), {c.name: c for c in chans}
 
 
@@ -662,6 +673,51 @@ def test_gate_refuses_powerful_role():
         return len(ch["rules"].sent), sam.calls
     assert arun(go()) == (0, [])
     assert any("moderator" in line and "gate is OFF" in line for line in LOGS), LOGS
+
+
+def test_honeypot_kicks_posters_and_warns():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=TRAP, test_mode=True)                      # works in the real channel in the dry run
+        g, ch = server()
+        b = await booted(r, g)
+        b.rounds_task.cancel()
+        await b.honeypot_task
+        warnings = [m.content for m in ch[POT].sent]
+        await booted(r, g)                                                      # a restart doesn't repeat the warning
+        spam = Message("free nitro", ch[POT], g, author=Author(uid=66))
+        await b.on_message(spam)
+        mod = Message("testing", ch[POT], g, author=Author(uid=67, roles=("Mod",)))
+        boss = Message("hello", ch[POT], g, author=Author(uid=1))              # the server owner (owner_id=1)
+        robot = Message("beep", ch[POT], g, author=Author(uid=68, bot=True))
+        elsewhere = Message("hi all", ch["general"], g, author=Author(uid=69))
+        for m in (mod, boss, robot, elsewhere):
+            await b.on_message(m)
+        return warnings, len([m for m in ch[POT].sent if m.content == texts.HONEYPOT_NOTE]), spam.deleted, \
+            getattr(g, "kicked", []), (mod.deleted, boss.deleted, robot.deleted, elsewhere.deleted), r.status_line(T)
+    warnings, notes, deleted, kicked, spared, status = arun(go())
+    assert warnings == [texts.HONEYPOT_NOTE] and notes == 1
+    assert deleted and [k[0] for k in kicked] == [66] and "honeypot" in kicked[0][1].lower()
+    assert spared == (False, False, False, False) and "kicks=1" in status
+    assert any("kicked user 66" in line for line in LOGS)
+
+
+def test_honeypot_kick_refused_is_logged():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=TRAP)
+        g, ch = server()
+        g.kick_exc = forbidden()                                               # e.g. their role is above the bot's
+        b = await booted(r, g)
+        b.rounds_task.cancel()
+        spam = Message("hi", ch[POT], g, author=Author(uid=66, roles=("Premium Access",)))
+        LOGS.clear()
+        await b.on_message(spam)
+        return spam.deleted
+    assert arun(go()) is True
+    assert any("couldn't kick user 66" in line for line in LOGS), LOGS
 
 
 def test_post_uses_fresh_numbers():
