@@ -22,6 +22,7 @@ class Config:
     test_guard_channel: str | None = None     # dry run: the CA guard acts only here
     verify_channel: str | None = None         # the ✅ gate: where the verify message goes (None = no gate)
     verify_role: str | None = None            # ... and the role a ✅ gives
+    honeypot_channel: str | None = None       # posting here gets you kicked (None = no honeypot)
 
 
 def _verify(raw):
@@ -61,7 +62,9 @@ def load_config(bot_dir=BOT_DIR):
                   guild=(str(raw["guild"]).strip() or None) if raw.get("guild") else None,
                   test_channel=(raw.get("test_channel") or "").strip().lstrip("#") or None,
                   test_guard_channel=(raw.get("test_guard_channel") or "").strip().lstrip("#") or None,
-                  verify_channel=verify_channel, verify_role=verify_role)
+                  verify_channel=verify_channel, verify_role=verify_role,
+                  honeypot_channel=(raw.get("honeypot") or "").strip().lstrip("#") or None
+                  if isinstance(raw.get("honeypot"), str) else None)
 
 
 def load_token(bot_dir=BOT_DIR):

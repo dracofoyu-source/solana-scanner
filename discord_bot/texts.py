@@ -11,6 +11,8 @@ NOTE_SCAN_LIMIT = "Easy -- 5 scans a minute. Try again shortly."
 NOT_FOUND = "Not a coin I can find (it may be a wallet address, or too new for price data yet)."
 BANNED_WORDS = ("gmgn", "pump.fun", "dexscreener", "kyberswap", "honeypot", "http")
 
+HONEYPOT_NOTE = ("⚠️ **Don't post in this channel.**\n"
+                 "It's a trap for spam bots: anyone who posts here is removed from the server automatically.")
 VERIFY_MESSAGE = ("**Welcome to Candled!**\n"
                   "Please read the rules, then press the ✅ below to verify yourself. Verifying unlocks the "
                   "server's channels.\n"

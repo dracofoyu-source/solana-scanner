@@ -74,4 +74,17 @@ def test_scan_note_once_per_window():
     assert first == [("note", texts.NOTE_SCAN_LIMIT)] and second == []          # one polite note, not one per message
 
 
+def test_honeypot_hit():
+    from discord_bot.handlers import honeypot_hit
+    pot, exempt = "pot", {"Admin", "Mod"}
+    assert honeypot_hit(msg("hi", channel="pot"), pot, exempt)                                # any text, even no CA
+    assert honeypot_hit(msg("hi", channel="thread9", parent_channel="pot"), pot, exempt)      # a thread in it too
+    assert not honeypot_hit(msg("hi", channel="general"), pot, exempt)
+    for kw in (dict(author_is_owner=True), dict(role_names={"Mod"}), dict(author_is_bot=True), dict(is_webhook=True),
+               dict(is_system=True), dict(is_dm=True)):
+        assert not honeypot_hit(msg("hi", channel="pot", **kw), pot, exempt), kw              # never these
+    assert not honeypot_hit(msg("hi", channel="pot"), None, exempt)                          # no honeypot set up
+
+
 if __name__ == "__main__": run(globals())
+
