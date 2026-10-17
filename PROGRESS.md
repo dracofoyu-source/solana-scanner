@@ -1,6 +1,20 @@
 # Solana runner scanner — progress (resume from here)
 
-## >>> RESUME HERE <<<  (updated 17 Oct 2026 06:05 EDT: stage 3 steps 4-8 LIVE; earlier notes below)
+## >>> RESUME HERE <<<  (updated 17 Oct 2026 06:45 EDT: stage 3 steps 4-10 LIVE + review fixes; earlier notes below)
+**17 Oct 06:40: screens review + fixes LIVE; step 10 rehearsal done.** A 4-angle review workflow of the Radar tab +
+extension (each finding checked by a skeptic) confirmed 14 small/medium issues; a fix workflow fixed them in 3
+worktrees, each independently checked. Tracker master 9112a7d (74746cb /api/status live "ideas" count + a revived
+API thread keeps it + honest "1 in N"; 3ae88f6 the alerts list skips the clue rows; extension 0.4.1 301eb76/94518c7:
+each alert judged by its OWN idea's status, late/burst notices, no badge-state rollback, plain grade notes) --
+tracker restarted 06:39 (pid 4580), live on in 16.5 s, err empty; full suite ALL PASSED (36 + 25 node). Candle
+dashboard main e53ab1b (honest pill "Recording · no idea live yet", #radar/#stocks in the address bar, plain words),
+dashboard.py restarted 06:38; all 56 bot test files pass. **Owner to-do: Reload Runner Tracker in
+chrome://extensions (0.4.1).** Step 10: tools/rehearsal (README) replays made-up DEMO ideas on a copy of real coins
+through the real live code, grader and API (16 Oct 00-05 UTC: 47 alerts, all graded from saved prices).
+Known, older issue (not from stage 3): "Running now" goes stale while the snapshotter uses the whole DexScreener
+budget (15/min; the list's on-demand call never waits, and it needs 2 calls) -- e.g. right after a restart.
+
+(17 Oct 06:05 EDT: stage 3 steps 4-8 LIVE)
 **17 Oct: STAGE 3 STEPS 4-8 MERGED + LIVE.** Owner after the 05:00 reboot: "i give you full permission to run whatever
 you need to run. you have my OK for the next 6 hours" (05:16-~11:15); after a second power loss (05:56): "do it again
 ... then keep going with what you were doing". Master 2a257fb (steps 4-6: LiveRunner in the main loop, alert grading
