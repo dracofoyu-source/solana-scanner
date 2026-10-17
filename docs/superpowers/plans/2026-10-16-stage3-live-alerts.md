@@ -1,0 +1,78 @@
+# Stage 3: live alerts + the Candle "Runner radar" card (plan, waiting for the owner's OK)
+
+Written 16 Oct 2026 by session 853d40d1 after the owner chose "Alerts + dashboard card" next. Design source: the approved
+spec `docs/superpowers/specs/2026-10-15-solana-runner-tracker-design.md` sections 9-11 (live alerts, status, what the
+owner sees). Nothing here trades: the tracker never trades and holds no wallet.
+
+## Goal
+When an idea that passed the lab's honest test (the bar, on days it never saw) fires on a NEW coin, record an alert
+before its outcome is known, show it on the owner's Candle dashboard (and the extension), grade it 24 h later, and keep
+an honest scorecard. If nothing passed the bar, there are no alerts and every screen says so.
+
+## The one hard constraint (why the plan looks like this)
+- The lab's trade-based ideas (H1-H9 and the H13 models) at **2 and 5 minutes** use trade lists the tracker downloads
+  later, at **10 minutes**. Live, those lists don't exist at 2 or 5 minutes, and the free pump.fun budget (~20 calls/min,
+  already ~19.7 used) can't fetch them on time.
+- So a live alert may only fire when its inputs are really available at the alert time. A try whose data isn't there
+  on time is shown as "not live: needs the 2-minute trade feed", never run late. (Running it late and grading it as if
+  on time would flatter the scorecard.)
+- What is available on time for free: snapshot + creator/name ideas (H10-H12) at 2, 5 and 10 minutes, and trade-based
+  ideas at 10 minutes (right after the 10-minute grab lands, ~10.7-11 min).
+- **Owner decision 1:** start free-only (recommended), or set up the paid PumpPortal trade feed for a shortlist now
+  (~0.02 SOL to start, then about $1-2 a day; the owner creates the key and funds it, Claude can't).
+
+## Global rules
+- Same code in the lab and live: one per-coin row builder used by both (Task 1), and the freeze's clue-code
+  fingerprint must match before anything alerts. A mismatch = no alerts, status says why.
+- An alert row is written before its outcome is known and never edited except to add its grade.
+- Grade from the ACTUAL alert time: entry = the price a minute after the alert (grader.grade with the real age).
+- No profit claims anywhere. "Running now" stays labelled "already moving, not a prediction".
+- Owner-only: the card shows only where the tracker runs (like the Stocks tab); nothing reaches customers.
+- Polite budgets unchanged; live scoring makes NO extra pump.fun calls in the free mode.
+- Tests first; a fresh review before any merge; restarts only with the owner's OK (time `Store()` on a DB copy first:
+  the new table is a DB upgrade, lesson of 15 Oct).
+
+## Tasks
+1. **Shared row builder (must land BEFORE the ~23 Oct `learn` run).** Move the per-coin, per-moment part of
+   `dataset.build_dataset` into `dataset.row_for(coin, trades, fetches, snaps, ctx, moment, ...)` and make the batch
+   build call it. Test: the batch output is byte-identical before/after on synthetic + a copy of real days. Reason:
+   the freeze fingerprints `features.py`, `context.py` and `dataset.py`; changing them after the freeze would make the
+   23 Oct results unusable live.
+2. **Live context.** A `LiveContext` kept in the tracker process: rebuilt at start from tracker.db + saved files within
+   bounded windows (creator history and runners' early buyers from all days; names 6 h; trades 1 h for bot wallets),
+   then fed as launches, downloads and grades arrive. Same `context.Context` class, so the same facts at the same times.
+   Measure start time and memory on a copy of the real data (limit: < 60 s, < 500 MB).
+3. **Alerts table + live tries.** `alerts(id, mint, try_id, freeze_id, moment_min, alert_ts, age_s, score, threshold,
+   reasons, ref_price_sol, ref_mc_usd, sol_usd, grade fields...)` and `live.json` (which freeze, which passing tries
+   are live: the owner chooses after 23 Oct; empty = "nothing has passed the bar yet").
+4. **Scanner.** At 2/5/10 min per coin (from the existing snapshot schedule) and right after a 10-minute grab: build
+   the row, run each live try's frozen rule (`lab.alert_mask` / frozen model), write one alert per coin per try (the
+   first moment that fires). Reasons in plain words (one template per idea; the top 3 clues for the logistic model;
+   "model score" for boosting). Not-on-time tries counted as "too late, skipped". Old tokens (`is_old`) never alert.
+5. **Grading + scorecard.** Alerted coins become grading candidates; their grade uses the real alert age. Scorecard:
+   alerts graded, runners, hit rate against the base rate at the same moments, $50 paper test (money.py), lottery
+   flag. Status: "Nothing has passed the bar yet" / "Unproven" (< 200 graded alerts or below the bar) / "Proven"
+   (>= 200 graded, >= 1 in 20, paper test not losing, not lottery; back to Unproven if the latest 200 fall short).
+6. **API.** `/api/alerts` (recent + today's, with grades), `/api/scorecard` and `/api/scorecard?format=text` (one line
+   for the morning report). Same Host / read-only rules as today.
+7. **Candle dashboard "Runner radar"** (bot repo, own worktree, test copy on 8797, ships with the owner's OK by
+   restarting only dashboard.py): status line; today's alerts (coin, age at alert, which idea, 3 reasons, price at
+   alert, best since, runner yes/no after 24 h); the scorecard; "Running now" (labelled not a prediction); a tracker
+   health line. Read server-side from the tracker API, so the iPhone app shows it too. Works at 375 px.
+   **Owner decision 2:** its own "Radar" tab next to Stocks (recommended), or a card on the Overview page.
+8. **Extension:** a badge with new alerts and a desktop notification (polls /api/alerts every 30 s). The owner reloads
+   the unpacked extension once.
+9. **Wiring:** WATCHDOG.md section 3 + the hourly check's prompt (alerts check), the daily report task (scorecard
+   line), AFTER-RESTART.md, PROGRESS.md, README; a note for the Discord bot (its #premium callouts can read
+   /api/alerts later; not built here).
+10. **Rollout:** full suite, fresh review + fixes, owner OK, timed tracker restart, dashboard ship, then a first check
+    with synthetic "live tries" on a test copy so the owner sees the card working before real alerts exist.
+
+## After ~23 Oct (not part of this build)
+- The owner picks which passing tries go live (default: all that passed).
+- If a 2- or 5-minute trade idea passed: decide on the paid shortlist feed (decision 1 again, with real numbers).
+- The practice trader's phase 3 reads the `alerts` table.
+
+## Order and timing
+Task 1 first (before 23 Oct), then 2-6 (tracker side), 7-8 (screens), 9-10. Each task test-first; one fresh review at
+the end of the tracker side and one after the screens.
