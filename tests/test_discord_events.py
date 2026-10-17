@@ -2,6 +2,7 @@
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import asyncio
 import concurrent.futures
+import dataclasses
 import tempfile
 import types
 import aiohttp
@@ -850,6 +851,135 @@ def test_honeypot_kick_refused_is_logged():
         return spam.deleted
     assert arun(go()) is True
     assert any("couldn't kick user 66" in line for line in LOGS), LOGS
+
+
+async def restarted(runner, guild):
+    """Start the bot again on the same state.db (what a restart does), with its background loop stopped."""
+    b = await booted(runner, guild)
+    b.rounds_task.cancel()
+    await b.honeypot_task
+    return b
+
+
+def test_renamed_honeypot_still_kicks():
+    fast()                                                                     # 16 Oct 21:22: 🍯honeypot -> #mr-beast
+
+    async def go():
+        d, r = make_runner([], conf=TRAP)
+        g, ch = server()
+        await restarted(r, g)                                                  # the name matches: its id is remembered
+        ch[POT].name = "mr-beast"                                              # renamed while the bot was off
+        LOGS.clear()
+        b = await restarted(r, g)
+        spam = Message("free nitro", ch[POT], g, author=Author(uid=66))
+        await b.on_message(spam)
+        return spam.deleted, getattr(g, "kicked", []), [m.content for m in ch[POT].sent]
+    deleted, kicked, sent = arun(go())
+    assert deleted and [k[0] for k in kicked] == [66] and sent == [texts.HONEYPOT_NOTE]   # same channel: one warning
+    assert any(f"#{POT} was renamed to #mr-beast" in line and "still using it" in line and "config.json" in line
+               for line in LOGS), LOGS
+    assert any("honeypot=renamed" in line for line in LOGS), LOGS
+
+
+def test_renamed_post_channel_still_gets_posts():
+    fast()
+
+    async def go():
+        d, r = make_runner([])
+        g, ch = server()
+        await restarted(r, g)
+        ch["basic"].name = "\U0001f5e3️callouts"
+        r.tracker.coins = [coin(1)]
+        b = await booted(r, g)
+        await until(lambda: any(m.embed is not None for m in ch["basic"].sent))
+        b.rounds_task.cancel()
+        return [m for m in ch["basic"].sent if m.embed is not None], \
+            [m for m in ch["basic"].sent if m.content == texts.PIN_BASIC]
+    posts, pins = arun(go())
+    assert len(posts) == 1 and len(pins) == 1                                  # the pinned note isn't repeated either
+
+
+def test_renamed_verify_channel_keeps_the_gate():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=GATE)
+        g, ch = server()
+        await gated(r, g)
+        first = gate_msgs(ch)
+        ch["rules"].name = "verify"
+        LOGS.clear()
+        await gated(r, g)
+        return first, gate_msgs(ch), r.status_line(T)
+    first, again, status = arun(go())
+    assert len(first) == 1 and again == first and "gate=on" in status         # same channel, same message, no copy
+    assert any("#rules was renamed to #verify" in line and "still using it" in line for line in LOGS), LOGS
+
+
+def test_deleted_channel_turns_its_feature_off_loudly():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=TRAP)
+        g, ch = server()
+        await restarted(r, g)
+        g.text_channels.remove(ch[POT])                                        # deleted: its remembered id is gone too
+        LOGS.clear()
+        b = await restarted(r, g)
+        spam = Message("free nitro", ch[POT], g, author=Author(uid=66))
+        await b.on_message(spam)
+        return spam.deleted, getattr(g, "kicked", [])
+    assert arun(go()) == (False, [])
+    assert any(line.startswith("SETUP PROBLEM") and f"#{POT}" in line and "honeypot" in line and "OFF" in line
+               for line in LOGS), LOGS
+
+
+def test_new_name_in_config_never_falls_back_to_an_old_channel():
+    fast()                                                       # config.json changed on purpose: what it says, or nothing
+
+    async def go():
+        d, r = make_runner([], conf=TRAP)
+        g, ch = server()
+        await restarted(r, g)
+        r.config = dataclasses.replace(TRAP, honeypot_channel="spam-trap")    # no channel has (or had) this name
+        LOGS.clear()
+        b = await restarted(r, g)
+        spam = Message("free nitro", ch[POT], g, author=Author(uid=66))
+        await b.on_message(spam)
+        return spam.deleted, r.ids.get("honeypot")
+    assert arun(go()) == (False, None)
+    assert any(line.startswith("SETUP PROBLEM") and "#spam-trap" in line and "OFF" in line for line in LOGS), LOGS
+
+
+def test_name_match_wins_over_the_remembered_channel():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=TRAP)
+        g, ch = server()
+        await restarted(r, g)
+        ch[POT].name = "old-pot"
+        g.text_channels.append(Chan(91, POT))                                  # a new channel took the name
+        await restarted(r, g)
+        first = r.ids.get("honeypot")
+        g.get_channel(91).name = "new-pot"                                     # ... and is renamed later
+        await restarted(r, g)
+        return first, r.ids.get("honeypot")
+    assert arun(go()) == ("91", "91")                                          # the new one is the one remembered
+
+
+def test_memory_trouble_never_blocks_the_name_lookup():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=TRAP)
+        r.state.put = lambda key, value: (_ for _ in ()).throw(RuntimeError("disk full"))
+        g, ch = server()
+        LOGS.clear()
+        await restarted(r, g)
+        return r.ids.get("honeypot")
+    assert arun(go()) == "90"
+    assert any("couldn't remember" in line and "disk full" in line for line in LOGS), LOGS
 
 
 def test_post_uses_fresh_numbers():
