@@ -65,7 +65,7 @@ at its next start to everyone who clicked meanwhile.
 Spam bots post in every channel they can see. The bot posts one warning in the honeypot channel; anyone who still posts
 there has the message removed and is kicked from the server (they can rejoin with an invite). Never kicked: the
 server owner, the exempt roles, bots and webhooks. Works in the real channel also during the dry run.
-- Settings: `"honeypot": "🍯honeypot"` (the exact name, copied from Discord).
+- Settings: `"honeypot": "🍯honeypot"` (the exact name, copied from Discord; renaming it later is fine, see 4).
 - The bot needs **Kick Members**, and can only kick people whose highest role is BELOW the bot's role in Server
   Settings -> Roles (a refused kick is logged, the message is still removed).
 
@@ -74,6 +74,10 @@ Copy `discord_bot\config.example.json` to `discord_bot\config.json`, then change
 EXACTLY, emojis and dashes included (channel names without the #). `guild` can stay empty while the bot is in only
 your server.
 - At start the bot writes a checklist to `data\discord\bot.out` ("channels basic=ok ...").
+- Renamed a channel in Discord? The bot keeps using it: it remembers each channel's id (Discord never changes it) the
+  first time the name in config.json matches. The checklist then says `=renamed` and the log asks you to put the new
+  name in config.json. Only a channel that is gone (deleted), or a name in config.json that never matched, switches
+  that feature OFF, with a "SETUP PROBLEM" line in the log.
 - If it can't find your scan channel, scanning and the address guard stay OFF until the name is fixed. That way it
   never removes addresses in the wrong place.
 

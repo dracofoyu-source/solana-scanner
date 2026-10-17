@@ -26,6 +26,14 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "discord"
 TICK_S, STOP_POLL_S, STATUS_S, PROBLEM_LOG_S = 60, 5, 600, 3600
 ORANGE = 0xF7931A
+# each channel the bot looks up at start: its setting in config.json, and what is off without it (for the log)
+CHANNELS = {"basic": ("channels.basic", "the Running-now posts (live) are"),
+            "premium": ("channels.premium", "the #premium pinned note is"),
+            "coin_scan": ("channels.coin_scan", "coin scans and the CA guard (live) are"),
+            "test": ("test_channel", "the dry run's posts and scans are"),
+            "test_guard": ("test_guard_channel", "the dry run's CA guard is"),
+            "honeypot": ("honeypot", "the honeypot (spam-bot kicks) is"),
+            "verify": ("verify.channel", "the ✅ gate is")}
 
 
 def log(text):
@@ -103,10 +111,9 @@ class Bot(discord.Client):
         names = {"basic": self.config.channels["basic"], "premium": self.config.channels["premium"],
                  "coin_scan": self.config.channels["coin_scan"], "test": self.config.test_channel,
                  "test_guard": self.config.test_guard_channel, "honeypot": self.config.honeypot_channel}
-        found = {k: discord.utils.get(self.guild.text_channels, name=n) if n else None for k, n in names.items()}
+        found, how = {}, {}
         for k, n in names.items():
-            if n and found[k] is None:
-                log(f"setup problem: no channel named #{n} (check the exact name in config.json)")
+            found[k], how[k] = await self.find_channel(k, n) if n else (None, None)
         ids = {k: str(c.id) if c is not None else None for k, c in found.items()}
         scan_id = ids["test"] if self.runner.test_mode else ids["coin_scan"]
         notice = texts.NOTICE_USE_SCAN.replace("#coin-scan", f"<#{scan_id}>") if scan_id else None
@@ -116,12 +123,39 @@ class Bot(discord.Client):
         for r in sorted(set(self.config.exempt_roles) - role_names) if role_names else []:
             log(f"setup problem: no role named {r!r} (exempt_roles in config.json) -- its members are NOT exempt")
         log(f"connected to server {self.guild.name!r} as {self.user} (test_mode={self.runner.test_mode}); channels "
-            + ", ".join(f"{k}={'ok' if found[k] is not None else 'missing'}" for k, n in names.items() if n))
+            + ", ".join(f"{k}={how[k]}" for k, n in names.items() if n))
         self.rounds_task = asyncio.get_running_loop().create_task(self.rounds())
         self.gate_task = asyncio.get_running_loop().create_task(self.setup_gate())
         self.commands_task = asyncio.get_running_loop().create_task(self.sync_commands())
         self.honeypot_task = asyncio.get_running_loop().create_task(self.honeypot_note())
         await self.pin_notes()
+
+    async def find_channel(self, key, name):
+        """The text channel config.json calls `name`, and how it was found: "ok" by that name; "renamed" by the id
+        remembered the last time the name matched (Discord ids never change); "missing" if neither works -- then what
+        needs it is OFF. A name match always wins and is remembered (state.db, "channel:<name>"); a name config.json
+        never matched before gets no stand-in."""
+        setting, what = CHANNELS[key]
+        chans = self.guild.text_channels
+        ch = discord.utils.get(chans, name=name)
+        try:
+            mid = await self.blocking(self.runner.state.get, f"channel:{name}")
+            if ch is not None and mid != str(ch.id):
+                await self.blocking(self.runner.state.put, f"channel:{name}", str(ch.id))
+        except Exception as e:                          # the name lookup still works, as before this memory existed
+            log(f"problem: couldn't remember the id of #{name} ({safe_str(e)}) -- if it is renamed, the bot won't "
+                f"find it at the next start")
+            mid = None
+        if ch is not None:
+            return ch, "ok"
+        old = next((c for c in chans if str(c.id) == mid), None) if mid else None
+        if old is not None:
+            log(f"#{name} was renamed to #{old.name} -- still using it; update \"{setting}\" in config.json to "
+                f"\"{old.name}\"")
+            return old, "renamed"
+        log(f"SETUP PROBLEM: no channel named #{name} (\"{setting}\" in config.json), and none that had that name "
+            f"before is left -- {what} OFF until config.json has the channel's exact current name")
+        return None, "missing"
 
     async def sync_commands(self):
         """Register /stats in the owner's server (instant there; a global command can take an hour to appear)."""
@@ -218,10 +252,9 @@ class Bot(discord.Client):
         c = self.config
         if not (c.verify_channel and c.verify_role):
             return
-        name = c.verify_channel        # also in the dry run (owner, 16 Oct): the gate only gives a role, nothing else
-        ch = discord.utils.get(self.guild.text_channels, name=name)
+        # also in the dry run (owner, 16 Oct): the gate only gives a role, nothing else
+        ch, _ = await self.find_channel("verify", c.verify_channel)
         if ch is None:
-            log(f"setup problem: no channel named #{name} for the verify message -- the ✅ gate is OFF")
             return
         roles = [verify.RoleInfo(r.id, r.name, r.position,
                                  any(getattr(r.permissions, p, False) for p in verify.POWERFUL))
