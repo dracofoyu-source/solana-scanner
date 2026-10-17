@@ -6,7 +6,9 @@ docs/superpowers/plans/2026-10-16-stage3-live-alerts.md.** Owner: free-only data
 research/live-trade-feed.md). **Step 1 MERGED 16 Oct 22:35 (a87fcdf, owner OK, no restart):** `dataset.row_for /
 coin_basis / trade_gate` + context feeding `feed_launch / feed_trades / feed_runner / is_runner /
 counts_as_graduation` shared by the lab and live; empty "complete" downloads give no trade clues (7 real coins); lab
-code fingerprints ignore line endings. Full suite ALL PASSED. **Next: step 2 (LiveContext)** -- design: one
+code fingerprints ignore line endings. Full suite ALL PASSED. Owner then asked "do a restart for step 1" (told: it
+activates nothing; chose "Restart anyway"): restarted 22:41 EDT, **pid 2540**, clean (err empty, api 200, ~10 s gap).
+**Next: step 2 (LiveContext)** -- design: one
 `context.Context` per moment (2/5/10), each coin scored at created+m in launch order; a coin's trades are fed only after
 the coin is judged not-old (buffer until then); see `_live_replay` in tests/test_dataset.py (it already matches the
 lab on the fixture). Never edit features.py / context.py / dataset.py after the ~23 Oct freeze.
