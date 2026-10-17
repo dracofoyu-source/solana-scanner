@@ -208,6 +208,15 @@ def test_status_line_low_disk():
     t2.store.close()
 
 
+def test_the_running_list_has_its_own_dexscreener_allowance():
+    d, t = mk(1000.0)
+    b = t.buckets["api.dexscreener.com"]
+    b.wait(); b.wait()                                        # the snapshotter used the whole shared burst...
+    assert b.try_take() is True and b.try_take() is True      # ...and the list's 2 calls are still there
+    assert "running={'ok': 0, 'failed': 0}" in t.status_line()
+    t.store.close()
+
+
 def test_audit_starts_clock_then_runs_weekly():
     now = 1000000.0
     d, t = mk(now)

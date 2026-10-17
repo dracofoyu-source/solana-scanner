@@ -12,8 +12,8 @@ from datetime import datetime
 from pathlib import Path
 
 from tracker.api import ApiThread, RunningCache, dex_fetcher
-from tracker.config import (API_PORT, AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_PER_MIN, FLUSH_S, PRIO, PUMP_BURST,
-                            PUMP_PER_MIN, TRADE_AGES_MIN)
+from tracker.config import (API_PORT, AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_LIST_BURST, DEX_LIST_PER_MIN,
+                            DEX_PER_MIN, FLUSH_S, PRIO, PUMP_BURST, PUMP_PER_MIN, TRADE_AGES_MIN)
 from tracker.feed import Feed
 from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job, is_candidate
 from tracker.http import Http
@@ -37,7 +37,9 @@ class Tracker:
         self.dir = Path(data_dir)
         self.clock = clock
         self.store = Store(self.dir, clock=clock, disk_free_gb=disk_free_gb)
-        self.buckets = {PUMP_HOST: TokenBucket(PUMP_PER_MIN, PUMP_BURST), DEX_HOST: TokenBucket(DEX_PER_MIN, DEX_BURST)}
+        self.buckets = {PUMP_HOST: TokenBucket(PUMP_PER_MIN, PUMP_BURST),
+                        DEX_HOST: TokenBucket(DEX_PER_MIN, DEX_BURST, on_demand_per_min=DEX_LIST_PER_MIN,
+                                              on_demand_burst=DEX_LIST_BURST)}
         # one Http per thread (sessions aren't thread-safe), all sharing the same per-host buckets
         self.http = http or Http(self.buckets, log=log)
         self.dex_http = http or Http(self.buckets, log=log)
@@ -46,7 +48,8 @@ class Tracker:
         self.snapshotter = Snapshotter(self.store, self.dex_http, log=log)
         self.worker = Worker(self.queue, log=log)
         self.api_port = api_port
-        # the running list's DexScreener calls share the tracker's DexScreener budget (same bucket)
+        # the running list's DexScreener calls use the same bucket (a 429 pauses both) but only its on-demand
+        # allowance, so they never take the snapshots' calls and the snapshots never starve the list
         self.running = RunningCache(dex_fetcher(http or Http(self.buckets, log=log)), clock=clock)
         self.api = self._api_thread()
         self.seq = itertools.count()
@@ -204,7 +207,7 @@ class Tracker:
         n, oldest = self.store.backlog(("grade1m", "grade5m"), self.clock())
         grades = f"grade_backlog={n}" + (f" (oldest {(self.clock() - oldest) / 60:.0f} min)" if n else "")
         revived = f" revived={dict(self.revived)}" if self.revived else ""
-        revived += f" api={'up' if self.api.stats['up'] else 'down'}"
+        revived += f" api={'up' if self.api.stats['up'] else 'down'} running={self.running.stats}"
         live = f" live={self.live.status_text(self.clock())}" if self.live else \
             (f" live=off: {self.live_off}" if self.live_off else "")
         line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} pump={dict(pump)}{revived} "

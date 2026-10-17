@@ -409,6 +409,77 @@ def test_second_batch_failing_keeps_nothing_half_done():
     assert r["error"] == "prices unavailable right now"
 
 
+class _Resp:
+    status_code, headers = 200, {}
+    def __init__(self, data): self._data = data
+    def json(self): return self._data
+
+
+class _Dex:
+    """Stands in for DexScreener: answers every batch, counts the calls that actually went out."""
+    def __init__(self): self.calls = 0
+    def get(self, url, params=None, timeout=None):
+        self.calls += 1
+        return _Resp([pair("A", 48200, 5000, 312)] if mint("A") in url else [])
+
+
+class _Clock:
+    def __init__(self): self.t = NOW
+    def now(self): return self.t
+    def sleep(self, s): self.t += s
+
+
+def _starved(allowance):
+    """The tracker's DexScreener bucket after the snapshotter has used every token it could for 2 minutes."""
+    from tracker.config import DEX_BURST, DEX_LIST_BURST, DEX_LIST_PER_MIN, DEX_PER_MIN
+    from tracker.limiter import TokenBucket
+    c = _Clock()
+    extra = {"on_demand_per_min": DEX_LIST_PER_MIN, "on_demand_burst": DEX_LIST_BURST} if allowance else {}
+    b = TokenBucket(DEX_PER_MIN, DEX_BURST, clock=c.now, sleep=c.sleep, **extra)
+    while c.t < NOW + 120:
+        b.wait()                                                  # a snapshot batch took the token
+    return b, c
+
+
+def _many_candidates():
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    s = Store(pathlib.Path(d.name))
+    s.add_coin({"mint": mint("A"), "created": NOW - 3600, "symbol": "A", "last_h1": 400})
+    for i in range(44):                                           # 45 candidates: the list needs 2 DexScreener calls
+        s.add_coin({"mint": mint(f"M{i:02d}"), "created": NOW - 600, "last_h1": 100 + i})
+    s.close()
+    return d, pathlib.Path(d.name) / "tracker.db"
+
+
+def test_running_refreshes_while_snapshots_use_the_whole_budget():
+    from tracker.api import dex_fetcher
+    from tracker.http import Http
+    d, db = _many_candidates()
+    b, c = _starved(allowance=True)
+    dex = _Dex()
+    cache = RunningCache(dex_fetcher(Http({"api.dexscreener.com": b}, session=dex, log=lambda *a: None)), clock=c.now)
+    r = cache.get(db)
+    assert "error" not in r and [x["symbol"] for x in r["coins"]] == ["A"] and r["updated"] == c.t
+    assert dex.calls == 2 and cache.stats == {"ok": 1, "failed": 0}       # both batches went out, nothing half done
+    for _ in range(5):                                            # an hour of the snapshotter busy, a refresh a minute
+        while c.t < r["updated"] + 61:
+            b.wait()
+        r = cache.get(db)
+        assert "error" not in r and "stale" not in r and r["updated"] == c.t
+    assert cache.stats == {"ok": 6, "failed": 0}
+
+
+def test_without_its_allowance_the_list_starves():
+    from tracker.api import dex_fetcher
+    from tracker.http import Http
+    d, db = _many_candidates()
+    b, c = _starved(allowance=False)                              # how it was before 17 Oct
+    dex = _Dex()
+    cache = RunningCache(dex_fetcher(Http({"api.dexscreener.com": b}, session=dex, log=lambda *a: None)), clock=c.now)
+    assert cache.get(db)["error"] == "prices unavailable right now"
+    assert dex.calls == 0 and cache.stats == {"ok": 0, "failed": 1}       # no token: nothing was even sent
+
+
 def test_candidates_include_fresh_busy_coins():
     d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
     s = Store(pathlib.Path(d.name))

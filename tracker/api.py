@@ -216,6 +216,7 @@ class RunningCache:
         self.fetch, self.clock, self.ttl = fetch_pairs, clock, ttl
         self.lock = threading.Lock()
         self.last, self.at, self.failed_at = None, None, None
+        self.stats = {"ok": 0, "failed": 0}           # refreshes, for the tracker's status line
 
     def _fallback(self, now):
         if self.last is not None and now - self.last["updated"] <= RUN_STALE_MAX_S:
@@ -236,15 +237,18 @@ class RunningCache:
                 got = self.fetch(mints[i:i + 30])
                 if got is None:                        # DexScreener didn't answer: keep the last good list (if recent)
                     self.failed_at = now
+                    self.stats["failed"] += 1
                     return self._fallback(now)
                 pairs.extend(got)
             self.last, self.at, self.failed_at = {"updated": now, "coins": rank_running(cands, pairs, now)}, now, None
+            self.stats["ok"] += 1
             return {**self.last, "now": now}
 
 
 def dex_fetcher(http):
     def fetch(mints):
-        # on demand: one try, never wait out a 429 or queue for the snapshotter's budget
+        # on demand: one try, never wait out a 429 or queue. In the tracker the DexScreener bucket gives these calls
+        # their own small allowance (config DEX_LIST_*), so a busy snapshotter can't leave them without a token.
         status, data = http.get_json(DEX_URL + ",".join(mints), wait=False, max_tries=1)
         return data if status == 200 and isinstance(data, list) else None
     return fetch
