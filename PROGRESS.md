@@ -159,6 +159,12 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   (owner: "point the honeypot at #mr-beast and restart"): config.json `"honeypot": "mr-beast"`, restarted, log
   "honeypot on in #mr-beast" (old warning kept, not reposted). Rename it again -> change config.json too. Note: tests/test_discord_safety.py
   needs tests/data/*.json, which `.gitignore`'s `data/` hides from git (copy in .worktrees/discord-cards/tests/data).
+- **Renamed channels keep working -- BUILT 16 Oct, NOT merged (branch `channel-ids`, 73fa501, worktree
+  .worktrees/channel-ids; waits for the owner's OK to merge + restart the dry run):** the first time a config.json name
+  matches, the channel id is remembered (state.db kv `channel:<name>`); later, a renamed channel is still used and the
+  log says "#old was renamed to #new -- still using it; update ... in config.json" (checklist `=renamed`). A name match
+  always wins; a deleted channel or a never-matched name -> feature OFF + "SETUP PROBLEM" line. Covers all 7 channel
+  settings incl. verify.channel. 7 new tests; all 13 Discord test files pass (111). Roles are still found by name only.
 - **Still to do for going live:** owner's OK to switch from dry run to live (`stop_discord.ps1`, then
   `start_discord.ps1` without -TestChannel): cards to 🗣️callouts, scans in #coin-scan, the CA guard everywhere.
 
