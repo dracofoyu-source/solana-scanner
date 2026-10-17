@@ -121,9 +121,16 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   channel names crashed a hidden start on this PC's cp1252).
 - **#verify created** by the bot's account (owner asked; owner gave the bot Administrator -- Claude advised swapping it
   back to Manage Roles afterwards). @everyone sees it but can't post; hidden from "member".
-- **DRY RUN RUNNING** since 19:07 (`start_discord.ps1 -TestChannel`): posts + the ✅ message in #bot-test. Waiting for
-  the owner's ✅ test. NOT yet done: going live, then the lock (@everyone View Channels OFF, "member" ON, #rules +
-  #verify visible to @everyone).
+- **DRY RUN RUNNING** (`start_discord.ps1 -TestChannel`): posts in #bot-test; the ✅ gate runs in #verify even in
+  the dry run (20605fc, owner: "no check mark in the verify channel"). A real user verified at 20:27.
+- **Server LOCKED 16 Oct 20:37 (owner: "Yes, lock it now")** via the bot: @everyone View Channels OFF, member ON,
+  #rules visible to all, callouts/tickets members only, 🍯honeypot visible to all (owner). Unverified see only rules,
+  verify, honeypot. Backup + undo: `python data/discord/lock_server.py undo data/discord/lock_backup_20261016_203758.json`
+  (`... check` lists what each side sees). Owner gave the bot Administrator; Claude advised swapping back to Manage
+  Roles.
+- **Richer cards built + reviewed** on branch discord-cards (b4cd55f; worktree .worktrees/discord-cards): score,
+  safety, tracker facts, tracking replies, /stats, CA only inside the card (owner). Awaits the owner's merge OK. Owner
+  told: ~800 extra reply messages/day in callouts once live; alternative = one daily summary post.
 - **Next: richer cards** (owner's friend's bot card): spec on branch discord-cards
   (docs/superpowers/specs/2026-10-16-discord-cards-design.md, worktree .worktrees/discord-cards) -- awaits owner OK.
 
