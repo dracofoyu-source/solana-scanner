@@ -1,6 +1,24 @@
 # Solana runner scanner — progress (resume from here)
 
-## >>> RESUME HERE <<<  (updated 16 Oct 2026 12:10 EDT; stage 3 note 22:40 EDT)
+## >>> RESUME HERE <<<  (updated 17 Oct 2026 06:05 EDT: stage 3 steps 4-8 LIVE; earlier notes below)
+**17 Oct: STAGE 3 STEPS 4-8 MERGED + LIVE.** Owner after the 05:00 reboot: "i give you full permission to run whatever
+you need to run. you have my OK for the next 6 hours" (05:16-~11:15); after a second power loss (05:56): "do it again
+... then keep going with what you were doing". Master 2a257fb (steps 4-6: LiveRunner in the main loop, alert grading
+from the real alert time, the honest scorecard, /api/alerts + /api/scorecard + /api/status "live"; fresh review +
+fixes 8904f33) and 92cb048 (step 8: extension 0.4.0 -- badge, desktop notification per new alert, Alerts list; the
+OWNER must click Reload on Runner Tracker in chrome://extensions once). Tracker restarted 05:58 on it (pid 7340):
+"live: on" after 31.5 s rebuild; `live ideas: none -- Nothing has passed the bar yet` (normal until the owner runs
+`python -m tracker.live_tries choose --freeze <id>` after the ~23 Oct lab check). Step 7 Radar tab LIVE in the Candle
+dashboard (bot repo main 9d88b5a, worktree Downloads\candle-radar). Step 9 wiring: WATCHDOG.md section 3, the hourly
+check and the 9 AM report prompts (scorecard line), AFTER-RESTART.md. Discord note: its #premium callouts can read
+/api/alerts later (not built). Full suite ALL PASSED (36 files + extension 14+19 node tests).
+Scorecard rules (owner-facing): idea = (freeze, try), never mixed; Proven = 200 graded + the bar on all, on the latest
+200 AND on the older/newer half; "no price data" alerts count as $50 lost everywhere; luck limit 0.05 / live ideas.
+Follow-up (not blocking): a same-days base rate from tracker.db grades (review M3). Next: step 10 rollout check with
+synthetic live tries on a test copy (so the owner sees the cards working before real alerts exist).
+Bash-tool lesson: heredocs choke on Python triple quotes -- write patch scripts with the Write tool, then run them.
+
+(earlier, 16 Oct 2026 12:10 EDT; stage 3 note 22:40 EDT)
 **STAGE 3 (live alerts + Candle "Radar" tab) -- owner said "Yes, build it" 16 Oct; plan
 docs/superpowers/plans/2026-10-16-stage3-live-alerts.md.** Owner: free-only data for now (Helius $49/mo later,
 research/live-trade-feed.md). **Step 1 MERGED 16 Oct 22:35 (a87fcdf, owner OK, no restart):** `dataset.row_for /
