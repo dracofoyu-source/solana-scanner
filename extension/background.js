@@ -24,20 +24,33 @@ async function setBadge(unseen) {
   await chrome.action.setBadgeText({ text: badgeText(unseen) });
 }
 
+// Every read-modify-write of the stored { lastId, unseen } goes through this one queue (and sets the badge from what
+// it wrote), so the pop-up's badge reset can never write an older lastId back over a newer one (repeat notifications).
+// change(old) returns { state, ... }; a null state writes nothing (the badge goes to 0).
+let stateQueue = Promise.resolve();
+function withState(change) {
+  const run = stateQueue.then(async () => {
+    const got = await chrome.storage.local.get(STATE_KEY);
+    const out = change(got[STATE_KEY]);
+    if (out.state) await chrome.storage.local.set({ [STATE_KEY]: out.state });
+    await setBadge(out.state ? out.state.unseen : 0);
+    return out;
+  });
+  stateQueue = run.catch(() => {});                     // one failed step never blocks the next
+  return run;
+}
+
 let checking = false;
 async function checkAlerts() {
   if (checking) return;
   checking = true;
   try {
-    const r = await ask("alerts?limit=50");
+    const r = await ask("alerts?limit=" + ALERTS_LIMIT);
     if (!r.ok) return;                                  // tracker down or older: try again next time
-    const got = await chrome.storage.local.get(STATE_KEY);
-    const { state, fresh } = alertStep(got[STATE_KEY], (r.data && r.data.alerts) || []);
-    await chrome.storage.local.set({ [STATE_KEY]: state });
-    await setBadge(state.unseen);
+    const { fresh, more } = await withState((old) => alertStep(old, (r.data && r.data.alerts) || []));
     if (!fresh.length) return;
     const card = await ask("scorecard");
-    for (const n of alertNotices(fresh, card.ok && card.data ? card.data.status : null)) {
+    for (const n of alertNotices(fresh, card.ok ? card.data : null, Date.now() / 1000, more)) {
       chrome.notifications.create(n.id, { type: "basic", iconUrl: "icon128.png", title: n.title, message: n.message,
         priority: 1 });
     }
@@ -75,9 +88,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg && msg.type === "alerts") {             // the pop-up's list; opening it also clears the badge number
     Promise.all([ask("alerts?limit=5"), ask("scorecard")]).then(async ([alerts, card]) => {
-      const got = await chrome.storage.local.get(STATE_KEY);
-      if (got[STATE_KEY]) await chrome.storage.local.set({ [STATE_KEY]: { ...got[STATE_KEY], unseen: 0 } });
-      await setBadge(0);
+      // only the number goes to 0, on the state as it is NOW (a check may have moved lastId on meanwhile)
+      await withState((cur) => ({ state: cur ? { ...cur, unseen: 0 } : null })).catch(() => {});
       sendResponse({ alerts, card });
     });
     return true;

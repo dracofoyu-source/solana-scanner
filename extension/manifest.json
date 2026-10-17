@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Runner Tracker (local, watch-only)",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Shows what your local Solana runner tracker knows about the pump.fun or GMGN coin page you're on, and tells you about its live alerts. Watch-only: it never trades.",
   "icons": {
     "16": "icon16.png",

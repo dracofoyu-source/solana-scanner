@@ -1,9 +1,12 @@
-// Toolbar pop-up, same Candle card: tracker status, the live "Alerts" (stage 3: latest 5 with their 24 h grades and
-// the scorecard's verdict; opening the pop-up clears the badge number) + "Running now" (biggest 1-hour rise --
-// already moving, not a prediction) with each coin's contract address and a copy button.
+// Toolbar pop-up, same Candle card: tracker status, the live "Alerts" (stage 3: latest 5 with their 24 h grades,
+// each marked with its own idea's status, and the scorecard's verdict; opening the pop-up clears the badge number) +
+// "Running now" (biggest 1-hour rise -- already moving, not a prediction) with each coin's contract address and a
+// copy button.
 (() => {
   const style = document.createElement("style");
-  style.textContent = CARD_CSS.replace(":host { all: initial !important; }", "");
+  // an alert's grade may be long ("Price history incomplete (counts as $50 lost)"): it wraps instead of spilling out
+  style.textContent = CARD_CSS.replace(":host { all: initial !important; }", "")
+    + ".alerts .rt { flex: none; max-width: 50%; } .alerts .chg { white-space: normal; text-align: right; }";
   document.head.appendChild(style);
   const card = rtEl("div", "card static");
   document.getElementById("root").replaceChildren(card);
@@ -64,7 +67,7 @@
   }
 
   function alertsSection(m) {
-    const sec = rtEl("div", "run");
+    const sec = rtEl("div", "run alerts");
     const head = rtEl("div", "runhead");
     head.append(rtEl("span", "h", "Alerts"), rtEl("span", "side", m.status || ""));
     sec.append(head);
