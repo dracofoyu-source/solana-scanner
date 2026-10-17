@@ -1,67 +1,40 @@
+"""The bot's fixed texts and formatting helpers. The coin card itself is tested in test_discord_cards.py."""
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from tests._t import run
 from discord_bot import texts
 
-PUMP = "E9uTKRzemitCqHivuL4d4MiRtY3hYUMrGTbJpEuXpump"
-COIN = {"mint": PUMP, "symbol": "SALUTE", "name": "Salute Face", "age_min": 23.5, "mc": 42649.36, "change_h1": 1274,
-        "change_m5": None, "vol_h1": 16128.57, "graduated": True}
-TRACKER = {"known": True, "mint": PUMP, "name": "Salute Face", "symbol": "SALUTE", "created": 1792160000.0,
-           "age_min": 30.0, "instant": False, "graduated_at": 1792160900.0, "peak_m5": 120, "last_m5": 40,
-           "last_h1": 300, "dead": False, "trades_saved": 120, "snapshots": 5, "graded": 0, "grades": []}
-DEX = {"name": "Salute Face", "symbol": "SALUTE", "dex": "pumpswap", "mc": 42649.36, "fdv": 42649.36, "liq": 15000.0,
-       "vol": {"h1": 16128.57}, "chg": {"m5": -3.5, "h1": 1274}, "pc": 1792160050000, "web": 1,
-       "soc": ["twitter", "telegram"]}
 
-
-def text_of(embed):
-    return " ".join([embed["title"], embed["footer"]] + [f"{n} {v}" for n, v in embed["fields"]])
-
-
-def test_texts_have_labels_and_no_brands():
-    posts = [texts.running_post(COIN), texts.scan_reply(PUMP, TRACKER, DEX, ["graduated"]),
-             texts.scan_reply(PUMP, None, None, ["Not a coin I can find (it may be a wallet address, or too new for price data yet)."])]
-    assert posts[0]["footer"] == texts.LABEL_RUNNING == "Already moving -- not a prediction. Not financial advice."
-    assert posts[1]["footer"] == posts[2]["footer"] == texts.LABEL_SCAN == "Information, not a prediction. Not financial advice."
-    for p in posts:
-        assert ("Contract address", PUMP) in p["fields"]
-        low = text_of(p).lower()
-        assert not [w for w in texts.BANNED_WORDS if w in low], low
-    for t in (texts.NOTICE_USE_SCAN, texts.PIN_BASIC, texts.PIN_PREMIUM):
-        assert not [w for w in texts.BANNED_WORDS if w in t.lower()]
+def test_labels_and_no_brands():
+    assert texts.LABEL_RUNNING == "Already moving -- not a prediction. Not financial advice. No auto-trading."
+    assert texts.LABEL_SCAN == "Information, not a prediction. Not financial advice."
+    for t in (texts.NOTICE_USE_SCAN, texts.PIN_BASIC, texts.PIN_PREMIUM, texts.DESC_SCORE, texts.NO_FLAGS,
+              texts.NOTE_TRADES, texts.NOTE_WALLETS, texts.STATS_DESC, texts.VERIFY_MESSAGE,
+              texts.milestone_reply(2, 1e-5, 2e-5), texts.drop_reply(1e-5, 4e-6), texts.day_reply(0.5, 1.2)):
+        assert not [w for w in texts.BANNED_WORDS if w in t.lower()], t
     assert texts.NOTICE_USE_SCAN == "Please post coin addresses in #coin-scan"
     assert "No proven callouts yet" in texts.PIN_PREMIUM and "not predictions" in texts.PIN_BASIC.lower()
-    assert texts.BANNED_WORDS == ("gmgn", "pump.fun", "dexscreener", "kyberswap", "honeypot", "http")
+    assert texts.BANNED_WORDS == ("gmgn", "pump.fun", "dexscreener", "kyberswap", "honeypot", "http", "rugcheck")
+    assert "rugcheck" not in texts.clean_name("RugCheck verified!").lower()  # the safety source is never named
+    assert "not a forecast" in texts.DESC_SCORE and "doesn't mean none exist" in texts.NO_FLAGS
 
 
-def test_running_post_numbers():
-    f = dict(texts.running_post(COIN)["fields"])
-    assert f["Market cap"] == "$42.6K" and f["1h change"] == "+1,274%" and f["1h volume"] == "$16.1K"
-    assert f["Age"] == "23 min" and f["Graduated"] == "yes"
+def test_number_helpers():
     assert texts.money(950) == "$950" and texts.money(2_500_000) == "$2.5M" and texts.money(None) == "n/a"
-    assert texts.pct(-12.34) == "-12%" and texts.pct(None) == "n/a"
-
-
-def test_scan_reply_content():
-    f = dict(texts.scan_reply(PUMP, TRACKER, DEX, ["graduated"])["fields"])
-    assert f["Market cap"] == "$42.6K" and f["Liquidity"] == "$15.0K" and f["5m change"] == "-4%"
-    assert f["Socials"] == "2" and f["Website"] == "yes" and f["Notes"] == "graduated"
-    assert "runner" not in text_of(texts.scan_reply(PUMP, TRACKER, DEX, [])).lower()   # never outcomes
+    assert texts.pct(-12.34) == "-12%" and texts.pct(None) == "n/a" and texts.pct(1274) == "+1,274%"
+    assert texts.age(23.5) == "23 min" and texts.age(90) == "1.5 h" and texts.age(None) == "n/a"
 
 
 def test_hostile_names_cleaned():
-    evil = dict(COIN, name="GMGN claim http://free-sol.xyz now!!\n@everyone **FREE**", symbol="[x](http://a.b)")
-    for e in (texts.running_post(evil), texts.scan_reply(PUMP, None, dict(DEX, name=evil["name"], symbol=evil["symbol"]), [])):
-        title = e["title"].lower()
-        assert not [w for w in texts.BANNED_WORDS if w in title], title
-        assert not set("[]*_`~|>\n@") & set(e["title"]) and len(e["title"]) <= 64, e["title"]   # "($SYM)" is ours
-    assert texts.clean_name("") == "Unnamed coin" and texts.clean_name("Salute Face") == "Salute Face"
+    evil = "GMGN claim http://free-sol.xyz now!!\n@everyone **FREE**"
+    name = texts.clean_name(evil)
+    assert not [w for w in texts.BANNED_WORDS if w in name.lower()] and not set("[]*_`~|>\n@") & set(name)
+    assert len(name) <= 32 and texts.clean_name("") == "Unnamed coin" and texts.clean_name("Salute Face") == "Salute Face"
 
 
-def test_scan_shows_graduation_and_activity():
-    f = dict(texts.scan_reply(PUMP, dict(TRACKER, graduated_at=TRACKER["created"] + 900), DEX, [], now=TRACKER["created"] + 1800)["fields"])
-    assert f["Graduated"] == "yes, 15 min after launch" and f["Activity"] == "peak 120 trades / 5 min, 300 in the last hour"
-    g = dict(texts.scan_reply(PUMP, dict(TRACKER, graduated_at=None), DEX, [])["fields"])
-    assert g["Graduated"] == "no"
+def test_replies_read_plainly():
+    assert texts.milestone_reply(5, 0.00001, 0.00005).startswith("\U0001f680 **5x** since this post: $0.00001000")
+    assert "Down 50%" in texts.drop_reply(1.0, 0.5)
+    assert "24 h result: -50%" in texts.day_reply(0.5, 1.2) and "+20%" in texts.day_reply(0.5, 1.2)
 
 
 if __name__ == "__main__": run(globals())

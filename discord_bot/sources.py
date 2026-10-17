@@ -1,10 +1,11 @@
 """Where the bot's facts come from: the tracker's local read-only API first, DexScreener for live market data (its own
 small budget, separate from the tracker's), and the scan answer built from both."""
+import math
 import time
 
 import requests
 
-from discord_bot import texts
+from discord_bot import cards, texts
 from discord_bot.addresses import looks_like_coin
 from tracker.limiter import TokenBucket
 from tracker.snapshots import compact_pair
@@ -70,6 +71,44 @@ class DexClient:
         return self.lookup(mint)[0]
 
 
+class PriceClient:
+    """Batched prices for result tracking: up to 30 coins per DexScreener call, on its own small budget."""
+    def __init__(self, per_min=6, burst=6, session=None, clock=time.monotonic):
+        self.bucket = TokenBucket(per_min, burst, clock=clock)     # a full minute's calls in one round
+        self.session = session or requests.Session()
+
+    def prices(self, mints):
+        """{mint: price in $} (coins without a price left out), or None when there's no budget or the call failed --
+        then the round stops and those coins wait for the next one. Never waits."""
+        if len(mints) > 30:
+            raise ValueError("at most 30 coins per call")
+        if not mints or not self.bucket.try_take():
+            return None if mints else {}
+        try:
+            r = self.session.get(DEX_TOKEN.format(mint=",".join(mints)), timeout=10)
+            pairs = r.json() if r.status_code == 200 else None
+        except (requests.RequestException, ValueError):
+            return None
+        if r.status_code == 429:
+            self.bucket.block_for(60)
+            return None
+        if not isinstance(pairs, list):
+            return None
+        best = {}
+        for p in pairs:
+            if not isinstance(p, dict) or not isinstance(p.get("baseToken"), dict):
+                continue                                  # odd answers are skipped, never crash the round
+            mint = p["baseToken"].get("address")
+            try:
+                px = float(p.get("priceUsd"))
+                vol = float((p.get("volume") or {}).get("h1") or 0) if isinstance(p.get("volume"), dict) else 0.0
+            except (TypeError, ValueError):
+                continue
+            if mint in mints and math.isfinite(px) and px > 0 and (mint not in best or vol > best[mint][1]):
+                best[mint] = (px, vol)
+        return {m: v[0] for m, v in best.items()}
+
+
 def is_known_coin(addr, tracker):
     """A pump.fun address, or one the tracker knows. An offline tracker counts as 'not known', so the guard still acts
     on pump addresses but never deletes a wallet address it can't check."""
@@ -79,12 +118,15 @@ def is_known_coin(addr, tracker):
     return bool(info and info.get("known") is True)
 
 
-def scan_info(mint, tracker, dex, cache, now):
+def scan_info(mint, tracker, dex, cache, now, safety=None, trackerdb=None):
     cached = cache.get(mint, now)
     if cached is not None:
         return cached
     t = tracker.coin(mint)
     d, status = dex.lookup(mint)
+    s, s_status = (safety.lookup(mint, now) if safety and d is not None   # no market at all: likely not a coin
+                   else (None, "error"))
+    facts = trackerdb.facts(mint, now) if trackerdb else None
     notes = []
     if t is None:
         notes.append("the tracker is offline right now")
@@ -98,6 +140,6 @@ def scan_info(mint, tracker, dex, cache, now):
         notes.append("old token, not a new launch")
     if not known and d is None and status == "missing" and t is not None:
         notes.append(texts.NOT_FOUND)
-    embed = texts.scan_reply(mint, t, d, notes, now)
+    embed, _ = cards.build("scan", mint, d, s, s_status, facts, now, notes=notes, tracker=t if known else None)
     cache.put(mint, embed, now)
     return embed

@@ -10,14 +10,17 @@ import traceback
 from pathlib import Path
 
 import discord
+from discord import app_commands
 
-from discord_bot import texts, verify
+from discord_bot import texts, tracking, verify
 from discord_bot.addresses import find_addresses
 from discord_bot.config import ConfigError, load_config, load_token
 from discord_bot.core import Runner, safe_str
 from discord_bot.handlers import Msg
-from discord_bot.sources import DexClient, TrackerClient
+from discord_bot.safety import SafetyClient
+from discord_bot.sources import DexClient, PriceClient, TrackerClient
 from discord_bot.state import State
+from discord_bot.trackerdb import TrackerDB
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "discord"
@@ -30,9 +33,10 @@ def log(text):
 
 
 def to_embed(e):
-    emb = discord.Embed(title=e["title"][:256], color=ORANGE)
+    emb = discord.Embed(title=e["title"][:256], description=(e.get("description") or None),
+                        color=e.get("color") or ORANGE)
     for name, value in e["fields"]:
-        emb.add_field(name=name, value=str(value)[:1024] or "-", inline=name not in ("Contract address", "Notes"))
+        emb.add_field(name=name, value=str(value)[:1024] or "-", inline=False)   # multi-line parts: one per row
     emb.set_footer(text=e["footer"])
     return emb
 
@@ -63,6 +67,13 @@ class Bot(discord.Client):
         self.gate = None                               # {"message_id", "role"} once the ✅ gate is on
         self.pool = concurrent.futures.ThreadPoolExecutor(1)   # all blocking work, one job at a time
         self.last_problem = 0.0
+        self.commands_task = None
+        self.tree = app_commands.CommandTree(self)
+
+        async def stats(interaction: discord.Interaction):
+            await self.answer_stats(interaction)
+        self.tree.add_command(app_commands.Command(name="stats", callback=stats,
+                                                   description="The bot's whole record, losses included"))
 
     async def blocking(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self.pool, fn, *args)
@@ -108,8 +119,53 @@ class Bot(discord.Client):
             + ", ".join(f"{k}={'ok' if found[k] is not None else 'missing'}" for k, n in names.items() if n))
         self.rounds_task = asyncio.get_running_loop().create_task(self.rounds())
         self.gate_task = asyncio.get_running_loop().create_task(self.setup_gate())
+        self.commands_task = asyncio.get_running_loop().create_task(self.sync_commands())
         self.honeypot_task = asyncio.get_running_loop().create_task(self.honeypot_note())
         await self.pin_notes()
+
+    async def sync_commands(self):
+        """Register /stats in the owner's server (instant there; a global command can take an hour to appear)."""
+        try:
+            where = discord.Object(id=self.guild.id)
+            self.tree.copy_global_to(guild=where)
+            await self.tree.sync(guild=where)
+            log("/stats command ready")
+        except Exception as e:
+            log(f"setup problem: couldn't add the /stats command ({safe_str(e)}) -- re-invite the bot with the "
+                f"applications.commands scope (discord_bot/README.md)")
+
+    async def answer_stats(self, interaction):
+        """/stats: the whole record, privately to the asker. Deferred first: Discord allows only 3 s to answer and
+        the bot's worker may be busy with a post."""
+        deferred = False
+        try:
+            if self.runner.test_mode and str(interaction.channel_id) != str(self.runner.ids.get("test")):
+                await interaction.response.send_message("Test mode: try /stats in the test channel.", ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            deferred = True
+            rows = await self.blocking(self.runner.record)
+            card = texts.stats_card(tracking.stats(rows, time.time()))
+            await interaction.followup.send(embed=to_embed(card), ephemeral=True)
+        except Exception as e:
+            self.problem("/stats", e)
+            if deferred:                                # never leave the asker on "thinking..."
+                try:
+                    await interaction.followup.send("Couldn't load the record right now -- try again in a minute.",
+                                                    ephemeral=True)
+                except Exception:
+                    pass
+
+    async def reply_to(self, channel, message_id, text):
+        """A tracking reply under the original post; if that post was deleted, it is sent on its own."""
+        ch = self.guild.get_channel(int(channel)) if channel else None
+        if ch is None:
+            return
+        try:
+            ref = ch.get_partial_message(int(message_id)).to_reference(fail_if_not_exists=False)
+            await ch.send(text, reference=ref, mention_author=False)
+        except Exception as e:
+            self.problem("tracking reply", e)
 
     async def honeypot_note(self):
         """One warning in the honeypot so people don't post there by mistake (remembered; posted again if deleted)."""
@@ -355,17 +411,20 @@ class Bot(discord.Client):
                 await self.close()
                 return
             try:
-                for _, channel, embed, mint in await self.blocking(self.runner.tick, now):
+                for _, channel, embed, mint, meta in await self.blocking(self.runner.tick, now):
                     ch = self.guild.get_channel(int(channel)) if channel else None
                     try:
                         if ch is None:
                             raise RuntimeError(f"no channel {channel}")
-                        await ch.send(content=mint, embed=to_embed(embed))   # the address as text: copyable on phones
-                        await self.blocking(self.runner.accepted, mint, now)
-                        log(f"posted {mint} in #{ch.name}")
+                        sent = await ch.send(embed=to_embed(embed))   # the address is in the card (owner, 16 Oct)
                     except Exception as e:             # network trouble or a refusal: try the coin again later
                         await self.blocking(self.runner.rejected, mint, now, e)
                         self.problem("post", e)
+                        continue
+                    await self.blocking(self.runner.accepted, mint, now, ch.id, sent.id, meta)
+                    log(f"posted {mint} in #{ch.name} ({meta.get('band')} {meta.get('score')})")
+                for channel, message_id, text in await self.blocking(self.runner.track, now):
+                    await self.reply_to(channel, message_id, text)
             except Exception as e:                     # a bug in one round must never stop the bot
                 self.runner.last_error = f"round: {type(e).__name__}"
                 log(f"round error {safe_str(e, 200)}")
@@ -391,8 +450,7 @@ class Bot(discord.Client):
         for a in actions:
             try:
                 if a[0] == "reply":
-                    mint = dict(a[1]["fields"]).get("Contract address")
-                    await m.reply(content=mint, embed=to_embed(a[1]), mention_author=False)
+                    await m.reply(embed=to_embed(a[1]), mention_author=False)
                 elif a[0] == "note":
                     await m.reply(a[1], mention_author=False, delete_after=10)
                 elif a[0] == "delete":
@@ -421,7 +479,8 @@ def main(test_mode=False):
     config, token = load_config(), load_token()
     DATA.mkdir(parents=True, exist_ok=True)
     try:
-        runner = Runner(config, State(DATA / "state.db"), TrackerClient(), DexClient(), test_mode=test_mode)
+        runner = Runner(config, State(DATA / "state.db"), TrackerClient(), DexClient(), test_mode=test_mode,
+                        safety=SafetyClient(), trackerdb=TrackerDB(), prices=PriceClient())
     except ValueError as e:
         raise ConfigError(str(e)) from None
     pid = DATA / "bot.pid"

@@ -3,7 +3,7 @@ app.py only turns these decisions into Discord calls, so everything here is test
 
 Channels are known by id once app.py has found them by name at start (configure()), so renaming a channel later
 can't confuse the guard; until then -- or if #coin-scan can't be found -- the bot neither scans nor removes anything."""
-from discord_bot import texts
+from discord_bot import cards, texts, tracking
 from discord_bot.handlers import Rules, decide, honeypot_hit
 from discord_bot.limits import PerKeyLimit, TtlCache
 from discord_bot.running import RunningQueue
@@ -29,10 +29,11 @@ def _f(x):
 
 
 class Runner:
-    def __init__(self, config, state, tracker, dex, test_mode=False):
+    def __init__(self, config, state, tracker, dex, test_mode=False, safety=None, trackerdb=None, prices=None):
         if test_mode and not (config.test_channel and config.test_guard_channel):
             raise ValueError("test mode needs test_channel and test_guard_channel in discord_bot/config.json")
         self.config, self.state, self.tracker, self.dex, self.test_mode = config, state, tracker, dex, test_mode
+        self.safety, self.trackerdb, self.prices = safety, trackerdb, prices     # None in tests that don't need them
         self.queue = RunningQueue(state)
         self.cache = TtlCache(SCAN_CACHE_S)
         self.user_limit = PerKeyLimit(SCANS_PER_MIN, 60)
@@ -58,7 +59,7 @@ class Runner:
         return self.ids.get("test") if self.test_mode else self.ids.get("basic")
 
     def tick(self, now):
-        """One Running-now round: [("post", channel_id, embed, mint)] -- at most one post (posts are 2 minutes apart).
+        """One Running-now round: [("post", channel_id, embed, mint, meta)] -- at most one post (2 minutes apart).
         The tracker's list says which coins to consider; each coin's numbers are re-checked live right before it is
         posted, and a coin that no longer qualifies is dropped (never post stale numbers)."""
         coins = self.tracker.running()
@@ -81,17 +82,41 @@ class Runner:
         if chg is None or chg < RUN_MIN_RISE_PCT or (mc or 0) < RUN_MIN_MC or (vol or 0) < RUN_MIN_VOL_H1:
             self.queue.drop(c["mint"])                  # no longer running: not posted (it may come back later)
             return []
-        pc = _f(fresh.get("pc"))
-        coin = {"mint": c["mint"], "name": fresh.get("name") or c.get("name"),
-                "symbol": fresh.get("symbol") or c.get("symbol"), "mc": mc, "change_h1": chg,
-                "change_m5": _f((fresh.get("chg") or {}).get("m5")), "vol_h1": vol,
-                "age_min": (now - pc / 1000) / 60 if pc else c.get("age_min"),
-                "graduated": bool(c.get("graduated")) or fresh.get("dex") not in (None, "pumpfun")}
-        return [("post", self.post_channel, texts.running_post(coin), c["mint"])]
+        d = dict(fresh, name=fresh.get("name") or c.get("name"), symbol=fresh.get("symbol") or c.get("symbol"))
+        safety, status = self.safety.lookup(c["mint"], now) if self.safety else (None, "error")
+        facts = self.trackerdb.facts(c["mint"], now) if self.trackerdb else None
+        embed, meta = cards.build("post", c["mint"], d, safety, status, facts, now)
+        return [("post", self.post_channel, embed, c["mint"], meta)]
 
-    def accepted(self, mint, now):
+    def accepted(self, mint, now, channel=None, message_id=None, meta=None):
+        """Discord took the post: count it, and follow it for 24 h if it has a reference price."""
         self.queue.accepted(mint, now)
         self.counts["posts"] += 1
+        if message_id and meta and meta.get("ref_px"):
+            self.state.add_tracked(str(message_id), mint, str(channel), now, meta["ref_px"], meta.get("ref_mc"),
+                                   meta.get("score"), meta.get("band"))
+
+    def record(self):
+        """/stats rows: only the posts in the channel the bot posts in now (dry-run posts stay out of the live record)."""
+        return [r for r in self.state.all_tracked() if r["channel"] == str(self.post_channel)]
+
+    def track(self, now):
+        """Each round (every minute): price-check the posts not checked for 5 minutes, least recently checked first,
+        as far as the budget goes (6 batched calls a minute = 180 coins) -> [(channel, message_id, text)] replies."""
+        if self.prices is None:
+            return []
+        rows = [r for r in self.state.active_tracked() if now - (r["checked"] or 0) >= tracking.TRACK_S]
+        out = []
+        for i in range(0, len(rows), 30):
+            chunk = rows[i:i + 30]
+            px = self.prices.prices([r["mint"] for r in chunk])
+            if px is None:
+                break
+            for r in chunk:
+                updates, replies = tracking.check(r, px.get(r["mint"]), now)
+                self.state.update_tracked(r["message_id"], **updates)
+                out += [(r["channel"], r["message_id"], text) for text in replies]
+        return out
 
     def rejected(self, mint, now, error):
         self.queue.rejected(mint, now)
@@ -123,12 +148,13 @@ class Runner:
 
     def _scan(self, mint, now):
         self.counts["scans"] += 1
-        return scan_info(mint, self.tracker, self.dex, self.cache, now)
+        return scan_info(mint, self.tracker, self.dex, self.cache, now, safety=self.safety, trackerdb=self.trackerdb)
 
     def status_line(self, now):
         up = {None: "unknown", True: "up", False: "offline"}[self.tracker_up]
         return (f"status posts={self.counts['posts']} scans={self.counts['scans']} removals={self.counts['removals']} "
                 f"queue={len(self.queue)} tracker={up} guard={'on' if self.rules else 'OFF'} "
+                f"tracking={len(self.state.active_tracked())} "
                 f"gate={'on' if self.gate_on else 'OFF'} verified={self.counts['verified']} "
                 f"unverified={self.counts['unverified']} kicks={self.counts['kicks']} test_mode={self.test_mode} "
                 f"last_error={self.last_error}")
