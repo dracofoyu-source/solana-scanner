@@ -22,7 +22,10 @@ def test_friends_example_scores_strong():
     # market: liq 37.7% 10, MC $47.2K 8, 1h vol 225% of MC 7 = 25; safety 8+8+6+8+5 = 35
     assert (s["momentum"], s["market"], s["safety"], s["total"]) == (35, 25, 35, 95)
     assert s["label"] == "STRONG" and len(s["reasons"]) <= 6
-    assert any(r.startswith("Buy share 5m: 60% (282 buys / 189 sells)") for r in s["reasons"]), s["reasons"]
+    assert any(r.startswith("Buy share 5m: 59.9% (282 buys / 189 sells)") for r in s["reasons"]), s["reasons"]
+    assert any(r.startswith("Volume pace: 5 min = x2.2 the 1-hour average") for r in s["reasons"]), s["reasons"]
+    unknown = score(dex(), dict(SAFE, mint_off=None, freeze_off=None))      # unknown is not "off"
+    assert unknown["safety"] == 19
 
 
 def test_momentum_edges():

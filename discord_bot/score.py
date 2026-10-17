@@ -59,10 +59,10 @@ def score(d, safety):
         return points
 
     momentum = add(_tier(n["buy_share"], [(60, 15), (55, 10), (50, 5)]),
-                   f"Buy share 5m: {n['buy_share']:.0f}% ({n['buys']:.0f} buys / {n['sells']:.0f} sells)"
-                   if n["buy_share"] is not None else "")
+                   f"Buy share 5m: {n['buy_share']:.1f}% ({n['buys']:.0f} buys / {n['sells']:.0f} sells)"
+                   if n["buy_share"] is not None else "")   # one decimal: 59.9% must not read as the 60% tier
     momentum += add(_tier(n["pace"], [(2.0, 15), (1.3, 10), (1.0, 5)]),
-                    f"Volume speeding up: 5-min pace x{n['pace']:.1f} the 1-hour average" if n["pace"] else "")
+                    f"Volume pace: 5 min = x{n['pace']:.1f} the 1-hour average" if n["pace"] else "")
     momentum += add(_tier(n["trades"], [(300, 10), (100, 6), (30, 3)]),
                     f"Active: {n['trades']:.0f} trades in 5 min" if n["trades"] else "")
     mc = n["mc"]

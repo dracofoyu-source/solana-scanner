@@ -16,10 +16,11 @@ class State:
             self.db.execute("CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT)")
             self.db.execute("CREATE TABLE IF NOT EXISTS tracked(message_id TEXT PRIMARY KEY, mint TEXT, channel TEXT, "
                             "posted REAL, ref_px REAL, ref_mc REAL, score INTEGER, band TEXT, hit TEXT DEFAULT '', "
-                            "best REAL, last REAL, final REAL, done INTEGER DEFAULT 0, checked REAL DEFAULT 0)")
+                            "best REAL, last REAL, final REAL, done INTEGER DEFAULT 0, checked REAL DEFAULT 0, "
+                            "late INTEGER DEFAULT 0)")
             self.db.commit()
 
-    TRACKED_FIELDS = ("hit", "best", "last", "final", "done", "checked")
+    TRACKED_FIELDS = ("hit", "best", "last", "final", "done", "checked", "late")
 
     def add_tracked(self, message_id, mint, channel, posted, ref_px, ref_mc, score, band):
         with self.lock:

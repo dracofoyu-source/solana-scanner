@@ -1,5 +1,6 @@
 """Where the bot's facts come from: the tracker's local read-only API first, DexScreener for live market data (its own
 small budget, separate from the tracker's), and the scan answer built from both."""
+import math
 import time
 
 import requests
@@ -72,8 +73,8 @@ class DexClient:
 
 class PriceClient:
     """Batched prices for result tracking: up to 30 coins per DexScreener call, on its own small budget."""
-    def __init__(self, per_min=6, burst=2, session=None, clock=time.monotonic):
-        self.bucket = TokenBucket(per_min, burst, clock=clock)
+    def __init__(self, per_min=6, burst=6, session=None, clock=time.monotonic):
+        self.bucket = TokenBucket(per_min, burst, clock=clock)     # a full minute's calls in one round
         self.session = session or requests.Session()
 
     def prices(self, mints):
@@ -95,13 +96,15 @@ class PriceClient:
             return None
         best = {}
         for p in pairs:
-            mint = ((p or {}).get("baseToken") or {}).get("address") if isinstance(p, dict) else None
+            if not isinstance(p, dict) or not isinstance(p.get("baseToken"), dict):
+                continue                                  # odd answers are skipped, never crash the round
+            mint = p["baseToken"].get("address")
             try:
                 px = float(p.get("priceUsd"))
+                vol = float((p.get("volume") or {}).get("h1") or 0) if isinstance(p.get("volume"), dict) else 0.0
             except (TypeError, ValueError):
                 continue
-            vol = ((p.get("volume") or {}).get("h1") or 0)
-            if mint in mints and px > 0 and (mint not in best or vol > best[mint][1]):
+            if mint in mints and math.isfinite(px) and px > 0 and (mint not in best or vol > best[mint][1]):
                 best[mint] = (px, vol)
         return {m: v[0] for m, v in best.items()}
 

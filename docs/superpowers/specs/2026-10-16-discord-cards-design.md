@@ -76,6 +76,18 @@ logged as a setup problem with the fix.
   fails: `Safety data unavailable right now` and the score is "partial". Its name is never shown (brand rule).
 - Candle tracker: read-only from data/v1/tracker.db (like the practice trader); the tracker is not changed or restarted.
 
+## 6b. Changes after the build (16 Oct evening: live-data check, owner, fresh review)
+- Owner: no contract address line above the card; the address is inside the card in a copy box (phones can't copy
+  text from inside a card -- a "Copy CA" button is the fix if members ask). Same for #coin-scan replies. Every card
+  part sits on its own row.
+- Live data: DexScreener has no liquidity for launch-style pools -> liquidity and the buy-size estimate come from the
+  safety report (its pool sides; on the launch curve they already include the curve's built-in reserves).
+- Review: price checks run every round for posts not checked for 5 minutes (6 batched calls/min = 180 coins/min);
+  a check more than 15 min after the 24 h mark gives no milestones and reports the last price seen in time, saying
+  the bot was offline (counted separately in /stats); /stats counts only the current post channel (dry-run posts
+  stay out of the live record) and its median says how many had a price; a missing authority is "n/a", not "off";
+  the partial title reads `?/100 (partial: no safety data)`; the safety source's name is a banned word.
+
 ## 7. Tests (written first)
 Score rules at every boundary; partial score; flags; pools left out of holders (from a saved real report); card texts
 carry the labels, no banned words, no links, within Discord's size limits; milestones fire once each; the 24 h result;

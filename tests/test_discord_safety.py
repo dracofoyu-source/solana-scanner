@@ -68,6 +68,11 @@ def test_garbage_reports():
     assert parse_report(None) is None and parse_report([]) is None and parse_report({"error": "x"}) is None
     thin = parse_report({"mint": "M", "mintAuthority": None, "freezeAuthority": None})
     assert thin["top10"] is None and thin["holders"] is None and thin["mint_off"] is True
+    unknown = parse_report({"mint": "M"})                                     # keys missing: unknown, not "safe"
+    assert unknown["mint_off"] is None and unknown["freeze_off"] is None
+    odd = parse_report({"mint": "M", "markets": "x", "topHolders": [1, None, {"pct": "9"}], "knownAccounts": [],
+                        "token": "y", "risks": [None, 3], "lp": 5})
+    assert odd is None or odd["top10"] is None                                # never crashes
 
 
 def test_client_budget_cache_and_failures():

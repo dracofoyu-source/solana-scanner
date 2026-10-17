@@ -12,7 +12,7 @@ NOTE_WALLETS = "*Wallet checks can't prove holders are separate people or rule o
 NOTICE_USE_SCAN = "Please post coin addresses in #coin-scan"
 NOTE_SCAN_LIMIT = "Easy -- 5 scans a minute. Try again shortly."
 NOT_FOUND = "Not a coin I can find (it may be a wallet address, or too new for price data yet)."
-BANNED_WORDS = ("gmgn", "pump.fun", "dexscreener", "kyberswap", "honeypot", "http")
+BANNED_WORDS = ("gmgn", "pump.fun", "dexscreener", "kyberswap", "honeypot", "http", "rugcheck")
 
 VERIFY_MESSAGE = ("**Welcome to Candled!**\n"
                   "Please read the rules, then press the ✅ below to verify yourself. Verifying unlocks the "
@@ -84,6 +84,11 @@ def plural(n, word):
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
+def _switch(off):
+    """A safety switch: off (good), ON (warning), or n/a when the report didn't say."""
+    return "off ✅" if off is True else "ON ⚠️" if off is False else "n/a"
+
+
 def price(x):
     """Memecoin prices are tiny: show 4 significant digits ($0.00004724), normal prices with cents ($1.50)."""
     x = _num(x)
@@ -110,10 +115,12 @@ def drop_reply(ref, px):
     return f"\U0001f4c9 **Down 50%** since this post: {price(ref)} → {price(px)}."
 
 
-def day_reply(last, best, fresh=True):
+def day_reply(last, best, fresh=True, late=False):
     if last is None:
-        return "\U0001f552 **24 h result:** no price data (no trading or price left)."
-    tail = "" if fresh else " -- last price seen"
+        return ("\U0001f552 **24 h result:** unknown -- the bot was offline at the 24 h mark and saw no price before."
+                if late else "\U0001f552 **24 h result:** no price data (no trading or price left).")
+    tail = (" -- the last price the bot saw before it went offline (it wasn't running at the 24 h mark)" if late
+            else "" if fresh else " -- last price seen")
     return (f"\U0001f552 **24 h result: {pct((last - 1) * 100)}** (best seen at a 5-min check: "
             f"{pct(((best or last) - 1) * 100)}){tail}. Not financial advice.")
 
@@ -129,9 +136,11 @@ def _stats_lines(b):
     if not b["finished"]:
         return head + "\nNo finished posts yet."
     lines = [head, f"Reached 2x: {b['x2']}% | 5x: {b['x5']}% | 10x: {b['x10']}%",
-             f"Fell 50%: {b['drop50']}% | Median 24 h result: {pct(b['median'])}"]
+             f"Fell 50%: {b['drop50']}% | Median 24 h result: {pct(b['median'])} (of {b['with_price']} with a price)"]
     if b["no_price"]:
         lines.append(f"{b['no_price']} had no price left at 24 h")
+    if b.get("late"):
+        lines.append(f"{b['late']} finished while the bot was off (last price it saw)")
     return "\n".join(lines)
 
 
@@ -152,9 +161,9 @@ def coin_card(kind, mint, c):
     if kind == "post":
         title = f"Running now: {title}"
     if d:
-        title += (f" | {sc['emoji']} score pending (no safety data)" if sc["total"] is None
+        title += (f" | {sc['emoji']} ?/100 (partial: no safety data)" if sc["total"] is None
                   else f" | {sc['emoji']} {sc['label']} {sc['total']}/100")
-    fields = [("Contract address", mint)]
+    fields = [("Contract address", f"```\n{mint}\n```")]           # a box: easy to select and copy
     if d:
         liq = f"Liq {money(n['liq'])}" + (f" ({n['liq_share']:.1f}% of MC)" if n["liq_share"] is not None else "")
         fields.append(("Market", f"MC {money(n['mc'])} | {liq}\nPrice {price(d.get('px'))} | Age {age(c['age_min'])}"))
@@ -179,8 +188,7 @@ def coin_card(kind, mint, c):
         holders = f"{s['holders']:,}" if isinstance(s.get("holders"), int) else "n/a"
         creator = _num(s.get("creator_pct"))
         fields.append(("Safety check", "\n".join([
-            f"Mint authority {'off ✅' if s.get('mint_off') else 'ON ⚠️'} | "
-            f"Freeze authority {'off ✅' if s.get('freeze_off') else 'ON ⚠️'}", lock,
+            f"Mint authority {_switch(s.get('mint_off'))} | Freeze authority {_switch(s.get('freeze_off'))}", lock,
             f"Top-1 / top-10 wallets: {top1:.1f}% / {top10:.1f}% (pools left out)" if top1 is not None and top10
             is not None else "Top wallets: n/a",
             f"Holders: {holders} | Linked-wallet flags: {s.get('linked') if s.get('linked') is not None else 'n/a'} | "

@@ -13,7 +13,8 @@ def test_labels_and_no_brands():
         assert not [w for w in texts.BANNED_WORDS if w in t.lower()], t
     assert texts.NOTICE_USE_SCAN == "Please post coin addresses in #coin-scan"
     assert "No proven callouts yet" in texts.PIN_PREMIUM and "not predictions" in texts.PIN_BASIC.lower()
-    assert texts.BANNED_WORDS == ("gmgn", "pump.fun", "dexscreener", "kyberswap", "honeypot", "http")
+    assert texts.BANNED_WORDS == ("gmgn", "pump.fun", "dexscreener", "kyberswap", "honeypot", "http", "rugcheck")
+    assert "rugcheck" not in texts.clean_name("RugCheck verified!").lower()  # the safety source is never named
     assert "not a forecast" in texts.DESC_SCORE and "doesn't mean none exist" in texts.NO_FLAGS
 
 

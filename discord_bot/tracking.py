@@ -8,14 +8,18 @@ from discord_bot import texts
 MILESTONES = (2, 3, 5, 10)
 DAY_S = 86400
 TRACK_S = 300
+GRACE_S = 900          # a check later than 24 h + 15 min (PC asleep, bot off) is not the 24 h result
 BANDS = ("STRONG", "MIXED", "WEAK", "PARTIAL")
 
 
 def check(row, px, now):
-    """One price check for one tracked post -> (updates for the state row, reply texts)."""
+    """One price check for one tracked post -> (updates for the state row, reply texts). A price seen after the 24 h
+    window (bot was off) earns no milestone and is not the result: the last price seen in time is, and the reply says
+    so -- the public record must not claim what the bot didn't see."""
     hit = {h for h in (row.get("hit") or "").split(",") if h}
     ref = row.get("ref_px")
-    ratio = px / ref if px and ref else None
+    late = now - row["posted"] > DAY_S + GRACE_S
+    ratio = px / ref if px and ref and not late else None
     updates, replies = {"checked": now}, []
     best = row.get("best")
     if ratio is not None:
@@ -31,8 +35,8 @@ def check(row, px, now):
         updates["hit"] = ",".join(sorted(hit))
     if now - row["posted"] >= DAY_S:
         last = ratio if ratio is not None else row.get("last")
-        updates.update(done=1, final=last)
-        replies.append(texts.day_reply(last, best, fresh=ratio is not None))
+        updates.update(done=1, final=last, late=int(late))
+        replies.append(texts.day_reply(last, best, fresh=ratio is not None, late=late))
     return updates, replies
 
 
@@ -44,8 +48,9 @@ def _block(rows):
         return round(100 * sum(1 for r in done if tag in (r.get("hit") or "").split(",")) / len(done)) if done else None
     return {"posts": len(rows), "finished": len(done), "open": len(rows) - len(done), "x2": share("2"),
             "x5": share("5"), "x10": share("10"), "drop50": share("-50"),
-            "median": statistics.median(finals) if finals else None,
-            "no_price": sum(1 for r in done if r.get("final") is None)}
+            "median": statistics.median(finals) if finals else None, "with_price": len(finals),
+            "no_price": sum(1 for r in done if r.get("final") is None),
+            "late": sum(1 for r in done if r.get("late"))}
 
 
 def stats(rows, now):

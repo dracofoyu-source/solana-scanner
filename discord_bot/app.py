@@ -36,7 +36,7 @@ def to_embed(e):
     emb = discord.Embed(title=e["title"][:256], description=(e.get("description") or None),
                         color=e.get("color") or ORANGE)
     for name, value in e["fields"]:
-        emb.add_field(name=name, value=str(value)[:1024] or "-", inline=name not in ("Contract address", "Notes"))
+        emb.add_field(name=name, value=str(value)[:1024] or "-", inline=False)   # multi-line parts: one per row
     emb.set_footer(text=e["footer"])
     return emb
 
@@ -135,16 +135,24 @@ class Bot(discord.Client):
     async def answer_stats(self, interaction):
         """/stats: the whole record, privately to the asker. Deferred first: Discord allows only 3 s to answer and
         the bot's worker may be busy with a post."""
+        deferred = False
         try:
             if self.runner.test_mode and str(interaction.channel_id) != str(self.runner.ids.get("test")):
                 await interaction.response.send_message("Test mode: try /stats in the test channel.", ephemeral=True)
                 return
             await interaction.response.defer(ephemeral=True, thinking=True)
-            rows = await self.blocking(self.runner.state.all_tracked)
+            deferred = True
+            rows = await self.blocking(self.runner.record)
             card = texts.stats_card(tracking.stats(rows, time.time()))
             await interaction.followup.send(embed=to_embed(card), ephemeral=True)
         except Exception as e:
             self.problem("/stats", e)
+            if deferred:                                # never leave the asker on "thinking..."
+                try:
+                    await interaction.followup.send("Couldn't load the record right now -- try again in a minute.",
+                                                    ephemeral=True)
+                except Exception:
+                    pass
 
     async def reply_to(self, channel, message_id, text):
         """A tracking reply under the original post; if that post was deleted, it is sent on its own."""
@@ -369,7 +377,7 @@ class Bot(discord.Client):
                     try:
                         if ch is None:
                             raise RuntimeError(f"no channel {channel}")
-                        sent = await ch.send(content=mint, embed=to_embed(embed))   # address as text: copyable on phones
+                        sent = await ch.send(embed=to_embed(embed))   # the address is in the card (owner, 16 Oct)
                     except Exception as e:             # network trouble or a refusal: try the coin again later
                         await self.blocking(self.runner.rejected, mint, now, e)
                         self.problem("post", e)
@@ -400,8 +408,7 @@ class Bot(discord.Client):
         for a in actions:
             try:
                 if a[0] == "reply":
-                    mint = dict(a[1]["fields"]).get("Contract address")
-                    await m.reply(content=mint, embed=to_embed(a[1]), mention_author=False)
+                    await m.reply(embed=to_embed(a[1]), mention_author=False)
                 elif a[0] == "note":
                     await m.reply(a[1], mention_author=False, delete_after=10)
                 elif a[0] == "delete":

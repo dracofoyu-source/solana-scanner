@@ -34,7 +34,6 @@ class Runner:
             raise ValueError("test mode needs test_channel and test_guard_channel in discord_bot/config.json")
         self.config, self.state, self.tracker, self.dex, self.test_mode = config, state, tracker, dex, test_mode
         self.safety, self.trackerdb, self.prices = safety, trackerdb, prices     # None in tests that don't need them
-        self.last_track = 0.0
         self.queue = RunningQueue(state)
         self.cache = TtlCache(SCAN_CACHE_S)
         self.user_limit = PerKeyLimit(SCANS_PER_MIN, 60)
@@ -97,13 +96,17 @@ class Runner:
             self.state.add_tracked(str(message_id), mint, str(channel), now, meta["ref_px"], meta.get("ref_mc"),
                                    meta.get("score"), meta.get("band"))
 
+    def record(self):
+        """/stats rows: only the posts in the channel the bot posts in now (dry-run posts stay out of the live record)."""
+        return [r for r in self.state.all_tracked() if r["channel"] == str(self.post_channel)]
+
     def track(self, now):
-        """Every 5 minutes: check the price of every post still inside its 24 h -> [(channel, message_id, text)]
-        replies. Out of budget: the rest waits for the next round (least recently checked go first then)."""
-        if self.prices is None or now - self.last_track < tracking.TRACK_S:
+        """Each round (every minute): price-check the posts not checked for 5 minutes, least recently checked first,
+        as far as the budget goes (6 batched calls a minute = 180 coins) -> [(channel, message_id, text)] replies."""
+        if self.prices is None:
             return []
-        self.last_track = now
-        rows, out = self.state.active_tracked(), []
+        rows = [r for r in self.state.active_tracked() if now - (r["checked"] or 0) >= tracking.TRACK_S]
+        out = []
         for i in range(0, len(rows), 30):
             chunk = rows[i:i + 30]
             px = self.prices.prices([r["mint"] for r in chunk])

@@ -18,9 +18,17 @@ def _num(x):
 
 def parse_report(r):
     """The report -> {mint_off, freeze_off, lp_locked_pct, on_curve, top1, top10, holders, linked, creator_pct,
-    dangers}; None for anything that isn't a report. Missing parts stay None (shown as "n/a", earn no points)."""
+    dangers, liq_usd, pool_quote_usd}; None for anything that isn't a report. Missing parts stay None (shown as
+    "n/a", earn no points) -- a missing authority is unknown, never "off"."""
     if not isinstance(r, dict) or "mint" not in r:
         return None
+    try:
+        return _parse(r)
+    except (AttributeError, TypeError, ValueError, KeyError):
+        return None                                     # an odd report counts as unavailable, never crashes a post
+
+
+def _parse(r):
     markets = [m for m in r.get("markets") or [] if isinstance(m, dict)]
     known = r.get("knownAccounts") if isinstance(r.get("knownAccounts"), dict) else {}
     pools = {m.get("pubkey") for m in markets}
@@ -42,7 +50,8 @@ def parse_report(r):
     # already include the curve's built-in reserves (both sides are worth about the same), which is what the price
     # moves against -- so the buy-size estimate can use the biggest pool's quote side as it is.
     liq = _num(r.get("totalMarketLiquidity")) or (sum((_num(q) or 0) + (_num(b) or 0) for q, b in sides) or None)
-    return {"mint_off": r.get("mintAuthority") is None, "freeze_off": r.get("freezeAuthority") is None,
+    return {"mint_off": r["mintAuthority"] is None if "mintAuthority" in r else None,
+            "freeze_off": r["freezeAuthority"] is None if "freezeAuthority" in r else None,
             "lp_locked_pct": max(locked) if locked else None,
             "on_curve": bool(markets) and all(m.get("marketType") == "pump_fun" for m in markets),
             "top1": people[0] if people else None, "top10": sum(people[:10]) if people else None,

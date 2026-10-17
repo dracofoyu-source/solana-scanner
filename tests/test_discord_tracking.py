@@ -50,6 +50,19 @@ def test_day_result():
     assert "no price data" in apply(never, None, T + DAY)[0] and never["final"] is None
 
 
+def test_late_check_after_the_bot_was_off():
+    r = row()
+    apply(r, 1.3, T + 3600)                                                  # seen in time: +30%
+    late = apply(r, 8.0, T + 3 * DAY)                                         # PC asleep; first check 3 days later
+    assert len(late) == 1 and "5x" not in late[0] and "8x" not in late[0]     # no milestone from a stale price
+    assert "+30%" in late[0] and "offline" in late[0] and r["late"] == 1 and abs(r["final"] - 1.3) < 1e-9
+    assert set((r["hit"] or "").split(",")) <= {""} and r["best"] == 1.3
+    ok = row()
+    apply(ok, 1.1, T + 600)
+    on_time = apply(ok, 0.7, T + DAY + 60)                                    # a minute late is still the 24 h result
+    assert "-30%" in on_time[-1] and "offline" not in on_time[-1] and not ok.get("late")
+
+
 def test_stats_counts_every_post():
     rows = [row(message_id="a", band="STRONG", hit="2,3", final=1.5, done=1),
             row(message_id="b", band="STRONG", hit="-50", final=0.2, done=1),
@@ -66,6 +79,9 @@ def test_stats_counts_every_post():
     card = texts.stats_card(st)
     body = " ".join(v for _, v in card["fields"]) + card["description"]
     assert "losses included" in body and "every 5 minutes" in body and "still inside their first 24 h" in body
+    assert "(of 4 with a price)" in body                                      # the median says what it leaves out
+    late = tracking.stats(rows + [row(message_id="g", final=1.2, done=1, late=1)], T + 6 * DAY)
+    assert "1 finished while the bot was off" in " ".join(v for _, v in texts.stats_card(late)["fields"])
     empty = texts.stats_card(tracking.stats([], T))
     assert "No finished posts yet" in " ".join(v for _, v in empty["fields"])
 
@@ -109,6 +125,43 @@ class Clock:
 
     def __call__(self):
         return self.t
+
+
+class Batch:
+    """Answers a batched DexScreener call with a price for every coin in the URL."""
+    def __init__(self):
+        self.calls = 0
+
+    def get(self, url, timeout=None):
+        self.calls += 1
+        mints = url.rsplit("/", 1)[1].split(",")
+        return Resp(200, [pair(m, 1.0) for m in mints])
+
+
+def test_tracking_keeps_pace_with_400_posts():
+    from discord_bot.core import Runner
+    from discord_bot.config import Config
+    conf = Config(channels={"basic": "b", "premium": "p", "coin_scan": "s"}, premium_role="P")
+    clock = Clock()
+    s = State(pathlib.Path(tempfile.mkdtemp()) / "state.db")
+    r = Runner(conf, s, None, None, prices=PriceClient(session=Batch(), clock=clock))
+    for i in range(400):
+        s.add_tracked(f"m{i}", f"MINT{i}", "b", T, 1.0, 1e4, 60, "MIXED")
+    for minute in range(5):                                                   # one bot round a minute
+        clock.t = minute * 60.0
+        r.track(T + minute * 60)
+    checked = [x["checked"] for x in s.active_tracked()]
+    assert all(c > 0 for c in checked)                                        # every post checked within 5 minutes
+    calls = r.prices.session.calls
+    clock.t = 300.0
+    r.track(T + 299)
+    assert r.prices.session.calls == calls                                   # nothing is checked twice inside 5 min
+
+
+def test_odd_api_data_never_crashes():
+    pc = PriceClient(session=Session(Resp(200, [None, "x", {"baseToken": None}, pair("A", float("inf")),
+                                                pair("B", float("nan")), pair("C", 0.5)])), clock=Clock())
+    assert pc.prices(["A", "B", "C"]) == {"C": 0.5}
 
 
 def test_price_client_batches():

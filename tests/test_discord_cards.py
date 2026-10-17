@@ -31,7 +31,7 @@ def test_post_card_like_the_example():
     assert e["title"] == "Running now: Playground ($PLAY) | \U0001f7e2 STRONG 95/100"
     assert e["description"] == texts.DESC_SCORE and "not a forecast" in e["description"]
     assert e["footer"] == texts.LABEL_RUNNING and "No auto-trading" in e["footer"] and e["color"] == 0x2ECC71
-    assert f["Contract address"] == PUMP
+    assert f["Contract address"] == f"```\n{PUMP}\n```"                       # easy to select and copy
     assert "MC $47.2K" in f["Market"] and "37.7% of MC" in f["Market"] and "$0.00004724" in f["Market"]
     assert "282 buys / 189 sells (60% buys)" in f["Buying pressure"] and "not proof" in f["Buying pressure"]
     assert "Mint authority off" in f["Safety check"] and "3.2% / 21.0%" in f["Safety check"]
@@ -47,7 +47,9 @@ def test_post_card_like_the_example():
 def test_partial_and_missing_parts():
     e, meta = build("post", PUMP, D, None, "busy", None, T)
     f = dict(e["fields"])
-    assert e["title"].endswith("⚪ score pending (no safety data)") and meta["band"] == "PARTIAL"
+    assert e["title"].endswith("⚪ ?/100 (partial: no safety data)") and meta["band"] == "PARTIAL"
+    na, _ = build("post", PUMP, D, dict(SAFE, mint_off=None), "ok", FACTS, T)
+    assert "Mint authority n/a" in dict(na["fields"])["Safety check"]
     assert meta["score"] is None and "Safety n/a" in f["Score breakdown"]
     assert "unavailable right now" in f["Safety check"] and "unavailable" in f["Candle tracker"]
     clean, _ = build("post", PUMP, D, dict(SAFE, top10=10), "ok", dict(FACTS, creator_launches_24h=1, same_name_1h=0), T)

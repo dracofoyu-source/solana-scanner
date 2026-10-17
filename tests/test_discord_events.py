@@ -375,21 +375,23 @@ def test_delete_failure_no_notice_and_log_has_address():
     assert any(PUMP in line and "removed" in line for line in LOGS)
 
 
-def test_ca_in_message_content():
-    fast()
+def test_ca_only_inside_the_card():
+    fast()                                                                     # owner, 16 Oct: no CA line above the card
 
     async def go():
         d, r = make_runner([coin(1)])
         g, ch = server()
         b = await booted(r, g)
-        await asyncio.sleep(0.1)
+        await until(lambda: any(m.embed is not None for m in ch["basic"].sent))
         b.rounds_task.cancel()
         posted = [m for m in ch["basic"].sent if m.embed is not None]
         scan = Message(PUMP, ch["coin-scan"], g)
         await b.on_message(scan)
-        return posted[0].content, scan.replies[0][0]
-    post_content, reply_content = arun(go())
-    assert post_content == coin(1)["mint"] and reply_content == PUMP          # copyable on phones
+        return posted[0], scan.replies[0]
+    post, (reply_content, reply_embed) = arun(go())
+    assert post.content is None and reply_content is None
+    assert post.embed.fields[0].value == f"```\n{coin(1)['mint']}\n```" and PUMP in reply_embed.fields[0].value
+    assert not any(f.inline for f in post.embed.fields)                       # one per line, like the example card
 
 
 def test_start_errors_plain():
@@ -719,8 +721,9 @@ class Interaction:
                 outer.calls.append(("message", content, ephemeral))
 
         class Followup:
-            async def send(self, embed=None, ephemeral=False):
-                outer.calls.append(("followup", embed.title, ephemeral))
+            async def send(self, content=None, embed=None, ephemeral=False):
+                outer.calls.append(("followup", embed.title, ephemeral) if embed is not None
+                                   else ("followup-text", content, ephemeral))
         self.response, self.followup = Response(), Followup()
 
 
@@ -746,6 +749,33 @@ def test_stats_private_and_deferred():
     assert live == [("defer", True, True), ("followup", "Candle bot: the whole record", True)]
     assert wrong[0][0] == "message" and "Test mode" in wrong[0][1] and wrong[0][2] is True
     assert right[-1] == ("followup", "Candle bot: the whole record", True)
+
+
+def test_stats_counts_only_this_channel_and_never_hangs():
+    fast()
+
+    async def go():
+        d, r = make_runner([])
+        r.state.add_tracked("live", "MINT1", "10", T, 1.0, 1e4, 80, "STRONG")      # #basic = the post channel
+        r.state.add_tracked("dry", "MINT2", "50", T, 1.0, 1e4, 80, "STRONG")       # an old dry-run post
+        g, ch = server()
+        b = await booted(r, g)
+        b.rounds_task.cancel()
+        seen = []
+        real = app.tracking.stats
+        app.tracking.stats = lambda rows, now: seen.append([x["message_id"] for x in rows]) or real(rows, now)
+        try:
+            await b.answer_stats(Interaction(40))
+            r.state.all_tracked = lambda: (_ for _ in ()).throw(RuntimeError("disk"))
+            broken = Interaction(40)
+            await b.answer_stats(broken)
+        finally:
+            app.tracking.stats = real
+        return seen, broken.calls
+
+    seen, broken = arun(go())
+    assert seen == [["live"]]
+    assert broken[0][0] == "defer" and broken[-1][0] == "followup-text" and "try again" in broken[-1][1]
 
 
 def test_commands_sync_failure_is_logged():
