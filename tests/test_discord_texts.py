@@ -36,11 +36,22 @@ def test_replies_read_plainly():
     # market cap, not price (owner, 16 Oct): MC at the post x the price change since
     assert texts.milestone_reply(5, 0.00001, 0.00005, 12_000) == \
         "\U0001f680 **5x** since this post: MC $12.0K → $60.0K. Not financial advice."
-    assert texts.drop_reply(0.00001418, 0.00000701, 12_000) == "\U0001f4c9 **Down 50%** since this post: MC $12.0K → $5.9K."
-    # no MC recorded (missing from DexScreener): prices, as before
-    assert texts.milestone_reply(5, 0.00001, 0.00005).startswith("\U0001f680 **5x** since this post: $0.00001000")
-    assert "$1.00 → $0.50" in texts.drop_reply(1.0, 0.5) and "$1.00 → $0.50" in texts.drop_reply(1.0, 0.5, 0)
+    assert texts.drop_reply(0.00001418, 0.00000701, 12_000) == \
+        "\U0001f4c9 **Down 50%** since this post: MC $12.0K → $5.9K."
+    # no MC recorded (missing from DexScreener): no numbers -- never a price (owner, 16 Oct)
+    assert texts.milestone_reply(5, 0.00001, 0.00005) == "\U0001f680 **5x** since this post. Not financial advice."
+    assert texts.drop_reply(1.0, 0.5) == texts.drop_reply(1.0, 0.5, 0) == "\U0001f4c9 **Down 50%** since this post."
     assert "24 h result: -50%" in texts.day_reply(0.5, 1.2) and "+20%" in texts.day_reply(0.5, 1.2)
+
+
+def test_no_prices_anywhere():
+    # owner, 16 Oct: "remove the price on everything" -- market cap only
+    for t in (texts.NOT_FOUND, texts.STATS_DESC, texts.milestone_reply(2, 1e-5, 2e-5), texts.drop_reply(1e-5, 4e-6),
+              texts.milestone_reply(2, 1e-5, 2e-5, 9e3), texts.drop_reply(1e-5, 4e-6, 9e3), texts.day_reply(None, None),
+              texts.day_reply(None, None, late=True), texts.day_reply(0.5, 1.2, fresh=False),
+              texts.day_reply(0.5, 1.2, late=True)):
+        assert "price" not in t.lower() and "$0.0" not in t, t
+    assert not hasattr(texts, "price")                                         # the price formatter is gone
 
 
 if __name__ == "__main__": run(globals())
