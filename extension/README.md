@@ -21,13 +21,13 @@ tracker recorded today (20 of them chosen from coins seen busy in the last 30 mi
 over the last hour -- at least +20%, $10K+ market cap, $2K+ traded in the hour -- re-priced from DexScreener at most
 once a minute. Coins younger than an hour show their rise "since launch". The 5-minute change is shown too (pink =
 falling right now). Each row has the full contract address (select it, or Copy CA -- the button says "Copy failed" if
-copying didn't work) and pump.fun / GMGN links. These coins are **already moving -- not a prediction**.
+copying didn't work) and Terminal / Fomo links (17 Oct; they were pump.fun / GMGN). These coins are **already moving -- not a prediction**.
 If DexScreener doesn't answer, the list shows how old its prices are, and after 10 minutes says prices are unavailable.
 
 ## Alerts (0.4.1, 17 Oct 2026)
 When an idea you chose after the lab test spots a coin, the tracker writes an **alert**. Every 30 seconds the extension
 checks for new ones: the toolbar button shows how many arrived since you last opened the pop-up, and Windows shows a
-notification for each one -- clicking it opens the coin on pump.fun. If more than 3 arrive at once you get one summary
+notification for each one -- clicking it opens the coin on Terminal. If more than 3 arrive at once you get one summary
 notification instead ("5 new alerts", or "500+ new alerts" after a very long gap); clicking the summary opens nothing,
 so open the pop-up to see them. An alert first seen late (the PC was asleep, or the browser closed) says how long ago
 it fired, e.g. "35 min ago". The pop-up's **Alerts** list shows the latest 5 with their 24 h grade (pending / ran 10x

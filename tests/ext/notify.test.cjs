@@ -122,7 +122,8 @@ test("pop-up list: latest 5, each marked with its own idea's status, honest note
   assert.strictEqual(m.state, "ok");
   assert.strictEqual(m.rows.length, 5);
   assert.strictEqual(m.rows[0].sub, "10 min ago · at 2 min old · idea H10a@T2 (on trial)");
-  assert.strictEqual(m.rows[0].pump, `https://pump.fun/coin/${MINT}`);
+  assert.deepStrictEqual(m.rows[0].links, [{ label: "Terminal", href: `https://trade.padre.gg/trade/solana/${MINT}` },
+    { label: "Fomo", href: `https://fomo.family/tokens/solana/${MINT}` }]);
   assert.strictEqual(m.status, "Scorecard: Unproven");
   assert.strictEqual(m.note, "Alerts are on trial (Unproven) — not buy signals yet.");
   const none = alertsModel({ ok: true, data: { alerts: [] } }, { ok: true, data: { status: "Nothing has passed the bar yet" } }, 0);
@@ -163,9 +164,9 @@ test("pop-up list when the scorecard can't be read: never 'no idea is live'", ()
 // background.js, run with a stand-in for Chrome: storage reads/writes wait until the test lets them through, so the
 // test can force the worst order (both reads before either write).
 function fakeBrowser(alertsList) {
-  const pending = [], urls = [], notes = [], badges = [];
+  const pending = [], urls = [], notes = [], badges = [], opened = [];
   const store = { alertState: { lastId: 5, unseen: 2 } };
-  let onMessage = null, popupGate = null;
+  let onMessage = null, popupGate = null, onClick = null;
   const reply = (data) => ({ ok: true, json: async () => data });
   const chrome = {
     action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async ({ text }) => { badges.push(text); } },
@@ -173,11 +174,11 @@ function fakeBrowser(alertsList) {
       get: (k) => new Promise((res) => pending.push({ kind: "get", run: () => res({ [k]: store[k] && { ...store[k] } }) })),
       set: (o) => new Promise((res) => pending.push({ kind: "set", run: () => { Object.assign(store, o); res(); } })),
     } },
-    notifications: { create: (id, o) => notes.push(id), clear: () => {}, onClicked: { addListener: () => {} } },
+    notifications: { create: (id, o) => notes.push(id), clear: () => {}, onClicked: { addListener: (f) => { onClick = f; } } },
     alarms: { get: (n, cb) => cb({ name: n }), create: () => {}, onAlarm: { addListener: () => {} } },
     runtime: { onInstalled: { addListener: () => {} }, onStartup: { addListener: () => {} },
       onMessage: { addListener: (f) => { onMessage = f; } } },
-    tabs: { create: () => {} },
+    tabs: { create: (o) => opened.push(o.url) },
   };
   const fetch = async (url) => {
     urls.push(url);
@@ -187,11 +188,12 @@ function fakeBrowser(alertsList) {
   };
   const ctx = vm.createContext({ chrome, fetch, AbortSignal });
   const dir = path.join(__dirname, "../../extension");
-  ctx.importScripts = (f) => vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8"), ctx, { filename: f });
+  ctx.importScripts = (...files) => files.forEach((f) =>
+    vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8"), ctx, { filename: f }));
   vm.runInContext(fs.readFileSync(path.join(dir, "background.js"), "utf8"), ctx, { filename: "background.js" });
   const settle = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r)); };
   return {
-    ctx, store, urls, notes, badges, settle,
+    ctx, store, urls, notes, badges, settle, opened, click: (id) => onClick(id),
     hold() { let open; popupGate = new Promise((r) => { open = r; }); return open; },
     openPopup() { return new Promise((res) => onMessage({ type: "alerts" }, {}, res)); },
     async drain() {                                            // reads first, then writes: the worst order
@@ -242,4 +244,12 @@ test("background: the badge reset only touches the number, on the state as it is
   await p2;
   assert.strictEqual(fresh.store.alertState, undefined);
   assert.strictEqual(fresh.badges[fresh.badges.length - 1], "");
+});
+
+
+test("clicking a notification opens the coin on Terminal (owner, 17 Oct: Terminal and Fomo, not pump.fun and GMGN)", () => {
+  const b = fakeBrowser([]);
+  b.click(`alert:7:${MINT}`);
+  b.click("alerts:9:");                                     // a summary carries no coin: opens nothing
+  assert.deepStrictEqual(b.opened, [`https://trade.padre.gg/trade/solana/${MINT}`]);
 });

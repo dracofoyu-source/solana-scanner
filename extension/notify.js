@@ -92,6 +92,11 @@ function alertNotices(fresh, card, now, more) {
   });
 }
 
+// the coin's buttons (links.js, loaded first in the pop-up and the background; node tests load it here)
+function alertLinks(mint) {
+  return (typeof coinLinks === "function" ? coinLinks : require("./links.js").coinLinks)(mint);
+}
+
 function mintOfNotice(id) {
   const m = String(id || "").split(":")[2] || "";
   return ALERT_RE.test(m) ? m : null;
@@ -134,8 +139,7 @@ function alertsModel(resp, card, now) {
         status: st,
         grade: gradeOf(a),
         mint: a.mint,
-        pump: `https://pump.fun/coin/${a.mint}`,
-        gmgn: `https://gmgn.ai/sol/token/${a.mint}`,
+        links: alertLinks(a.mint),
       };
     });
   const proven = rows.filter((r) => r.status === "Proven").length;

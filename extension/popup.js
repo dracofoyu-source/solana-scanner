@@ -58,7 +58,7 @@
         const ca = rtEl("div", "rca");
         const btn = rtEl("button", "btn", "Copy CA");
         btn.addEventListener("click", () => copy(r.mint, btn));
-        ca.append(btn, link(r.pump, "pump.fun"), link(r.gmgn, "GMGN"));
+        ca.append(btn, ...r.links.map((l) => link(l.href, l.label)));
         row.append(top, sub, full, ca);
         sec.append(row);
       }
@@ -82,7 +82,7 @@
         const ca = rtEl("div", "rca");
         const btn = rtEl("button", "btn", "Copy CA");
         btn.addEventListener("click", () => copy(r.mint, btn));
-        ca.append(btn, link(r.pump, "pump.fun"), link(r.gmgn, "GMGN"));
+        ca.append(btn, ...r.links.map((l) => link(l.href, l.label)));
         row.append(top, rtEl("div", "rsub muted", r.sub), ca);
         sec.append(row);
       }

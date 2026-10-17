@@ -81,7 +81,8 @@ test("running list: rows with change, size, short + full address and links", () 
   assert.strictEqual(m.note, RUN_NOTE);
   assert.strictEqual(RUN_NOTE, "Already moving — not a prediction");
   assert.deepStrictEqual(m.rows[0], { title: "WONKA", age: "47 min old", change: "+312% since launch", sub: "MC $48.2K",
-    m5: { text: "5 min: +5%", tone: "good" }, mint: CA, pump: `https://pump.fun/coin/${CA}`, gmgn: `https://gmgn.ai/sol/token/${CA}` });
+    m5: { text: "5 min: +5%", tone: "good" }, mint: CA, links: [{ label: "Terminal", href: `https://trade.padre.gg/trade/solana/${CA}` },
+      { label: "Fomo", href: `https://fomo.family/tokens/solana/${CA}` }] });
   assert.strictEqual(m.rows[1].title, "Big");
   assert.strictEqual(m.rows[1].change, "+1,234% in 1 h");
   assert.strictEqual(m.rows[1].sub, "MC $1.2M");

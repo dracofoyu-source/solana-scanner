@@ -1,6 +1,6 @@
 // Asks the local tracker (127.0.0.1:8790, read-only) on behalf of the page box and the pop-up, and (stage 3,
 // 17 Oct) checks for new live alerts every 30 s: a number on the toolbar button + a desktop notification each.
-importScripts("notify.js");
+importScripts("links.js", "notify.js");
 
 const API = "http://127.0.0.1:8790/api/";
 const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -69,7 +69,7 @@ ensureAlarm();                                          // alarms can be cleared
 
 chrome.notifications.onClicked.addListener((id) => {
   const mint = mintOfNotice(id);
-  if (mint) chrome.tabs.create({ url: `https://pump.fun/coin/${mint}` });
+  if (mint) chrome.tabs.create({ url: COIN_SITES[0].url(mint) });          // Terminal (links.js)
   chrome.notifications.clear(id);
 });
 

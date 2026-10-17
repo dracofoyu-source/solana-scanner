@@ -99,6 +99,11 @@ function m5Part(v) {
   return r > 0 ? { text: `5 min: +${r}%`, tone: "good" } : { text: `5 min: −${Math.abs(r)}%`, tone: "bad" };
 }
 
+// the coin's buttons (links.js, loaded first in the pop-up; node tests load it here; the page box doesn't use them)
+function runLinks(mint) {
+  return (typeof coinLinks === "function" ? coinLinks : require("./links.js").coinLinks)(mint);
+}
+
 function runningModel(resp) {
   if (!resp || !resp.ok) return { state: "down" };
   const d = resp.data || {};
@@ -111,8 +116,7 @@ function runningModel(resp) {
     sub: `MC ${money(c.mc)}`,
     m5: m5Part(c.change_m5),
     mint: c.mint,
-    pump: `https://pump.fun/coin/${c.mint}`,
-    gmgn: `https://gmgn.ai/sol/token/${c.mint}`,
+    links: runLinks(c.mint),
   }));
   if (!rows.length) {
     return { state: "empty", message: "None of the 60 busiest coins checked is up 20%+ in the last hour with $10K+ size" };
