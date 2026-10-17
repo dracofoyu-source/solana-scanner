@@ -131,8 +131,23 @@ def test_trades_merged_once():
     assert len(trades[mint("R")]) == 4                                 # 5 rows saved, one overlap
     assert [x[0] for x in trades[mint("R")]] == sorted(x[0] for x in trades[mint("R")])
     cr = DAY0 + 3600
+    assert meta[mint("R")]["seen_at"] == [cr + 640, cr + 640, cr + 640, cr + 3640]   # the overlap: its first download
     assert meta[mint("R")]["why"] == ["busy"]
     assert [(f[0], f[1], f[2]) for f in meta[mint("R")]["fetches"]] == [(cr + 640, True, 10), (cr + 3640, True, 60)]
+
+
+def test_trade_dated_by_the_download_that_had_it():
+    """A trade that turns up only in the 60-minute top-up, though it happened before the 10-minute grab, was not
+    known at the 10-minute grab: it is dated to the top-up (no look-ahead into the bot-wallet window)."""
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    root = pathlib.Path(d.name)
+    c = DAY0 + 3600
+    gz(root / "trades" / f"{day(c)}.jsonl.gz", [fetch(mint("Z"), c, [tr(c, 5, 1)]),
+                                                fetch(mint("Z"), c, [tr(c, 6, 2), tr(c, 700, 3)], age=60, at=3640)])
+    trades, meta = load_trades(root, {mint("Z")})
+    assert [x[1] for x in trades[mint("Z")]] == [1, 2, 3]
+    assert meta[mint("Z")]["seen_at"] == [c + 640, c + 3640, c + 3640]
+    assert seen_times(trades[mint("Z")], meta[mint("Z")]["fetches"]) == [c + 640, c + 640, c + 3640]   # the old dating
 
 
 def test_repeat_trades_in_one_fetch_kept():
@@ -355,7 +370,7 @@ def _live_replay(root, coins, moment, score_delay=0):
             if m in old or ds.is_old(c, have[m], [s for s in all_snaps.get(m, []) if s["ts"] <= t]):
                 old.add(m)                                    # the download that shows an old token: never fed
             elif m in fed:
-                feed_trades(ctx, c, new, [rec])
+                feed_trades(ctx, c, new, [rec[0]] * len(new))
             else:
                 waiting[m].append((new, rec))                 # fed once the coin itself has been judged
         elif kind == "runner":
@@ -375,7 +390,7 @@ def _live_replay(root, coins, moment, score_delay=0):
             feed_launch(ctx, c if c.get("migrated") is None or c["migrated"] <= t else dict(c, migrated=None))
             fed[m] = t
             for new, rec in waiting.pop(m, []):
-                feed_trades(ctx, c, new, [rec])
+                feed_trades(ctx, c, new, [rec[0]] * len(new))
     return out
 
 

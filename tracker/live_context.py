@@ -175,7 +175,7 @@ class LiveContext:
             self._check_old(y)
         if m in self.old:
             return                                            # an old token's trades never reach the context
-        feed_trades(self.w, self.coins.get(m) or {"mint": m}, new, [rec])
+        feed_trades(self.w, self.coins.get(m) or {"mint": m}, new, [rec[0]] * len(new))
 
     def settled(self, mint, age):
         """The tracker finished a coin's trade checkpoint without a download (not busy, or dropped)."""
