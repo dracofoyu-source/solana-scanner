@@ -74,7 +74,16 @@ an honest scorecard. If nothing passed the bar, there are no alerts and every sc
      `COALESCE(migrated, ?)` at the step-4 restart (4 coins have migrated < created: old tokens only). store.py is not
      fingerprinted.
    - Pass the store's own wallet lookup (thread-safe) as wallet_id. Scoring runs in the main loop only.
-3. **Alerts table + live tries.** `alerts(id, mint, try_id, freeze_id, moment_min, alert_ts, age_s, score, threshold,
+3. **Alerts table + live tries.** *Design (17 Oct ~01:00):* `tracker/alerts.py` = AlertBook in its own SQLite file
+   `data/v1/alerts.db` (no tracker.db upgrade): UNIQUE(mint, try, freeze), triggers refuse any edit of a written alert
+   (only the grade, once) and any delete; daily counters (scored / fired / not live / late). `tracker/live_tries.py` =
+   LiveTries: reads `data/lab/live.json` (`python -m tracker.live_tries choose --freeze <id> [--tries ...]` writes it,
+   passing tries only), verifies the freeze (file sha in lab_log, a check event, chosen tries in its `passed`, rules /
+   clue-code / model fingerprints, not synthetic) -- any mismatch = no alerts + a plain reason; applies each try with
+   lab.py's own group / alert_mask / model_scores; trade-group tries at 2 / 5 min are "not live: needs the trade feed"
+   in free mode; plain-words reasons (one template per idea, top 3 clues for the logistic model, "model score" for
+   boosting). Proof: lab demo on made-up coins -> live evaluation fires on exactly the coins past_alerts.csv marks.
+   Original line: `alerts(id, mint, try_id, freeze_id, moment_min, alert_ts, age_s, score, threshold,
    reasons, ref_price_sol, ref_mc_usd, sol_usd, grade fields...)` and `live.json` (which freeze, which passing tries
    are live: the owner chooses after 23 Oct; empty = "nothing has passed the bar yet").
 4. **Scanner.** At 2/5/10 min per coin (from the existing snapshot schedule) and right after a 10-minute grab: build
