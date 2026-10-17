@@ -96,7 +96,21 @@ an honest scorecard. If nothing passed the bar, there are no alerts and every sc
    Original line: `alerts(id, mint, try_id, freeze_id, moment_min, alert_ts, age_s, score, threshold,
    reasons, ref_price_sol, ref_mc_usd, sol_usd, grade fields...)` and `live.json` (which freeze, which passing tries
    are live: the owner chooses after 23 Oct; empty = "nothing has passed the bar yet").
-4. **Scanner.** At 2/5/10 min per coin (from the existing snapshot schedule) and right after a 10-minute grab: build
+4. **Scanner.** *Design (17 Oct ~03:40, owner: "start step 4 ... Ask me before restarting the tracker"):*
+   - `store.py`: `listen(fn)` = under the store lock flush the day-file buffer, add the listener, return `now` (so the
+     files hold everything before `now` and the listener gets everything after). Events: "launch" (add_coin inserted),
+     "migrate" (only the FIRST migrate: `migrated = COALESCE(migrated, ?)`), "snapshots" / "trades" / "candles"
+     (append), "grade" (put_grade), "settled" (finish of a trade checkpoint). A listener never breaks the store.
+   - `tracker/scanner.py` = LiveRunner: the listener only queues events; the main loop drains them into LiveContext,
+     asks `due(now)`, skips old tokens and instant coins (the lab never tested them) and rows later than
+     LIVE_MAX_LATE_S after T (counted "late"), evaluates LiveTries, writes alerts (AlertBook) with reasons and the
+     price / market cap at T, logs each alert, keeps daily counters. Start: listen -> rebuild(now, settled checkpoints)
+     in a background thread -> then drain. A runner grade (runner, not audit) -> a loader thread reads that coin's
+     downloads from its two day files (only lines naming the coin are parsed) -> `lc.runner` at the 5-minute candle
+     fetch time (the lab's grade time). live.json reloaded when it changes and every 5 min. Anything that raises
+     switches the live part off (status "off: reason") -- recording never stops.
+   - `main.py`: Tracker(live=True) from `__main__`; status line gets `live=...`; STOP closes it.
+   Original line: At 2/5/10 min per coin (from the existing snapshot schedule) and right after a 10-minute grab: build
    the row, run each live try's frozen rule (`lab.alert_mask` / frozen model), write one alert per coin per try (the
    first moment that fires). Reasons in plain words (one template per idea; the top 3 clues for the logistic model;
    "model score" for boosting). Not-on-time tries counted as "too late, skipped". Old tokens (`is_old`) never alert.
