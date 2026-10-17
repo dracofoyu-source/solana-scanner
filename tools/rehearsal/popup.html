@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Runner Tracker pop-up (rehearsal)</title>
+<style>html, body { margin: 0; padding: 0; background: #1c1b17; } body { width: 320px; }</style>
+<script>
+// Stand-in for the extension's background: answers the pop-up's messages from the rehearsal API's answers
+// (data.json, written by serve.py). The real extension asks 127.0.0.1:8790; this page never does.
+const ready = fetch("data.json", { cache: "no-store" }).then((r) => r.json());
+window.chrome = { runtime: { lastError: null, sendMessage: (msg, cb) => {
+  ready.then((d) => {
+    if (msg.type === "status") cb({ ok: true, data: d.status });
+    else if (msg.type === "alerts") cb({ alerts: { ok: true, data: d.alerts }, card: { ok: true, data: d.scorecard } });
+    else if (msg.type === "running") cb({ ok: true, data: { updated: null, now: d.status.now, coins: [],
+      error: "prices unavailable right now" } });
+    else cb({ ok: false });
+  });
+} } };
+</script>
+</head><body><div id="root"></div>
+<script src="card.js"></script><script src="format.js"></script><script src="notify.js"></script><script src="popup.js"></script>
+</body></html>
