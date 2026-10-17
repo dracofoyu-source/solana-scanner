@@ -104,9 +104,17 @@ def trades_of(data_dir, mint, days, pace=None):
     return sorted((x for lst in best.values() for x in lst), key=lambda x: (x[0], x[7] or 0))
 
 
+GRADE_EVERY_S = 600              # alerts are graded 25.5 h after launch: a pass every 10 minutes is plenty
+
+
 class LiveRunner:
-    def __init__(self, store, data_dir, lab_dir, log=print, trade_feed=False, alert_book=None, tries_loader=None):
+    def __init__(self, store, data_dir, lab_dir, log=print, trade_feed=False, alert_book=None, tries_loader=None,
+                 http=None, clock=time.time):
+        """http: an Http of its own (sharing the tracker's per-host budget) for the few candle fetches the alert grader
+        makes itself; None = alerts of coins the tracker doesn't grade wait, then 'no price data'."""
         self.store, self.dir, self.lab_dir, self.log = store, Path(data_dir), Path(lab_dir), log
+        self.http, self.clock = http, clock
+        self._halt = threading.Event()
         self.trade_feed = trade_feed
         self.load_tries = tries_loader or (lambda lab_dir, trade_feed: LiveTries.load(lab_dir, trade_feed=trade_feed))
         self.book = alert_book                              # opened at start(): nothing here touches the disk
@@ -137,13 +145,28 @@ class LiveRunner:
             return None
         self.state = "starting"
         threading.Thread(target=self._runner_loader, daemon=True, name="live-runners").start()
+        threading.Thread(target=self._grade_loop, daemon=True, name="live-grader").start()
         if background:
             threading.Thread(target=self._rebuild, args=(now,), daemon=True, name="live-start").start()
         else:
             self._rebuild(now)
         return now
 
+    def _grade_loop(self):
+        """Background: grade alerts whose 24 h are over (tracker/alert_grader.py). Never touches the live context."""
+        from tracker.alert_grader import AlertGrader
+        grader = AlertGrader(self.book, self.store, self.dir, http=self.http, log=self.log, pace=Pacer())
+        while not self._halt.wait(GRADE_EVERY_S if grader.passes else 60):
+            if self.state.startswith("off"):
+                return
+            try:
+                grader.grade_due(self.clock())
+            except Exception as e:  # noqa: BLE001 -- grading must never touch the recording
+                self.log(f"live: grading error {type(e).__name__}: {str(e)[:200]}")
+            grader.passes += 1
+
     def stop(self):
+        self._halt.set()
         self.store.unlisten(self._hear)
         if self.book is None:
             return
@@ -188,6 +211,7 @@ class LiveRunner:
 
     def _off(self, reason):
         self.state = f"off: {reason}"
+        self._halt.set()
         try:
             self.store.unlisten(self._hear)                  # first stop hearing, then drop what was heard
         except Exception:  # noqa: BLE001

@@ -2,6 +2,8 @@
 
 GET /api/status            -> is the tracker recording, coins in the last hour / 24 h, last launch seen
 GET /api/coin/<mint>       -> what the tracker knows about one coin (or {"known": false})
+GET /api/alerts            -> the live alerts (newest first, ?limit=), with their reasons and 24 h grades
+GET /api/scorecard         -> the honest scorecard of the live ideas (?format=text: one line for reports)
 The database is opened read-only per request; with WAL, the tracker's writes never block these reads.
 """
 import json
@@ -54,6 +56,44 @@ def _ro(db_path):
     db = sqlite3.connect(uri, uri=True, timeout=1)
     db.row_factory = sqlite3.Row
     return db
+
+
+ALERTS_MAX = 500
+
+
+def alerts_info(db_path, limit=100):
+    """The newest live alerts with their coin's name and ticker; grade fields are empty until 24 h have passed."""
+    data_dir = Path(db_path).parent
+    if not (data_dir / "alerts.db").exists():
+        return {"alerts": []}
+    db = _ro(data_dir / "alerts.db")
+    try:
+        rows = [dict(r) for r in db.execute("SELECT * FROM alerts ORDER BY alert_ts DESC, id DESC LIMIT ?",
+                                            (max(1, min(int(limit), ALERTS_MAX)),))]
+    finally:
+        db.close()
+    names = {}
+    if rows:
+        db = _ro(db_path)
+        try:
+            mints = sorted({r["mint"] for r in rows})
+            names = {m: (n, s) for m, n, s in db.execute(
+                f"SELECT mint, name, symbol FROM coins WHERE mint IN ({','.join('?' * len(mints))})", mints)}
+        finally:
+            db.close()
+    for r in rows:
+        r["reasons"] = json.loads(r.get("reasons") or "[]")
+        r.pop("row", None)                                    # the full clue row stays in the book
+        r["name"], r["symbol"] = names.get(r["mint"], (None, None))
+        r["age_at_alert_s"] = round(r["alert_ts"] - r["created"], 1)
+    return {"alerts": rows}
+
+
+def scorecard_info(db_path, now, as_text=False):
+    from tracker.scorecard import load, text
+    data_dir = Path(db_path).parent
+    card = load(data_dir, data_dir.parent / "lab", now)
+    return {"text": text(card)} if as_text else card
 
 
 def status_info(db_path, now):
@@ -215,10 +255,17 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
             stats["requests"] = stats.get("requests", 0) + 1
             if not self._host_ok():
                 return self._send(403, {"error": "forbidden"})
-            path = urlsplit(self.path).path
+            parts = urlsplit(self.path)
+            path = parts.path
+            query = dict(p.split("=", 1) for p in parts.query.split("&") if "=" in p)
             try:
                 if path == "/api/status":
                     return self._send(200, status_info(db_path, clock()))
+                if path == "/api/alerts":
+                    limit = query.get("limit", "100")
+                    return self._send(200, alerts_info(db_path, int(limit) if limit.isdigit() else 100))
+                if path == "/api/scorecard":
+                    return self._send(200, scorecard_info(db_path, clock(), query.get("format") == "text"))
                 if path == "/api/running":
                     if self.headers.get(RUN_HEADER) != "1":
                         return self._send(403, {"error": "forbidden"})

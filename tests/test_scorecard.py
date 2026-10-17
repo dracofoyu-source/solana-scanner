@@ -1,0 +1,91 @@
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import json
+import tempfile
+from tests._t import run
+from tracker.alerts import AlertBook
+from tracker.scorecard import PROVEN_MIN, build, judge, load, lottery, luck_p, text
+
+T0 = 1792200000.0
+BASE = 1 / 350
+
+
+def alert(i, runner, mint=None, try_id="H10a@T2", p24=0.2, graded=True, note=None):
+    a = {"id": i, "mint": mint or f"M{i}", "try_id": try_id, "freeze_id": "F1", "moment_min": 2,
+         "created": T0 + 600 * i, "alert_ts": T0 + 600 * i + 125, "sol_usd": 150.0, "graded_ts": None, "runner": None,
+         "entry_sol": None, "p24_x": None, "mins_to_10x": None, "grade_note": note}
+    if graded:
+        a.update(graded_ts=a["alert_ts"] + 90000, runner=runner, entry_sol=3e-8, p24_x=3.0 if runner else p24,
+                 mins_to_10x=40.0 if runner else None)
+    return a
+
+
+def test_luck_and_lottery():
+    assert luck_p(100, 0, BASE) == 1.0
+    assert luck_p(200, 15, BASE) < 1e-6                          # 15 runners in 200 at 1 in 350: no luck
+    assert 0.3 < luck_p(350, 1, BASE) < 0.7
+    assert lottery([400, 380, -50, -50, -50]) is True and lottery([100, 100, 100, 100]) is False
+
+
+def test_nothing_live_says_so():
+    card = build([], None, {})
+    assert card["status"] == "Nothing has passed the bar yet" and text(card).endswith("no alerts.")
+
+
+def test_unproven_until_200_graded():
+    alerts = [alert(i, 1 if i % 10 == 0 else 0) for i in range(150)]
+    card = build(alerts, {"freeze": "F1", "tries": ["H10a@T2"]}, {"H10a@T2": {"learn": {"base": BASE}}})
+    idea = card["ideas"][0]
+    assert card["status"] == "Unproven" and idea["status"] == "Unproven" and "150/200" in idea["why"]
+    assert idea["all"]["runners"] == 15 and abs(idea["all"]["hit"] - 0.1) < 1e-9
+
+
+def test_proven_then_back_to_unproven_when_the_latest_200_fall_short():
+    good = [alert(i, 1 if i % 10 == 0 else 0, p24=1.0) for i in range(PROVEN_MIN)]   # losers ~break even
+    live, fr = {"freeze": "F1", "tries": ["H10a@T2"]}, {"H10a@T2": {"learn": {"base": BASE}}}
+    card = build(good, live, fr)
+    assert card["status"] == "Proven" and card["ideas"][0]["all"]["paper_usd"] > 0
+    bad = good + [alert(PROVEN_MIN + i, 0, p24=0.01) for i in range(PROVEN_MIN)]   # 200 more, none ran
+    card2 = build(bad, live, fr)
+    assert card2["status"] == "Unproven" and "below the bar" in card2["ideas"][0]["why"]
+    assert card2["ideas"][0]["latest"]["runners"] == 0
+
+
+def test_the_bar_parts():
+    two_coins = [alert(i, 1, mint="A" if i % 2 else "B") for i in range(10)] + [alert(100 + i, 0) for i in range(30)]
+    j = judge(two_coins, BASE)
+    assert "fewer than 3 different winning coins" in j["fails"]
+    losers = [alert(i, 1 if i == 0 else 0, p24=0.0) for i in range(40)]
+    assert "the paper test loses money" in judge(losers, BASE)["fails"]
+    no_data = [alert(i, None, graded=False) for i in range(3)]
+    for a in no_data:
+        a["graded_ts"], a["grade_note"] = a["alert_ts"] + 300000, "no price data"
+    j2 = judge(no_data, BASE)
+    assert j2["graded"] == 0 and j2["no_price_data"] == 3 and j2["paper_usd"] == -150.0   # counted as $50 lost each
+    na = [alert(0, None, graded=False, note="not alertable")]
+    na[0]["graded_ts"] = 1.0
+    assert judge(na, BASE)["no_price_data"] == 0
+
+
+def test_load_from_files_and_text_line():
+    d = pathlib.Path(tempfile.mkdtemp())
+    data, lab = d / "v1", d / "lab"
+    lab.mkdir()
+    (lab / "F1").mkdir()
+    (lab / "F1" / "freeze.json").write_text(json.dumps({"tries": [{"try": "H10a@T2", "learn": {"base": BASE}}]}))
+    (lab / "live.json").write_text(json.dumps({"freeze": "F1", "tries": ["H10a@T2"]}))
+    book = AlertBook(data / "alerts.db")
+    for i in range(30):
+        a = alert(i, 1 if i % 6 == 0 else 0)
+        book.add({k: a[k] for k in ("mint", "try_id", "freeze_id", "moment_min", "created", "alert_ts", "sol_usd")}
+                 | {"due_ts": a["created"] + 120, "score": 0, "threshold": 0, "reasons": ["x"]})
+        aid = book.recent(limit=1)[0]["id"]
+        book.set_grade(aid, {"graded_ts": a["graded_ts"], "runner": a["runner"], "entry_sol": a["entry_sol"],
+                             "p24_x": a["p24_x"], "mins_to_10x": a["mins_to_10x"]})
+    book.close()
+    card = load(data, lab, now=T0 + 600 * 29 + 200)
+    assert card["status"] == "Unproven" and card["graded_total"] == 30 and card["runners_total"] == 5
+    line = text(card)
+    assert line.startswith("Runner radar: Unproven (1 idea(s) live") and "runners 5 (1 in 6)" in line
+
+
+if __name__ == "__main__": run(globals())

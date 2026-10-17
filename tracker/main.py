@@ -63,7 +63,8 @@ class Tracker:
         if live:
             try:
                 from tracker.scanner import LiveRunner      # pandas / scikit-learn: only when the live part is on
-                self.live = LiveRunner(self.store, self.dir, self.dir.parent / "lab", log=log)
+                self.live = LiveRunner(self.store, self.dir, self.dir.parent / "lab", log=log, clock=clock,
+                                       http=http or Http(self.buckets, log=log))    # its own session, same budget
             except Exception as e:  # noqa: BLE001
                 self._drop_live(f"not started ({type(e).__name__}: {str(e)[:200]})")
 
