@@ -1,6 +1,11 @@
 # Solana runner scanner — progress (resume from here)
 
 ## >>> RESUME HERE <<<  (updated 17 Oct 2026 06:45 EDT: stage 3 steps 4-10 LIVE + review fixes; earlier notes below)
+**17 Oct ~12:40: extension 0.4.2 (8f3eda9), owner asked "change from pump.fun to terminal and gmgn to fomo":** the
+pop-up's coin buttons are Terminal (trade.padre.gg/trade/solana/<mint>) and Fomo (fomo.family/tokens/solana/<mint>),
+one place: extension/links.js; a notification click opens Terminal. The page box still shows on pump.fun / GMGN coin
+pages. Owner reloads the unpacked extension once. A separate session (branch running-now-budget) is fixing the
+"Running now" budget starvation; it does not merge or restart without the owner.
 **17 Oct 06:40: screens review + fixes LIVE; step 10 rehearsal done.** A 4-angle review workflow of the Radar tab +
 extension (each finding checked by a skeptic) confirmed 14 small/medium issues; a fix workflow fixed them in 3
 worktrees, each independently checked. Tracker master 9112a7d (74746cb /api/status live "ideas" count + a revived
