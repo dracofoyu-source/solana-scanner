@@ -128,6 +128,10 @@ it"):** spec docs/superpowers/specs/2026-10-16-discord-bot-design.md, plan docs/
   verify, honeypot. Backup + undo: `python data/discord/lock_server.py undo data/discord/lock_backup_20261016_203758.json`
   (`... check` lists what each side sees). Owner gave the bot Administrator; Claude advised swapping back to Manage
   Roles.
+- **Honeypot MERGED + live 16 Oct 20:44** (owner: "when you send messages in honeypot it kicks you"): any message in
+  🍯honeypot is removed and its author kicked (never the owner, OWNER/MODERATOR, bots, webhooks); a warning note is
+  posted in the channel; works in the real channel during the dry run. Setting `"honeypot"` in config.json. The bot
+  can't kick roles above "Candled BOT" (Premium Access sits above it) -- logged, message still removed.
 - **Richer cards built + reviewed** on branch discord-cards (b4cd55f; worktree .worktrees/discord-cards): score,
   safety, tracker facts, tracking replies, /stats, CA only inside the card (owner). Awaits the owner's merge OK. Owner
   told: ~800 extra reply messages/day in callouts once live; alternative = one daily summary post.
