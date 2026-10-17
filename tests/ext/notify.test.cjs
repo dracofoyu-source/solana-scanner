@@ -12,7 +12,7 @@ const a = (id, extra = {}) => ({ id, mint: MINT, symbol: "FROG", name: "Froggy",
 const idea = (freeze, tryId, status) => ({ try: tryId, freeze, status, live: true });
 const UNPROVEN = { status: "Unproven", ideas: [idea("F1", "H10a@T2", "Unproven")] };
 const TRIAL = "On trial (Unproven) -- not a buy signal.";
-const PROVEN = "An idea passed the bar (200+ graded alerts) -- still not financial advice.";
+const PROVEN = "This idea passed the bar (200+ graded alerts) -- still not financial advice.";
 
 test("the first check only remembers where the list stands (no flood of old alerts)", () => {
   const first = alertStep(undefined, [a(7), a(6)]);
@@ -79,7 +79,7 @@ test("notifications use the status of the idea that fired each alert, not the ov
   assert.ok(alertNotices([a(1, { try_id: "A" })], null, 1010)[0].message.endsWith(TRIAL));   // scorecard unreadable
   // the summary says Proven only if every alert in it is from a Proven idea
   const four = (tryId) => [1, 2, 3, 4].map((i) => a(i, { try_id: tryId }));
-  assert.ok(alertNotices(four("A"), card, 1010)[0].message.endsWith(PROVEN));
+  assert.ok(alertNotices(four("A"), card, 1010)[0].message.endsWith("Their ideas passed the bar (200+ graded alerts) -- still not financial advice."));
   assert.ok(alertNotices(four("B"), card, 1010)[0].message.endsWith(TRIAL));
   assert.match(alertNotices([...four("A").slice(0, 2), ...four("B").slice(2)], card, 1010)[0].message,
     /\nOnly some come from a Proven idea -- the rest are on trial, not buy signals\.$/);
@@ -123,7 +123,7 @@ test("pop-up list: latest 5, each marked with its own idea's status, honest note
   assert.strictEqual(m.rows.length, 5);
   assert.strictEqual(m.rows[0].sub, "10 min ago · at 2 min old · idea H10a@T2 (on trial)");
   assert.strictEqual(m.rows[0].pump, `https://pump.fun/coin/${MINT}`);
-  assert.strictEqual(m.status, "Unproven");
+  assert.strictEqual(m.status, "Scorecard: Unproven");
   assert.strictEqual(m.note, "Alerts are on trial (Unproven) — not buy signals yet.");
   const none = alertsModel({ ok: true, data: { alerts: [] } }, { ok: true, data: { status: "Nothing has passed the bar yet" } }, 0);
   assert.strictEqual(none.state, "empty");

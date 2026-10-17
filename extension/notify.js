@@ -59,7 +59,7 @@ function statusOf(statuses, a) {
 }
 
 function trialWords(status) {
-  if (status === "Proven") return "An idea passed the bar (200+ graded alerts) -- still not financial advice.";
+  if (status === "Proven") return "This idea passed the bar (200+ graded alerts) -- still not financial advice.";
   return "On trial (Unproven) -- not a buy signal.";
 }
 
@@ -73,7 +73,8 @@ function alertNotices(fresh, card, now, more) {
   if (fresh.length > NOTIFY_MAX || more) {
     const last = fresh[fresh.length - 1];
     const trial = fresh.filter((a) => statusOf(statuses, a) !== "Proven").length;
-    const words = !trial ? trialWords("Proven") : trial === fresh.length ? trialWords("Unproven")
+    const words = !trial ? "Their ideas passed the bar (200+ graded alerts) -- still not financial advice."
+      : trial === fresh.length ? trialWords("Unproven")
       : "Only some come from a Proven idea -- the rest are on trial, not buy signals.";
     const first = late(fresh[0]);
     const since = first ? ` · first one ${more ? "over " : ""}${first} ago` : "";
@@ -138,16 +139,20 @@ function alertsModel(resp, card, now) {
       };
     });
   const proven = rows.filter((r) => r.status === "Proven").length;
+  // the rows' own ideas decide the words first, so a row marked Proven never sits next to "nothing has passed"
   let note = "Alerts are on trial (Unproven) — not buy signals yet.";
   if (!status) note = "Scorecard unavailable right now.";
-  else if (status === NOTHING) note = "No predictions yet — nothing has passed the bar.";
   else if (rows.length && proven === rows.length) {
     note = "Their ideas passed the bar (200+ graded alerts). Still not financial advice.";
   } else if (proven) note = "Only ideas marked Proven passed the bar; the rest are on trial — not buy signals.";
-  else if (!rows.length && status === "Proven") {
+  else if (status === NOTHING) {
+    note = rows.length ? "No idea is live now: these are older alerts, on trial — not buy signals."
+      : "No predictions yet — nothing has passed the bar.";
+  } else if (!rows.length && status === "Proven") {
     note = "An idea passed the bar (200+ graded alerts). Still not financial advice.";
   }
-  return { state: rows.length ? "ok" : "empty", status: status || "Scorecard unavailable", note, rows,
+  // the header shows the overall verdict as "Scorecard: ...", so it never reads as these alerts' own status
+  return { state: rows.length ? "ok" : "empty", status: status ? `Scorecard: ${status}` : "Scorecard unavailable", note, rows,
     message: status === NOTHING ? "No alerts: no idea is live yet." : "No alerts yet." };
 }
 
