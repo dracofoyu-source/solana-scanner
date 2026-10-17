@@ -1,6 +1,15 @@
 # Solana runner scanner — progress (resume from here)
 
-## >>> RESUME HERE <<<  (updated 16 Oct 2026 12:10 EDT)
+## >>> RESUME HERE <<<  (updated 16 Oct 2026 12:10 EDT; stage 3 note 22:40 EDT)
+**STAGE 3 (live alerts + Candle "Radar" tab) -- owner said "Yes, build it" 16 Oct; plan
+docs/superpowers/plans/2026-10-16-stage3-live-alerts.md.** Owner: free-only data for now (Helius $49/mo later,
+research/live-trade-feed.md). **Step 1 MERGED 16 Oct 22:35 (a87fcdf, owner OK, no restart):** `dataset.row_for /
+coin_basis / trade_gate` + context feeding `feed_launch / feed_trades / feed_runner / is_runner /
+counts_as_graduation` shared by the lab and live; empty "complete" downloads give no trade clues (7 real coins); lab
+code fingerprints ignore line endings. Full suite ALL PASSED. **Next: step 2 (LiveContext)** -- design: one
+`context.Context` per moment (2/5/10), each coin scored at created+m in launch order; a coin's trades are fed only after
+the coin is judged not-old (buffer until then); see `_live_replay` in tests/test_dataset.py (it already matches the
+lab on the fixture). Never edit features.py / context.py / dataset.py after the ~23 Oct freeze.
 **STAGE 1 DONE -- the tracker replaced the spike on 16 Oct 12:01 EDT (owner-approved plan, Task 10).**
 - **Running now:** ONLY the tracker. `start_tracker.ps1` / `stop_tracker.ps1`; data + logs in data/v1/; pid in
   data/v1/tracker.pid (pid 23664 since 12:01).
