@@ -141,8 +141,9 @@ class Guild:
 
 
 class Author:
-    def __init__(self, uid=7, roles=("Member",), bot=False):
-        self.id, self.bot, self.roles = uid, bot, [types.SimpleNamespace(name=r) for r in roles]
+    def __init__(self, uid=7, roles=("Member",), bot=False):                  # roles: names, or Role objects (with ids)
+        self.id, self.bot = uid, bot
+        self.roles = [r if isinstance(r, Role) else types.SimpleNamespace(name=r) for r in roles]
 
 
 POT = "\U0001f36fhoneypot"
@@ -980,6 +981,162 @@ def test_memory_trouble_never_blocks_the_name_lookup():
         return r.ids.get("honeypot")
     assert arun(go()) == "90"
     assert any("couldn't remember" in line and "disk full" in line for line in LOGS), LOGS
+
+
+def staff():
+    """The test server's roles plus the exempt role of CONF / GATE / TRAP ("Mod") and the Premium role."""
+    return default_roles() + [Role(6, "Mod", 4), Role(8, "Premium", 6)]
+
+
+def test_renamed_exempt_role_is_still_exempt():
+    fast()                                                       # renaming MODERATOR must not let the bot act on mods
+
+    async def go():
+        d, r = make_runner([], conf=TRAP)
+        g, ch = server(guild={"roles": staff()})
+        await restarted(r, g)                                                  # the name matches: its id is remembered
+        mod = g.get_role(6)
+        mod.name = "Moderators"                                                # renamed while the bot was off
+        LOGS.clear()
+        b = await restarted(r, g)
+        trapped = Message("testing", ch[POT], g, author=Author(uid=67, roles=(mod,)))
+        guarded = Message(f"ape {PUMP}", ch["general"], g, author=Author(uid=67, roles=(mod,)))
+        for m in (trapped, guarded):
+            await b.on_message(m)
+        return trapped.deleted, guarded.deleted, getattr(g, "kicked", [])
+    assert arun(go()) == (False, False, [])                                    # not kicked, address not removed
+    assert any("role 'Mod' was renamed to 'Moderators'" in line and "still using it" in line and "config.json" in line
+               for line in LOGS), LOGS
+    assert any("connected" in line and "Mod=renamed" in line for line in LOGS), LOGS
+
+
+def test_exempt_role_renamed_while_running_stays_exempt():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=TRAP)
+        g, ch = server(guild={"roles": staff()})
+        b = await restarted(r, g)
+        g.get_role(6).name = "Moderators"
+        m = Message("testing", ch[POT], g, author=Author(uid=67, roles=(g.get_role(6),)))
+        await b.on_message(m)
+        return m.deleted, getattr(g, "kicked", [])
+    assert arun(go()) == (False, [])
+
+
+def test_renamed_gate_role_keeps_the_gate():
+    fast()                                                       # renaming "member" must not switch the ✅ gate off
+
+    async def go():
+        sam = Member(7)
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(guild={"members": [sam]})
+        await gated(r, g)
+        g.get_role(3).name = "verified"
+        LOGS.clear()
+        b = await gated(r, g)
+        await b.on_raw_reaction_add(click(g, gate_msgs(ch)[0].id, 7, member=sam))
+        return [x.id for x in sam.roles], b.gate is not None, len(gate_msgs(ch))
+    assert arun(go()) == ([3], True, 1)                                        # same role, same message, no copy
+    assert any("role 'member' was renamed to 'verified'" in line and "still using it" in line for line in LOGS), LOGS
+
+
+def test_deleted_role_is_a_loud_setup_problem():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=dataclasses.replace(GATE, honeypot_channel=POT))
+        g, ch = server(guild={"roles": staff()})
+        await gated(r, g)
+        g.roles = [x for x in g.roles if x.id not in (3, 6)]                   # "member" and "Mod" deleted
+        LOGS.clear()
+        b = await gated(r, g)
+        await b.honeypot_task
+        spam = Message("hi", ch[POT], g, author=Author(uid=67, roles=("Moderators",)))
+        await b.on_message(spam)
+        return b.gate, spam.deleted
+    assert arun(go()) == (None, True)                                          # as before: gate off, mods not exempt
+    assert any(line.startswith("SETUP PROBLEM") and "'member'" in line and "gate is OFF" in line for line in LOGS), LOGS
+    assert any(line.startswith("SETUP PROBLEM") and "'Mod'" in line and "NOT exempt" in line for line in LOGS), LOGS
+
+
+def test_new_role_name_in_config_never_falls_back_to_an_old_role():
+    fast()                                                       # config.json changed on purpose: what it says, or nothing
+
+    async def go():
+        d, r = make_runner([], conf=GATE)
+        g, ch = server()
+        await gated(r, g)
+        r.config = dataclasses.replace(GATE, verify_role="verified")          # no role has (or had) this name
+        LOGS.clear()
+        return (await gated(r, g)).gate
+    assert arun(go()) is None
+    assert any(line.startswith("SETUP PROBLEM") and "'verified'" in line and "gate is OFF" in line
+               for line in LOGS), LOGS
+
+
+def test_name_match_wins_over_the_remembered_role():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=GATE)
+        g, ch = server()
+        await gated(r, g)
+        g.get_role(3).name = "old-member"
+        g.roles.append(Role(7, "member", 2))                                   # a new role took the name
+        first = (await gated(r, g)).gate["role"].id
+        g.get_role(7).name = "verified"                                        # ... and is renamed later
+        return first, (await gated(r, g)).gate["role"].id
+    assert arun(go()) == (7, 7)                                                # the new one is the one remembered
+
+
+def test_gate_never_gives_premium_even_after_renames():
+    fast()                                                       # Premium renamed to the gate's name: refused, by id
+
+    async def go():
+        sam = Member(7)
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(guild={"members": [sam], "roles": staff()})
+        await gated(r, g)                                                      # both names match: both ids remembered
+        g.get_role(3).name = "old-member"
+        g.get_role(8).name = "member"                                          # Premium now carries the gate's name
+        LOGS.clear()
+        b = await gated(r, g)
+        await b.on_raw_reaction_add(click(g, gate_msgs(ch)[0].id, 7, member=sam))
+        return b.gate, sam.calls
+    assert arun(go()) == (None, [])
+    assert any("Premium" in line and "gate is OFF" in line for line in LOGS), LOGS
+
+
+def test_gate_still_refuses_two_roles_after_a_rename():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=GATE)
+        g, ch = server(guild={"roles": default_roles() + [Role(5, "member", 1)]})
+        await gated(r, g)                                                      # refused, both ids remembered
+        g.get_role(3).name, g.get_role(5).name = "verified", "member-old"
+        LOGS.clear()
+        b = await gated(r, g)
+        return b.gate, len(ch["rules"].sent)
+    assert arun(go()) == (None, 0)
+    assert any("2 roles were named 'member'" in line and "gate is OFF" in line for line in LOGS), LOGS
+
+
+def test_role_memory_trouble_never_blocks_the_name_lookup():
+    fast()
+
+    async def go():
+        d, r = make_runner([], conf=TRAP)
+        r.state.put = lambda key, value: (_ for _ in ()).throw(RuntimeError("disk full"))
+        g, ch = server(guild={"roles": staff()})
+        LOGS.clear()
+        b = await restarted(r, g)
+        m = Message("testing", ch[POT], g, author=Author(uid=67, roles=(g.get_role(6),)))
+        await b.on_message(m)
+        return m.deleted
+    assert arun(go()) is False                                                 # the name still makes the mod exempt
+    assert any("couldn't remember" in line and "'Mod'" in line and "disk full" in line for line in LOGS), LOGS
 
 
 def test_post_uses_fresh_numbers():

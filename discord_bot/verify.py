@@ -21,21 +21,26 @@ class RoleInfo:
     powerful: bool = False          # has any POWERFUL permission
 
 
-def pick_role(roles, name):
+def pick_role(roles, name, ids=None):
     """-> (role, None) or (None, problem). The name must match exactly one role: with two roles of the same name the
-    bot would have to guess which one the channel permissions use."""
-    same = [r for r in roles if r.name == name]
+    bot would have to guess which one the channel permissions use. `ids`: after a rename, the roles that had that name
+    (app.find_roles remembers them) stand in for it, under the same one-role rule."""
+    same = [r for r in roles if r.name == name] if ids is None else [r for r in roles if r.id in ids]
     if not same:
         return None, f"no role named {name!r}"
     if len(same) > 1:
-        return None, f"{len(same)} roles are named {name!r} -- rename all but one so the bot knows which to give"
+        return None, (f"{len(same)} roles {'are' if ids is None else 'were'} named {name!r} -- rename all but one so "
+                      f"the bot knows which to give")
     return same[0], None
 
 
-def unsafe_role(role):
-    """A safety rail: anyone can click ✅, so the gate never hands out a role with admin or moderator powers."""
+def unsafe_role(role, protected_ids=()):
+    """A safety rail: anyone can click ✅, so the gate never hands out a role with admin or moderator powers, nor the
+    Premium or an exempt role (`protected_ids`: found by id, so a renamed one is still recognised)."""
     if role.powerful:
         return f"role {role.name!r} has admin or moderator powers -- the gate only gives an ordinary role"
+    if role.id in protected_ids:
+        return f"role {role.name!r} is the Premium or an exempt role -- the gate only gives an ordinary role"
     return None
 
 

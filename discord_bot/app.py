@@ -34,6 +34,11 @@ CHANNELS = {"basic": ("channels.basic", "the Running-now posts (live) are"),
             "test_guard": ("test_guard_channel", "the dry run's CA guard is"),
             "honeypot": ("honeypot", "the honeypot (spam-bot kicks) is"),
             "verify": ("verify.channel", "the ✅ gate is")}
+# each role the bot looks up at start: its setting in config.json, and what goes wrong without it (for the log)
+ROLES = {"premium": ("premium_role", "the ✅ gate's never-give-Premium check works by name only"),
+         "exempt": ("exempt_roles", "its members are NOT exempt (the honeypot can kick them, the CA guard removes "
+                                    "their coin addresses)"),
+         "verify": ("verify.role", "the ✅ gate is OFF")}
 
 
 def log(text):
@@ -49,14 +54,18 @@ def to_embed(e):
     return emb
 
 
-def to_msg(m, edited=False):
-    """A Discord message as the pure decision code sees it; channels by id, so a renamed channel is still the same."""
+def to_msg(m, edited=False, exempt=None):
+    """A Discord message as the pure decision code sees it; channels by id, so a renamed channel is still the same.
+    `exempt`: role id -> its name in config.json's exempt_roles; such a role also counts under that name, so a renamed
+    MODERATOR is still exempt."""
     ch = m.channel
     parent = getattr(ch, "parent", None)
     author = m.author
+    roles = getattr(author, "roles", [])
+    names = {r.name for r in roles} | {exempt[r.id] for r in roles if getattr(r, "id", None) in (exempt or {})}
     return Msg(channel=str(ch.id), parent_channel=str(parent.id) if parent is not None else None,
                author_id=author.id, author_is_bot=bool(author.bot), is_webhook=m.webhook_id is not None,
-               is_system=m.is_system(), is_dm=m.guild is None, role_names={r.name for r in getattr(author, "roles", [])},
+               is_system=m.is_system(), is_dm=m.guild is None, role_names=names,
                author_is_owner=bool(m.guild and author.id == m.guild.owner_id), text=m.content or "", edited=edited)
 
 
@@ -73,6 +82,8 @@ class Bot(discord.Client):
         self.gate_task = None
         self.honeypot_task = None
         self.gate = None                               # {"message_id", "role"} once the ✅ gate is on
+        self.exempt = {}                               # role id -> its exempt_roles name, found at start
+        self.protected_roles = set()                   # ids of the Premium and exempt roles: never given by the gate
         self.pool = concurrent.futures.ThreadPoolExecutor(1)   # all blocking work, one job at a time
         self.last_problem = 0.0
         self.commands_task = None
@@ -114,16 +125,21 @@ class Bot(discord.Client):
         found, how = {}, {}
         for k, n in names.items():
             found[k], how[k] = await self.find_channel(k, n) if n else (None, None)
+        # the roles before configure(): until then no rule acts on a message, so a renamed mod is never mistaken
+        premium, role_how = await self.find_roles("premium", self.config.premium_role)
+        role_how = {"premium": role_how}
+        for name in sorted(self.config.exempt_roles):
+            exempt, role_how[name] = await self.find_roles("exempt", name)
+            self.exempt.update({r.id: name for r in exempt})
+        self.protected_roles = {r.id for r in premium} | set(self.exempt)
         ids = {k: str(c.id) if c is not None else None for k, c in found.items()}
         scan_id = ids["test"] if self.runner.test_mode else ids["coin_scan"]
         notice = texts.NOTICE_USE_SCAN.replace("#coin-scan", f"<#{scan_id}>") if scan_id else None
         if not self.runner.configure(ids, notice=notice):
             log("setup problem: the scan channel was not found, so scanning and the CA guard is OFF until it is fixed")
-        role_names = {r.name for r in getattr(self.guild, "roles", [])}
-        for r in sorted(set(self.config.exempt_roles) - role_names) if role_names else []:
-            log(f"setup problem: no role named {r!r} (exempt_roles in config.json) -- its members are NOT exempt")
         log(f"connected to server {self.guild.name!r} as {self.user} (test_mode={self.runner.test_mode}); channels "
-            + ", ".join(f"{k}={how[k]}" for k, n in names.items() if n))
+            + ", ".join(f"{k}={how[k]}" for k, n in names.items() if n)
+            + "; roles " + ", ".join(f"{k}={v}" for k, v in role_how.items()))
         self.rounds_task = asyncio.get_running_loop().create_task(self.rounds())
         self.gate_task = asyncio.get_running_loop().create_task(self.setup_gate())
         self.commands_task = asyncio.get_running_loop().create_task(self.sync_commands())
@@ -156,6 +172,35 @@ class Bot(discord.Client):
         log(f"SETUP PROBLEM: no channel named #{name} (\"{setting}\" in config.json), and none that had that name "
             f"before is left -- {what} OFF until config.json has the channel's exact current name")
         return None, "missing"
+
+    async def find_roles(self, key, name):
+        """The roles config.json calls `name` (normally one), and how they were found -- like find_channel: "ok" by
+        that name; "renamed" by the ids remembered the last time the name matched (Discord ids never change);
+        "missing" if neither works, with a SETUP PROBLEM line saying what that breaks. A name match always wins and is
+        remembered (state.db, "role:<name>"); a name config.json never matched before gets no stand-in."""
+        setting, what = ROLES[key]
+        roles = list(getattr(self.guild, "roles", None) or [])
+        same = [r for r in roles if r.name == name]
+        ids = ",".join(sorted(str(r.id) for r in same))
+        try:
+            mids = await self.blocking(self.runner.state.get, f"role:{name}")
+            if same and mids != ids:
+                await self.blocking(self.runner.state.put, f"role:{name}", ids)
+        except Exception as e:                          # the name lookup still works, as before this memory existed
+            log(f"problem: couldn't remember the id of role {name!r} ({safe_str(e)}) -- if it is renamed, the bot "
+                f"won't find it at the next start")
+            mids = None
+        if same:
+            return same, "ok"
+        had = set((mids or "").split(","))
+        old = [r for r in roles if str(r.id) in had]
+        if old:
+            log(f"role {name!r} was renamed to {', '.join(repr(r.name) for r in old)} -- still using it; in "
+                f"config.json change \"{name}\" to \"{old[0].name}\" (\"{setting}\")")
+            return old, "renamed"
+        log(f"SETUP PROBLEM: no role named {name!r} (\"{setting}\" in config.json), and none that had that name "
+            f"before is left -- {what} until config.json has the role's exact current name")
+        return [], "missing"
 
     async def sync_commands(self):
         """Register /stats in the owner's server (instant there; a global command can take an hour to appear)."""
@@ -256,11 +301,14 @@ class Bot(discord.Client):
         ch, _ = await self.find_channel("verify", c.verify_channel)
         if ch is None:
             return
+        found, how = await self.find_roles("verify", c.verify_role)
+        if not found:
+            return                                      # find_roles logged the SETUP PROBLEM
         roles = [verify.RoleInfo(r.id, r.name, r.position,
                                  any(getattr(r.permissions, p, False) for p in verify.POWERFUL))
                  for r in self.guild.roles]
-        info, problem = verify.pick_role(roles, c.verify_role)
-        problem = problem or verify.unsafe_role(info)
+        info, problem = verify.pick_role(roles, c.verify_role, None if how == "ok" else {r.id for r in found})
+        problem = problem or verify.unsafe_role(info, self.protected_roles)
         if problem:
             log(f"setup problem: {problem} -- the ✅ gate is OFF")
             return
@@ -474,7 +522,7 @@ class Bot(discord.Client):
             return                                     # only the owner's server (direct messages are ignored too)
         if m.author == self.user:
             return
-        msg = to_msg(m, edited)
+        msg = to_msg(m, edited, self.exempt)
         if self.runner.honeypot_hit(msg):              # before anything else: the trap wins
             await self.trap(m)
             return

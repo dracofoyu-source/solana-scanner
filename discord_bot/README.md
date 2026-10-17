@@ -78,6 +78,10 @@ your server.
   first time the name in config.json matches. The checklist then says `=renamed` and the log asks you to put the new
   name in config.json. Only a channel that is gone (deleted), or a name in config.json that never matched, switches
   that feature OFF, with a "SETUP PROBLEM" line in the log.
+- Renamed a role (`premium_role`, `exempt_roles`, the ✅ gate's role)? Same: the bot remembers each role's id and keeps
+  using it (checklist "roles ... =renamed"; mods stay exempt, the ✅ gate stays on), and the log asks you to put the
+  new name in config.json. A deleted role, or a name that never matched, gives a "SETUP PROBLEM" line: then mods are
+  NOT exempt, or the ✅ gate is OFF. The gate's safety checks still apply to a renamed role.
 - If it can't find your scan channel, scanning and the address guard stay OFF until the name is fixed. That way it
   never removes addresses in the wrong place.
 
