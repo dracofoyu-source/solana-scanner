@@ -29,7 +29,7 @@ from urllib.parse import quote
 from tracker.config import (GRADE_GIVE_UP_H, INSTANT_SOL, PUMP_PER_MIN, TRADE_AGES_MIN, TRADE_DEADLINE_S,
                             TRADE_DELAY_S, TRADE_MAX_PAGES)
 from tracker.context import BOT_WINDOW_S, Context, norm
-from tracker.dataset import (COIN_COLS, EARLY_BUYER_S, NO_WALLET_ID, _files, _read, _ro, _slim, coin_basis,
+from tracker.dataset import (COIN_COLS, EARLY_BUYER_S, NO_WALLET_ID, _files, _read, _ro, _slim, busy_by, coin_basis,
                              counts_as_graduation, creator_wallet_id, feed_launch, feed_runner, feed_trades, is_old,
                              is_runner, load_trades, row_for)
 from tracker.features import CTX_KEYS, LAB_MOMENTS, _best_pair
@@ -254,9 +254,14 @@ class LiveContext:
 
     # ---------------------------------------------------------------- rows
     def ready(self, y, moment, now):
-        if now < y.coin["created"] + 60 * moment + SCORE_GRACE_S:
+        t_end = y.coin["created"] + 60 * moment
+        if now < t_end + SCORE_GRACE_S:
             return False
-        return moment != TEN or y.settled10 or now >= y.coin["created"] + TEN_FALLBACK_S
+        if moment != TEN or y.settled10 or now >= y.coin["created"] + TEN_FALLBACK_S:
+            return True
+        # a coin that isn't busy by T can't have trade clues at T (dataset.trade_gate), so no download can change its
+        # row: it doesn't wait for the tracker's job queue to settle its 10-minute checkpoint
+        return not busy_by(y.coin, y.snaps, t_end)
 
     def due(self, now):
         """Rows that became ready by now, oldest first; each young coin is dropped once all its rows are out."""

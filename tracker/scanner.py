@@ -249,14 +249,14 @@ class LiveRunner:
                 self.counts[("all", "excluded")] += 1         # old tokens and instant coins: never tested, never alerted
                 continue
             if r.scored_at - r.due > LIVE_MAX_LATE_S[r.moment]:
-                for t in tries.tries:
-                    if t.moment == r.moment:
+                for t in tries.tries:                        # only rows the idea could have fired on
+                    if t.moment == r.moment and (t.idea.group == "all" or r.row.get("busy_by_t") == 1):
                         self.counts[(t.try_id, "late")] += 1
                 continue
             fresh.append(r)
-        for tid, _ in tries.not_live:
+        for tid, _ in tries.not_live:                        # not-live ideas are trade ideas: busy coins only
             m = _MOMENT.search(tid)
-            n = sum(1 for r in fresh if m and r.moment == int(m.group(1)))
+            n = sum(1 for r in fresh if m and r.moment == int(m.group(1)) and r.row.get("busy_by_t") == 1)
             if n:
                 self.counts[(tid, "not_live")] += n
         if not fresh or not tries.tries:
