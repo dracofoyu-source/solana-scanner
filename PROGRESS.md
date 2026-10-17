@@ -90,6 +90,11 @@ it"):** plan + ledger docs/superpowers/plans/2026-10-16-stage2b-tester{,-ledger}
 - **Demo:** `python -m tracker.lab demo` -> only the planted pattern (H1) and the boosting model pass.
 - **How to run on ~23 Oct:** `python -m tracker.lab learn` (builds a full dataset, refuses before 7 usable days),
   then `python -m tracker.lab check --freeze <id>`; the report is in data/lab/<id>/report.md.
+  **FIRST check that stage 3 step 1 is on master** (`tracker/dataset.py` has `def row_for(`; branch `stage3`). The
+  freeze fingerprints dataset.py, so merging it AFTER `learn` would make the results unusable for live alerts.
+  7 usable days = coins launched 15 Oct 19:50 UTC onward + ~27 h to be graded -> ready from ~23 Oct evening (EDT).
+  One-time task `solana-lab-ready-check` (Sat 24 Oct 9:37 AM) checks both and gives the owner the new-chat sentence
+  (owner, 16 Oct: "Reminder, then new chat").
 - **Expect:** "too few alerts" for the 1% cuts with only a week; more days fix it.
 
 **Owner, 16 Oct ~08:00 -- Discord:** wants the tracker connected to a Discord channel **for Candle customers**, built
