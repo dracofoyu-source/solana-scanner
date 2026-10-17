@@ -28,13 +28,15 @@ def test_milestones_once_each():
     r = row()
     assert apply(r, 1.5, T + 300) == []
     up = apply(r, 2.1, T + 600)
-    assert len(up) == 1 and "2x" in up[0] and "$1.00" in up[0] and "$2.10" in up[0]
+    assert len(up) == 1 and "2x" in up[0] and "MC $10.0K → $21.0K" in up[0]       # market cap, not price
     assert apply(r, 2.5, T + 900) == []                                       # 2x only once
     jump = apply(r, 6.0, T + 1200)                                            # jumps past 3x and 5x: one reply
     assert len(jump) == 1 and "5x" in jump[0] and set(r["hit"].split(",")) == {"2", "3", "5"}
     down = apply(r, 0.4, T + 1500)
-    assert len(down) == 1 and "Down 50%" in down[0] and apply(r, 0.3, T + 1800) == []
+    assert len(down) == 1 and "Down 50%" in down[0] and "MC $10.0K → $4.0K" in down[0] and apply(r, 0.3, T + 1800) == []
     assert r["best"] == 6.0 and r["last"] == 0.3 and not r["done"]
+    no_mc = row(ref_mc=None)                                                  # MC unknown at the post: prices
+    assert "$1.00 → $0.40" in apply(no_mc, 0.4, T + 300)[0]
 
 
 def test_day_result():
