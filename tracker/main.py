@@ -19,6 +19,7 @@ from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job, is_
 from tracker.http import Http
 from tracker.jobs import Job, JobQueue, Worker
 from tracker.limiter import TokenBucket
+from tracker.scanner import LiveRunner
 from tracker.snapshots import Snapshotter
 from tracker.store import Store
 from tracker.trades import trade_job
@@ -33,7 +34,7 @@ def log(msg):
 
 class Tracker:
     def __init__(self, data_dir=DATA_DIR, clock=time.time, http=None, start_threads=True, disk_free_gb=None,
-                 api_port=API_PORT):
+                 api_port=API_PORT, live=False):
         self.dir = Path(data_dir)
         self.clock = clock
         self.store = Store(self.dir, clock=clock, disk_free_gb=disk_free_gb)
@@ -57,6 +58,8 @@ class Tracker:
         self.last_tick = None
         self.last_flush = self.last_hb = self.last_status = now
         self.last_prune = 0.0                               # prune once right after start, then daily
+        # stage 3: live rows + the owner's chosen ideas -> alerts (data/v1/alerts.db); never stops the recording
+        self.live = LiveRunner(self.store, self.dir, self.dir.parent / "lab", log=log) if live else None
 
     # ---------------------------------------------------------------- scheduling
     @staticmethod
@@ -160,9 +163,10 @@ class Tracker:
         grades = f"grade_backlog={n}" + (f" (oldest {(self.clock() - oldest) / 60:.0f} min)" if n else "")
         revived = f" revived={dict(self.revived)}" if self.revived else ""
         revived += f" api={'up' if self.api.stats['up'] else 'down'}"
+        live = f" live={self.live.status_text(self.clock())}" if self.live else ""
         line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} pump={dict(pump)}{revived} "
                 f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
-                f"{grades} free_gb={free:.1f}")
+                f"{grades} free_gb={free:.1f}{live}")
         return line + ("" if self.store.disk_ok() else " LOW DISK -- trades/candles paused")
 
     def tick(self, now):
@@ -183,12 +187,19 @@ class Tracker:
             self.check_threads()
         except Exception as e:  # noqa: BLE001 -- keep running; the next pass retries
             log(f"main loop error {type(e).__name__}: {str(e)[:200]}")
+        if self.live:
+            self.live.tick(now)                             # catches its own errors: it switches itself off
         if (self.dir / "STOP").exists():
             for t in (self.feed, self.snapshotter, self.worker, self.api):  # stop writers first, then flush + close
                 t.stop.set()
             for t in (self.snapshotter, self.worker, self.api):
                 if t.is_alive():
                     t.join(timeout=10)
+            if self.live:
+                try:
+                    self.live.stop()
+                except Exception as e:  # noqa: BLE001
+                    log(f"live stop error {type(e).__name__}: {str(e)[:200]}")
             self.check_stop()
             log("tracker stopped (STOP file)")
             return True
@@ -202,9 +213,11 @@ class Tracker:
         if self.start_threads:
             for name in ("feed", "snapshotter", "worker", "api"):
                 self.start_thread(name)
+        if self.live:
+            self.live.start()                               # rebuilds in the background; recording isn't held up
         while not self.tick(self.clock()):
             time.sleep(2)
 
 
 if __name__ == "__main__":
-    Tracker().run_forever()
+    Tracker(live=True).run_forever()

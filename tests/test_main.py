@@ -31,6 +31,50 @@ def drain(t):
     return n
 
 
+def live_tracker(now):
+    from tracker.live_tries import LiveTries
+    d, t = mk(now, live=True)
+    t.live.load_tries = lambda lab_dir, trade_feed: LiveTries("none", "Nothing has passed the bar yet", None)
+    t.live.start(background=False)
+    return d, t
+
+
+def test_live_part_runs_in_the_main_loop():
+    now = 1792030000.0
+    d, t = live_tracker(now)
+    assert t.tick(now) is False and t.live.state == "on"
+    assert "live=on (none: 0 live" in t.status_line()
+    t.store.add_coin({"mint": "m1", "created": now})                     # heard by the live part
+    t.tick(now + 2)
+    assert "m1" in t.live.lc.young
+    t.live.stop()
+    t.store.close()
+
+
+def test_a_broken_live_part_never_stops_the_tracker():
+    now = 1792030000.0
+    d, t = live_tracker(now)
+    t.tick(now)
+
+    def boom(_):
+        raise ValueError("bad row")
+    t.live.lc.due = boom
+    assert t.tick(now + 2) is False                                       # the tracker carries on
+    assert t.live.state.startswith("off: ValueError") and "live=off: ValueError" in t.status_line()
+    t.store.add_coin({"mint": "m2", "created": now + 3})
+    assert t.store.coin("m2") is not None and t.tick(now + 4) is False
+    t.live.stop()
+    t.store.close()
+
+
+def test_stop_file_with_the_live_part():
+    now = 1792030000.0
+    d, t = live_tracker(now)
+    t.tick(now)
+    (pathlib.Path(d.name) / "STOP").write_text("")
+    assert t.tick(now + 2) is True and t.store.listeners == []
+
+
 def test_restart_requeues_and_records_gap():
     now = 10000.0
     d, t = mk(now)
