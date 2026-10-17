@@ -28,10 +28,10 @@ def check(row, px, now):
         new = [m for m in MILESTONES if ratio >= m and str(m) not in hit]
         if new:
             hit |= {str(m) for m in MILESTONES if ratio >= m}
-            replies.append(texts.milestone_reply(max(new), ref, px))
+            replies.append(texts.milestone_reply(max(new), ref, px, row.get("ref_mc")))
         if ratio <= 0.5 and "-50" not in hit:
             hit.add("-50")
-            replies.append(texts.drop_reply(ref, px))
+            replies.append(texts.drop_reply(ref, px, row.get("ref_mc")))
         updates["hit"] = ",".join(sorted(hit))
     if now - row["posted"] >= DAY_S:
         last = ratio if ratio is not None else row.get("last")

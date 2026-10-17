@@ -9,7 +9,8 @@ def test_labels_and_no_brands():
     assert texts.LABEL_SCAN == "Information, not a prediction. Not financial advice."
     for t in (texts.NOTICE_USE_SCAN, texts.PIN_BASIC, texts.PIN_PREMIUM, texts.DESC_SCORE, texts.NO_FLAGS,
               texts.NOTE_TRADES, texts.NOTE_WALLETS, texts.STATS_DESC, texts.VERIFY_MESSAGE,
-              texts.milestone_reply(2, 1e-5, 2e-5), texts.drop_reply(1e-5, 4e-6), texts.day_reply(0.5, 1.2)):
+              texts.milestone_reply(2, 1e-5, 2e-5), texts.drop_reply(1e-5, 4e-6), texts.day_reply(0.5, 1.2),
+              texts.milestone_reply(2, 1e-5, 2e-5, 9e3), texts.drop_reply(1e-5, 4e-6, 9e3)):
         assert not [w for w in texts.BANNED_WORDS if w in t.lower()], t
     assert texts.NOTICE_USE_SCAN == "Please post coin addresses in #coin-scan"
     assert "No proven callouts yet" in texts.PIN_PREMIUM and "not predictions" in texts.PIN_BASIC.lower()
@@ -32,8 +33,13 @@ def test_hostile_names_cleaned():
 
 
 def test_replies_read_plainly():
+    # market cap, not price (owner, 16 Oct): MC at the post x the price change since
+    assert texts.milestone_reply(5, 0.00001, 0.00005, 12_000) == \
+        "\U0001f680 **5x** since this post: MC $12.0K → $60.0K. Not financial advice."
+    assert texts.drop_reply(0.00001418, 0.00000701, 12_000) == "\U0001f4c9 **Down 50%** since this post: MC $12.0K → $5.9K."
+    # no MC recorded (missing from DexScreener): prices, as before
     assert texts.milestone_reply(5, 0.00001, 0.00005).startswith("\U0001f680 **5x** since this post: $0.00001000")
-    assert "Down 50%" in texts.drop_reply(1.0, 0.5)
+    assert "$1.00 → $0.50" in texts.drop_reply(1.0, 0.5) and "$1.00 → $0.50" in texts.drop_reply(1.0, 0.5, 0)
     assert "24 h result: -50%" in texts.day_reply(0.5, 1.2) and "+20%" in texts.day_reply(0.5, 1.2)
 
 

@@ -109,12 +109,21 @@ def _bullets(lines, empty):
     return _cap("\n".join(f"• {x}" for x in lines)) if lines else empty
 
 
-def milestone_reply(m, ref, px):
-    return f"\U0001f680 **{m}x** since this post: {price(ref)} → {price(px)}. Not financial advice."
+def _then_now(ref, px, ref_mc):
+    """Market cap at the post -> now (owner, 16 Oct: MC, not price). The supply is fixed, so MC moves exactly with
+    price: now = MC at the post x the price change. No MC recorded at the post: prices, as before."""
+    mc, ref, px = _num(ref_mc), _num(ref), _num(px)
+    if mc and mc > 0 and ref and px is not None:
+        return f"MC {money(mc)} → {money(mc * px / ref)}"
+    return f"{price(ref)} → {price(px)}"
 
 
-def drop_reply(ref, px):
-    return f"\U0001f4c9 **Down 50%** since this post: {price(ref)} → {price(px)}."
+def milestone_reply(m, ref, px, ref_mc=None):
+    return f"\U0001f680 **{m}x** since this post: {_then_now(ref, px, ref_mc)}. Not financial advice."
+
+
+def drop_reply(ref, px, ref_mc=None):
+    return f"\U0001f4c9 **Down 50%** since this post: {_then_now(ref, px, ref_mc)}."
 
 
 def day_reply(last, best, fresh=True, late=False):
