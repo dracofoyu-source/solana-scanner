@@ -55,7 +55,8 @@ PRIO = {"grade1m": 0, "grade5m": 0, "trades": 1, "audit": 3}   # grading must ne
 # brand-new pump.fun coins/hour tweeted while <= 10 min old. Recorded only ("xcalls" day files); clues after 24 Oct.
 XFEED_URL = "https://gmgn.ai/vas/api/v1/twitter/messages"
 XFEED_EVERY_S = 15
-XFEED_BACKOFF_S = 120             # after a refusal or an error: wait this long before asking again
+XFEED_BACKOFF_S = 120             # after a refusal (403/429): wait this long before asking again
+XFEED_RETRY_S = 30                # after any other error (timeout, network, odd answer)
 XFEED_USER_TAGS = ("kol", "trader", "master", "politics", "media", "companies", "founder", "exchange", "celebrity",
                    "binance_square", "instagram", "exchange_listing", "other")
 XFEED_TW_TYPES = ("tweet", "quote", "reply", "repost", "pin", "photo", "name", "handle", "description", "banner")

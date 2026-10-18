@@ -251,7 +251,7 @@ class Tracker:
             # stop writers first, then flush + close
             for t in (self.feed, self.snapshotter, self.xfeed, self.worker, self.api):
                 t.stop.set()
-            for t in (self.snapshotter, self.xfeed, self.worker, self.api):
+            for t in (self.snapshotter, self.worker, self.api):   # not xfeed: a request in flight may take 15 s
                 if t.is_alive():
                     t.join(timeout=10)
             if self.live:
