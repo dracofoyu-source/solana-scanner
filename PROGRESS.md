@@ -1,6 +1,8 @@
 # Solana runner scanner — progress (resume from here)
 
 ## >>> RESUME HERE <<<  (updated 17 Oct 2026 06:45 EDT: stage 3 steps 4-10 LIVE + review fixes; earlier notes below)
+**17 Oct ~20:50: Helius free account (owner):** key saved by the owner in secrets/helius_key.txt (gitignored); a
+getHealth check works. Plan: 2-3 day live-feed test after the 24 Oct lab test, only if a 2/5-min trade idea is close.
 **17 Oct 13:02: Running now fix LIVE** (merge dfb8f44 of daeff14, made by a separate session; owner: "Yes, restart now"): the list's on-demand DexScreener calls get their own allowance (config DEX_LIST_PER_MIN 3, burst 2) in the same bucket, so a busy snapshotter can't starve it; status line shows running={ok, failed}. Tracker restarted 13:02 (pid 10500), live on in 25 s; right after the restart the list refreshed every minute (22-27 s old).
 **17 Oct ~12:40: extension 0.4.2 (8f3eda9), owner asked "change from pump.fun to terminal and gmgn to fomo":** the
 pop-up's coin buttons are Terminal (trade.padre.gg/trade/solana/<mint>) and Fomo (fomo.family/tokens/solana/<mint>),
