@@ -294,6 +294,27 @@ def test_sleep_jump_records_gap():
     t.store.close()
 
 
+def test_the_x_feed_is_wired_in_and_revived_with_its_memory():
+    import requests
+
+    class Offline:                                        # tests never reach GMGN
+        headers = {}
+        def get(self, *a, **k): raise requests.ConnectionError("offline in tests")
+    d, t = mk(1000.0, xfeed_session=Offline())
+    assert "x={'polls': 0, 'saved': 0" in t.status_line()
+    t.xfeed.seen["already-saved"] = None
+    t.xfeed.stats["saved"] = 7
+    t.start_thread("xfeed")
+    old = t.xfeed
+    old.stop.set(); old.join(5)
+    t.check_threads()
+    assert t.xfeed is not old and t.xfeed.is_alive() and t.revived["xfeed"] == 1
+    assert t.xfeed.stats is old.stats and t.xfeed.stats["saved"] == 7 and "already-saved" in t.xfeed.seen
+    assert isinstance(t.xfeed.session, Offline)
+    t.xfeed.stop.set(); t.xfeed.join(5)
+    t.store.close()
+
+
 def test_dead_thread_is_revived():
     d, t = mk(1000.0)
     t.start_thread("worker")

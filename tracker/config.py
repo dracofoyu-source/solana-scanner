@@ -48,5 +48,17 @@ FLUSH_S = 20
 MIN_FREE_GB = 5
 AUDIT_EVERY_DAYS, AUDIT_N = 7, 200
 PRIO = {"grade1m": 0, "grade5m": 0, "trades": 1, "audit": 3}   # grading must never starve behind trades
+# GMGN's X tracker (owner 17 Oct: "integrate X calls into the coin tracker"): tweets that mention a coin, from GMGN's
+# own public feed (no sign-in; it refuses Python's default identity, so it gets a browser one, like Candle's holder
+# map).
+# 1-hour test 17 Oct: ~5 coin tweets/min, 0 missed pages at one call per 15 s, tweets seen ~8 s after posting, ~8
+# brand-new pump.fun coins/hour tweeted while <= 10 min old. Recorded only ("xcalls" day files); clues after 24 Oct.
+XFEED_URL = "https://gmgn.ai/vas/api/v1/twitter/messages"
+XFEED_EVERY_S = 15
+XFEED_BACKOFF_S = 120             # after a refusal or an error: wait this long before asking again
+XFEED_USER_TAGS = ("kol", "trader", "master", "politics", "media", "companies", "founder", "exchange", "celebrity",
+                   "binance_square", "instagram", "exchange_listing", "other")
+XFEED_TW_TYPES = ("tweet", "quote", "reply", "repost", "pin", "photo", "name", "handle", "description", "banner")
+
 API_PORT = 8790                   # read-only local service for the browser extension (127.0.0.1 only)
 API_RETRY_S = 60                  # if the port is taken, try again this often (the tracker keeps recording)

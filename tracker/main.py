@@ -20,6 +20,7 @@ from tracker.http import Http
 from tracker.jobs import Job, JobQueue, Worker
 from tracker.limiter import TokenBucket
 from tracker.snapshots import Snapshotter
+from tracker.xfeed import XFeed
 from tracker.store import Store
 from tracker.trades import trade_job
 
@@ -33,7 +34,7 @@ def log(msg):
 
 class Tracker:
     def __init__(self, data_dir=DATA_DIR, clock=time.time, http=None, start_threads=True, disk_free_gb=None,
-                 api_port=API_PORT, live=False):
+                 api_port=API_PORT, live=False, xfeed_session=None):
         self.dir = Path(data_dir)
         self.clock = clock
         self.store = Store(self.dir, clock=clock, disk_free_gb=disk_free_gb)
@@ -46,6 +47,9 @@ class Tracker:
         self.queue = JobQueue(clock=clock)
         self.feed = Feed(self.store, log=log)
         self.snapshotter = Snapshotter(self.store, self.dex_http, log=log)
+        # GMGN's X tracker: tweets that name a coin, recorded for later clues (owner 17 Oct); its own session
+        self.xfeed_session = xfeed_session
+        self.xfeed = XFeed(self.store, session=xfeed_session, log=log, data_dir=self.dir)
         self.worker = Worker(self.queue, log=log)
         self.api_port = api_port
         # the running list's DexScreener calls use the same bucket (a 429 pauses both) but only its on-demand
@@ -184,6 +188,10 @@ class Tracker:
             new = Worker(self.queue, log=log)
             new.done, new.crashed = old.done, old.crashed       # keep the counters across the restart
             return new
+        if name == "xfeed":
+            new = XFeed(self.store, session=self.xfeed_session, log=log)
+            new.stats, new.seen = old.stats, old.seen           # same counters, and no tweet saved twice
+            return new
         new = Feed(self.store, log=log) if name == "feed" else Snapshotter(self.store, self.dex_http, log=log)
         new.stats = old.stats
         return new
@@ -210,7 +218,8 @@ class Tracker:
         revived += f" api={'up' if self.api.stats['up'] else 'down'} running={self.running.stats}"
         live = f" live={self.live.status_text(self.clock())}" if self.live else \
             (f" live=off: {self.live_off}" if self.live_off else "")
-        line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} pump={dict(pump)}{revived} "
+        line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} x={self.xfeed.stats} "
+                f"pump={dict(pump)}{revived} "
                 f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
                 f"{grades} free_gb={free:.1f}{live}")
         return line + ("" if self.store.disk_ok() else " LOW DISK -- trades/candles paused")
@@ -239,9 +248,10 @@ class Tracker:
             except Exception as e:  # noqa: BLE001
                 self._drop_live(f"{type(e).__name__}: {str(e)[:200]}")
         if (self.dir / "STOP").exists():
-            for t in (self.feed, self.snapshotter, self.worker, self.api):  # stop writers first, then flush + close
+            # stop writers first, then flush + close
+            for t in (self.feed, self.snapshotter, self.xfeed, self.worker, self.api):
                 t.stop.set()
-            for t in (self.snapshotter, self.worker, self.api):
+            for t in (self.snapshotter, self.xfeed, self.worker, self.api):
                 if t.is_alive():
                     t.join(timeout=10)
             if self.live:
@@ -260,7 +270,7 @@ class Tracker:
         log(f"tracker start pid={os.getpid()} data={self.dir} requeued={requeued} retired={self.retired}")
         (self.dir / "tracker.pid").write_text(str(os.getpid()))
         if self.start_threads:
-            for name in ("feed", "snapshotter", "worker", "api"):
+            for name in ("feed", "snapshotter", "xfeed", "worker", "api"):
                 self.start_thread(name)
         self.start_live()
         while not self.tick(self.clock()):
