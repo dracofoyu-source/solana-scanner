@@ -8,3 +8,4 @@ __pycache__/
 spike/pause_trades
 discord_bot/secrets/
 discord_bot/config.json
+/secrets/
