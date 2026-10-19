@@ -1,5 +1,8 @@
 # Starts the Solana runner tracker hidden in the background (watch-only: it never trades).
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+# The owner's Candle runs on the server since 19 Oct 2026: a MOVED_TO_SERVER file in this folder stops this laptop
+# copy from starting again (two bots, two tunnels, double Discord posts). Delete that file only to move back.
+if (Test-Path (Join-Path $root 'MOVED_TO_SERVER')) { Write-Host "Candle runs on the server now (MOVED_TO_SERVER) -- nothing started here."; exit 0 }
 $data = if ($env:TRACKER_DATA) { $env:TRACKER_DATA } else { Join-Path $root "data\v1" }
 New-Item -ItemType Directory -Force $data | Out-Null
 

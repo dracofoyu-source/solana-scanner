@@ -2,6 +2,9 @@
 # Dry run first:  powershell -ExecutionPolicy Bypass -File start_discord.ps1 -TestChannel
 param([switch]$TestChannel)
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+# The owner's Candle runs on the server since 19 Oct 2026: a MOVED_TO_SERVER file in this folder stops this laptop
+# copy from starting again (two bots, two tunnels, double Discord posts). Delete that file only to move back.
+if (Test-Path (Join-Path $root 'MOVED_TO_SERVER')) { Write-Host "Candle runs on the server now (MOVED_TO_SERVER) -- nothing started here."; exit 0 }
 $data = Join-Path $root "data\discord"
 New-Item -ItemType Directory -Force $data | Out-Null
 
