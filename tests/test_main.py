@@ -315,6 +315,56 @@ def test_the_x_feed_is_wired_in_and_revived_with_its_memory():
     t.store.close()
 
 
+def test_the_smart_money_and_telegram_feeds_are_wired_in_and_revived_with_their_memory():
+    import requests
+
+    class Offline:                                        # tests never reach GMGN
+        def __init__(self): self.headers = {}
+        def get(self, *a, **k): raise requests.ConnectionError("offline in tests")
+    d, t = mk(1000.0, smart_session=Offline(), tg_session=Offline())
+    line = t.status_line()
+    assert "smart={'polls': 0, 'saved': 0" in line and "tg={'polls': 0, 'saved': 0" in line
+    old = {}
+    for name, kind in (("smartfeed", "smartbuys"), ("tgfeed", "tgcalls")):
+        feed = old[name] = getattr(t, name)
+        assert feed.KIND == kind and feed.name == name
+        feed.seen["already-saved"] = None
+        feed.stats["saved"] = 7
+        t.start_thread(name)
+        feed.stop.set(); feed.join(5)
+    t.check_threads()
+    for name, feed in old.items():
+        new = getattr(t, name)
+        assert new is not feed and new.is_alive() and t.revived[name] == 1 and type(new) is type(feed)
+        assert new.stats is feed.stats and new.stats["saved"] == 7 and "already-saved" in new.seen
+        assert new.session is t.gmgn_sessions[name] and isinstance(new.session, Offline)
+        new.stop.set(); new.join(5)
+    t.store.close()
+
+
+def test_gmgn_feeds_read_back_what_was_saved_before_a_restart():
+    now = time.time()                                    # the feeds read back by the PC's clock, like xfeed
+    d, t = mk(now)
+    t.store.append("smartbuys", {"mint": "M", "tx": "tx1", "wallet": "W", "side": "buy", "tokens": 2.5}, now)
+    t.store.append("tgcalls", {"mint": "M", "channel_id": -1, "msg_id": 5}, now)
+    t.store.close()
+    t2 = Tracker(data_dir=pathlib.Path(d.name), clock=lambda: now + 60, http=NoHttp(), start_threads=False, api_port=0)
+    assert "tx1|W|buy|M|2.5" in t2.smartfeed.seen and "-1:5" in t2.tgfeed.seen
+    t2.store.close()
+
+
+def test_stop_file_stops_the_gmgn_feeds_without_waiting_on_them():
+    d, t = mk(1000.0)
+
+    def no_join(*a, **k):
+        raise AssertionError("a request in flight may take 15 s: never wait on it")
+    for name in ("xfeed", "smartfeed", "tgfeed"):
+        getattr(t, name).join = no_join
+    (pathlib.Path(d.name) / "STOP").write_text("")
+    assert t.tick(1000.0) is True
+    assert t.xfeed.stop.is_set() and t.smartfeed.stop.is_set() and t.tgfeed.stop.is_set()
+
+
 def test_dead_thread_is_revived():
     d, t = mk(1000.0)
     t.start_thread("worker")

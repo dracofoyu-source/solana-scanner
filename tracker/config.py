@@ -60,6 +60,19 @@ XFEED_RETRY_S = 30                # after any other error (timeout, network, odd
 XFEED_USER_TAGS = ("kol", "trader", "master", "politics", "media", "companies", "founder", "exchange", "celebrity",
                    "binance_square", "instagram", "exchange_listing", "other")
 XFEED_TW_TYPES = ("tweet", "quote", "reply", "repost", "pin", "photo", "name", "handle", "description", "banner")
+# Two more GMGN public lists (owner 17 Oct: record both so later lab rounds can test them as clues). Recorded only.
+# Smart-money trades ("smartbuys" day files). Measured 18 Oct: a page of 100 covers ~1.5-2 min (~50-85 trades/min),
+# so one call per 15 s keeps a wide margin. It refuses a request without GMGN's Referer (xfeed's identity has it).
+SMART_URL = "https://gmgn.ai/api/v1/smartmoney_cards/trades/sol"
+SMART_EVERY_S = 15
+SMART_BACKOFF_S = 120             # after a refusal (403/429)
+SMART_RETRY_S = 30                # after any other error
+# Telegram calls ("tgcalls" day files). Measured 18 Oct: a page (asks 30, gets 20) covers ~16 min (~1 call/min), so
+# half of that is far above the 60 s cap: one call a minute.
+TG_URL = "https://gmgn.ai/vas/api/v1/tg/messages"
+TG_EVERY_S = 60
+TG_BACKOFF_S = 120                # after a refusal (403/429)
+TG_RETRY_S = 60                   # after any other error (never sooner than the normal pace)
 
 API_PORT = 8790                   # read-only local service for the browser extension (127.0.0.1 only)
 API_RETRY_S = 60                  # if the port is taken, try again this often (the tracker keeps recording)

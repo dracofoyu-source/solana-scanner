@@ -19,13 +19,16 @@ from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job, is_
 from tracker.http import Http
 from tracker.jobs import Job, JobQueue, Worker
 from tracker.limiter import TokenBucket
+from tracker.smartfeed import SmartFeed
 from tracker.snapshots import Snapshotter
-from tracker.xfeed import XFeed
 from tracker.store import Store
+from tracker.tgfeed import TgFeed
 from tracker.trades import trade_job
+from tracker.xfeed import XFeed
 
 PUMP_HOST, DEX_HOST = "swap-api.pump.fun", "api.dexscreener.com"
 PUMP_KINDS = ("grade1m", "trades", "grade5m")
+GMGN_FEEDS = {"xfeed": XFeed, "smartfeed": SmartFeed, "tgfeed": TgFeed}   # recorders of GMGN's public lists
 
 
 def log(msg):
@@ -34,7 +37,7 @@ def log(msg):
 
 class Tracker:
     def __init__(self, data_dir=DATA_DIR, clock=time.time, http=None, start_threads=True, disk_free_gb=None,
-                 api_port=API_PORT, live=False, xfeed_session=None):
+                 api_port=API_PORT, live=False, xfeed_session=None, smart_session=None, tg_session=None):
         self.dir = Path(data_dir)
         self.clock = clock
         self.store = Store(self.dir, clock=clock, disk_free_gb=disk_free_gb)
@@ -47,9 +50,12 @@ class Tracker:
         self.queue = JobQueue(clock=clock)
         self.feed = Feed(self.store, log=log)
         self.snapshotter = Snapshotter(self.store, self.dex_http, log=log)
-        # GMGN's X tracker: tweets that name a coin, recorded for later clues (owner 17 Oct); its own session
-        self.xfeed_session = xfeed_session
+        # GMGN's public lists, recorded for later clues (owner 17 Oct): X tweets that name a coin, smart-money trades,
+        # Telegram calls. Each has its own session.
+        self.gmgn_sessions = {"xfeed": xfeed_session, "smartfeed": smart_session, "tgfeed": tg_session}
         self.xfeed = XFeed(self.store, session=xfeed_session, log=log, data_dir=self.dir)
+        self.smartfeed = SmartFeed(self.store, session=smart_session, log=log, data_dir=self.dir)
+        self.tgfeed = TgFeed(self.store, session=tg_session, log=log, data_dir=self.dir)
         self.worker = Worker(self.queue, log=log)
         self.api_port = api_port
         # the running list's DexScreener calls use the same bucket (a 429 pauses both) but only its on-demand
@@ -188,9 +194,9 @@ class Tracker:
             new = Worker(self.queue, log=log)
             new.done, new.crashed = old.done, old.crashed       # keep the counters across the restart
             return new
-        if name == "xfeed":
-            new = XFeed(self.store, session=self.xfeed_session, log=log)
-            new.stats, new.seen = old.stats, old.seen           # same counters, and no tweet saved twice
+        if name in GMGN_FEEDS:
+            new = GMGN_FEEDS[name](self.store, session=self.gmgn_sessions[name], log=log)
+            new.stats, new.seen = old.stats, old.seen           # same counters, and nothing saved twice
             return new
         new = Feed(self.store, log=log) if name == "feed" else Snapshotter(self.store, self.dex_http, log=log)
         new.stats = old.stats
@@ -219,7 +225,7 @@ class Tracker:
         live = f" live={self.live.status_text(self.clock())}" if self.live else \
             (f" live=off: {self.live_off}" if self.live_off else "")
         line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} x={self.xfeed.stats} "
-                f"pump={dict(pump)}{revived} "
+                f"smart={self.smartfeed.stats} tg={self.tgfeed.stats} pump={dict(pump)}{revived} "
                 f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
                 f"{grades} free_gb={free:.1f}{live}")
         return line + ("" if self.store.disk_ok() else " LOW DISK -- trades/candles paused")
@@ -249,9 +255,9 @@ class Tracker:
                 self._drop_live(f"{type(e).__name__}: {str(e)[:200]}")
         if (self.dir / "STOP").exists():
             # stop writers first, then flush + close
-            for t in (self.feed, self.snapshotter, self.xfeed, self.worker, self.api):
+            for t in (self.feed, self.snapshotter, self.xfeed, self.smartfeed, self.tgfeed, self.worker, self.api):
                 t.stop.set()
-            for t in (self.snapshotter, self.worker, self.api):   # not xfeed: a request in flight may take 15 s
+            for t in (self.snapshotter, self.worker, self.api):   # not GMGN's: a request in flight may take 15 s
                 if t.is_alive():
                     t.join(timeout=10)
             if self.live:
@@ -270,7 +276,7 @@ class Tracker:
         log(f"tracker start pid={os.getpid()} data={self.dir} requeued={requeued} retired={self.retired}")
         (self.dir / "tracker.pid").write_text(str(os.getpid()))
         if self.start_threads:
-            for name in ("feed", "snapshotter", "xfeed", "worker", "api"):
+            for name in ("feed", "snapshotter", "xfeed", "smartfeed", "tgfeed", "worker", "api"):
                 self.start_thread(name)
         self.start_live()
         while not self.tick(self.clock()):
