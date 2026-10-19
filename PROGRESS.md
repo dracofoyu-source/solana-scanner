@@ -1,6 +1,13 @@
 # Solana runner scanner — progress (resume from here)
 
 ## >>> RESUME HERE <<<  (updated 17 Oct 2026 06:45 EDT: stage 3 steps 4-10 LIVE + review fixes; earlier notes below)
+**18 Oct: GMGN feeds built on branch gmgn-feeds (recording only; not merged yet):**
+tracker/smartfeed.py (smart-money trades every 15 s -> "smartbuys" day files) + tracker/tgfeed.py (Telegram calls
+every 60 s -> "tgcalls"). Data notes for the clue work after 24 Oct: smartbuys `quote` is GMGN's raw quote_amount in
+a token the answer does not name -- SOL in only ~88-91% of single-leg rows on 18 Oct (a USD stablecoin or other
+tokens otherwise; one row: 133,816 for $155) -- so never read it as SOL, even when legs == 1: use `usd` for size. One
+swap can be 2-3 rows (`legs`). tgcalls `mcap` is saved as given (unit unknown). A restart re-reads today's whole
+smartbuys file (~1.5 s late in the UTC day), plus yesterday's only in the first hour after 00:00 UTC.
 **17 Oct 22:39: X feed LIVE (ac2bf06, owner: "integrate X calls into the coin tracker" -> "Yes, build it"):** tracker/xfeed.py records GMGN's public X-tracker feed (tweets naming a Solana coin; no sign-in; browser UA like Candle's holder map) every 15 s into data/v1/xcalls day files: who, followers, tags, tweet time `ts`, `seen` (when the tracker got it -- live clues may only use seen <= T), the coin, reply/quote targets; blind windows -> gaps table (reason xfeed); status line `x={...}`. 1-hour test: ~5 coin tweets/min, ~8 s lag, ~8 brand-new pump.fun coins/hour tweeted at <= 10 min old. Clue code untouched (24 Oct test unaffected). NEXT (after 24 Oct): X clues (accounts/KOLs/max followers that tweeted the coin by T, seen-time based) + idea H14 in the lab, tested on >= 7 days of xcalls (~25 Oct onward) -> early-Nov round.
 **17 Oct ~20:50: Helius free account (owner):** key saved by the owner in secrets/helius_key.txt (gitignored); a
 getHealth check works. Plan: 2-3 day live-feed test after the 24 Oct lab test, only if a 2/5-min trade idea is close.

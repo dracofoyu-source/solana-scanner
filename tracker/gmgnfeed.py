@@ -4,8 +4,8 @@ One request every EVERY_S to a public GMGN list (no sign-in, a browser identity)
 the KIND day files, with `seen` = when the answer arrived (a live clue may only use what was seen by then). When the
 recorder may have missed some -- GMGN didn't answer, or a page came back with only new items -- the window goes into
 the tracker's gaps table (reason REASON). A refusal (403/429) waits BACKOFF_S, other errors RETRY_S, logged once per
-streak. After a restart it reads back recent lines (PRIME_S), so an item is saved once. Never trades; never stalls the
-rest of the recording. xfeed.py stays as it is (its own copy of this pattern).
+streak. After a restart it reads back the whole UTC day files of now and now - PRIME_S, so an item is saved once.
+Never trades; never stalls the rest of the recording. xfeed.py stays as it is (its own copy of this pattern).
 """
 import collections
 import threading
@@ -23,7 +23,7 @@ class GmgnFeed(threading.Thread):
     PARAMS = ()
     EVERY_S, BACKOFF_S, RETRY_S = 15, 120, 30
     SEEN_MAX = 5000                     # item keys remembered (oldest forgotten first)
-    PRIME_S = 86400                     # a restart reads back the day files of now and now - PRIME_S (UTC days)
+    PRIME_S = 86400                     # a restart reads back the whole day files of now and now - PRIME_S (UTC days)
 
     # each recorder says how to name an item, when it happened and what to save
     @staticmethod

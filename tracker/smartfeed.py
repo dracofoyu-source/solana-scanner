@@ -6,8 +6,10 @@ the trade's time and when the tracker SAW it. Nothing is scored here. Blind wind
 
 One swap can come as several rows (USD -> SOL -> PUMP -> coin, same transaction, wallet and side): each leg is its own
 line (the key includes the coin and amount), and `legs` says how many the answer had (half the trades on 18 Oct had
-2). `sol` is the quote amount: SOL in a plain trade, but when legs > 1 it can be another leg's token (or USDC) -- use
-`usd` there.
+2). `quote` is the answer's raw quote_amount, in a token the answer does not name (it has no quote address): SOL in
+~88-91% of single-leg rows on 18 Oct, a USD stablecoin or some other token otherwise (one row: 133,816 of it for
+$155), and often another leg's token when legs > 1. Never read it as SOL, even when legs == 1: use `usd` for size
+(usd / quote close to that day's SOL price is how a later check could pick out the SOL rows).
 """
 from tracker.config import SMART_BACKOFF_S, SMART_EVERY_S, SMART_RETRY_S, SMART_URL
 from tracker.gmgnfeed import GmgnFeed
@@ -47,7 +49,8 @@ def row_of(x, seen, page=()):
     legs = sum(1 for y in page if isinstance(y, dict) and _leg(y) == _leg(x)) or 1
     oc = x.get("is_open_or_close")
     return {"mint": _s(x["base_address"]), "ts": ts_of(x), "seen": seen, "side": _s(x.get("side")),
-            "usd": _num(x.get("amount_usd")), "sol": _num(x.get("quote_amount")), "tokens": _num(x.get("base_amount")),
+            "usd": _num(x.get("amount_usd")), "quote": _num(x.get("quote_amount")),   # not SOL: see the top note
+            "tokens": _num(x.get("base_amount")),
             "price_usd": _num(x.get("price_usd")), "wallet": _s(x.get("maker")), "tags": [_s(t) for t in tags],
             "launchpad": _s(tok.get("launchpad")), "open_close": oc if isinstance(oc, int) else None,
             "legs": legs, "tx": _s(x.get("transaction_hash"))}
@@ -56,7 +59,9 @@ def row_of(x, seen, page=()):
 class SmartFeed(GmgnFeed):
     NAME, KIND, REASON, URL, PARAMS = "smartfeed", "smartbuys", "smart", SMART_URL, PARAMS
     EVERY_S, BACKOFF_S, RETRY_S = SMART_EVERY_S, SMART_BACKOFF_S, SMART_RETRY_S
-    PRIME_S = 3600                     # ~80 trades a minute: the last hour is plenty (a page covers ~2 min)
+    # A restart reads today's whole UTC day file (up to ~100k rows, ~1.5 s), plus yesterday's only in the first hour
+    # after 00:00 UTC; the default (a day) would read two whole files. Only the newest SEEN_MAX keys stay remembered.
+    PRIME_S = 3600
     key, saved_key, when = staticmethod(key_of), staticmethod(saved_key_of), staticmethod(ts_of)
 
     def row(self, x, seen, page):

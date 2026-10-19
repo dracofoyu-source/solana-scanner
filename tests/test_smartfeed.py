@@ -45,14 +45,22 @@ def gaps(store):
 
 def test_row_of_keeps_the_trade():
     r = row_of(trade(1), T)
-    assert r == {"mint": MINT, "ts": T - 9, "seen": T, "side": "buy", "usd": 120.5, "sol": 1.15, "tokens": 2500000.0,
-                 "price_usd": 4.82e-5, "wallet": "W1", "tags": ["smart_degen", "axiom"], "launchpad": "pump",
-                 "open_close": 1, "legs": 1, "tx": "tx1"}
+    assert r == {"mint": MINT, "ts": T - 9, "seen": T, "side": "buy", "usd": 120.5, "quote": 1.15,
+                 "tokens": 2500000.0, "price_usd": 4.82e-5, "wallet": "W1", "tags": ["smart_degen", "axiom"],
+                 "launchpad": "pump", "open_close": 1, "legs": 1, "tx": "tx1"}
     assert row_of(trade(2, base_address=""), T) is None
     odd = row_of(trade(3, timestamp="soon", maker_info=None, base_token="x", amount_usd=None, is_open_or_close="1"), T)
     assert odd["ts"] is None and odd["tags"] == [] and odd["launchpad"] is None and odd["usd"] is None
     assert odd["open_close"] is None
     assert row_of(trade(4, maker_info={"tags": "smart"}), T)["tags"] == []
+
+
+def test_the_quote_is_saved_raw_never_as_a_sol_amount():
+    # 18 Oct: ~1 in 10 single-leg trades was not quoted in SOL, and the answer doesn't say which token it was
+    usdc = row_of(trade(1, amount_usd=155.0, quote_amount=155.0), T)
+    other = row_of(trade(2, amount_usd=155.0, quote_amount=133816.0), T)
+    assert usdc["legs"] == other["legs"] == 1 and "sol" not in usdc and "sol" not in other
+    assert (usdc["quote"], usdc["usd"]) == (155.0, 155.0) and (other["quote"], other["usd"]) == (133816.0, 155.0)
 
 
 def test_one_swap_in_several_legs_keeps_every_leg_and_counts_them():
@@ -163,7 +171,7 @@ def test_a_restart_never_saves_a_trade_twice():
     assert sorted(r["tx"] for r in saved(d, store)) == ["tx1", "tx2", "tx3"] and again.stats["saved"] == 1
 
 
-def test_a_restart_reads_back_only_the_last_hour_of_days():
+def test_a_restart_reads_todays_file_and_yesterdays_only_in_the_first_hour_after_midnight_utc():
     d, store, logs, x = mk()
     seen_days = []
     import tracker.gmgnfeed as gf

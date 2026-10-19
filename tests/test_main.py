@@ -354,15 +354,24 @@ def test_gmgn_feeds_read_back_what_was_saved_before_a_restart():
 
 
 def test_stop_file_stops_the_gmgn_feeds_without_waiting_on_them():
-    d, t = mk(1000.0)
+    import requests
+    import threading
 
-    def no_join(*a, **k):
-        raise AssertionError("a request in flight may take 15 s: never wait on it")
-    for name in ("xfeed", "smartfeed", "tgfeed"):
-        getattr(t, name).join = no_join
+    class Offline:                                        # tests never reach GMGN
+        def __init__(self): self.headers = {}
+        def get(self, *a, **k): raise requests.ConnectionError("offline in tests")
+    d, t = mk(1000.0, xfeed_session=Offline(), smart_session=Offline(), tg_session=Offline())
+    names, joined = ("xfeed", "smartfeed", "tgfeed"), []
+    for name in names:
+        t.start_thread(name)                              # really running, so a join on them would be reached
+        getattr(t, name).join = lambda *a, n=name, **k: joined.append(n)   # a request in flight may take 15 s
+    assert all(getattr(t, n).is_alive() for n in names)
     (pathlib.Path(d.name) / "STOP").write_text("")
     assert t.tick(1000.0) is True
-    assert t.xfeed.stop.is_set() and t.smartfeed.stop.is_set() and t.tgfeed.stop.is_set()
+    assert joined == [] and all(getattr(t, n).stop.is_set() for n in names)
+    for name in names:                                    # told to stop, each one ends on its own
+        threading.Thread.join(getattr(t, name), 5)
+        assert not getattr(t, name).is_alive()
 
 
 def test_dead_thread_is_revived():
