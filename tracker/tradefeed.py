@@ -4,9 +4,11 @@ Every new pump.fun coin the tracker records is streamed for its first 10 minutes
 (logsSubscribe {"mentions": [mint]}, one subscription per coin, commitment "confirmed"). pump.fun's TradeEvent is
 decoded from each transaction's "Program data:" log line into the same row as the tracker's downloads
 [ts, wallet, side, sol, tokens, price_sol, program, slot_key] and saved in this collector's OWN folder
-(data/helius-test/livetrades/<day>.jsonl.gz), with the minutes each coin was really streamed (windows/<day>.jsonl.gz),
-so tools/helius_compare.py can check it against the tracker's 10-minute pump.fun downloads (the 2-3 day side-by-side
-test of research/live-trade-feed.md). Reads tracker.db read-only; never trades; needs no tracker restart.
+(data/helius-test/livetrades/<day>.jsonl.gz), with the minutes each coin was really streamed (windows/<day>.jsonl.gz)
+and the stretches when a connection was dead (gaps/<day>.jsonl.gz: from its last sign of life to the moment the loss
+was noticed, a PC sleep included), so tools/helius_compare.py can check it against the tracker's 10-minute pump.fun
+downloads (the 2-3 day side-by-side test of research/live-trade-feed.md). Reads tracker.db read-only; never trades;
+needs no tracker restart.
 
     python -m tracker.tradefeed check            one getHealth call (1 credit): does the key work?
     python -m tracker.tradefeed run --hours 48   collect for 48 hours; stop early with Ctrl+C or a file
@@ -53,6 +55,7 @@ STATS_EVERY_S = 60         # a counters line in stats.jsonl, usage.json saved, t
 STATUS_EVERY_S = 600       # a plain-words status line on screen
 LOCK_FRESH_S = 180         # a RUNNING file touched this recently = another collector is running
 RECENT_MAX = 20000         # (mint, signature) pairs remembered so a repeated message is saved once
+FROZEN_S = 15              # the clock jumped this much between two loop readings: the PC slept (or the process froze)
 
 
 def log(msg):
@@ -263,6 +266,7 @@ class Conn:
         self.backoff = HELIUS_BACKOFF_S[0]
         self.pong = None                    # the last ping's answer (a threading.Event)
         self.last_ping = 0.0
+        self.alive_at = 0.0                 # last sign of life: opened, a message read, or an answered ping's time
 
 
 class Collector:
@@ -290,6 +294,7 @@ class Collector:
         self.stopped = None
         self.last_poll = self.last_flush = self.last_stats = 0.0
         self.last_status = self.start
+        self.last_now = None                # the loop's last clock reading (a big jump = the PC slept)
 
     def say(self, msg):
         self._log(scrub(msg, self.key))
@@ -310,13 +315,31 @@ class Collector:
         return self.stopped
 
     def step(self):
-        now = self.clock()
+        now = self._now()                               # first: a wake-up must not end windows at the wake-up time
         self._housekeeping(now)
         if self.stopped is not None:
             return
         self._connect_due(now)
         self._send_requests(now)
         self._receive()
+
+    def _now(self):
+        """The clock. A jump of over FROZEN_S since the last reading means the PC slept (or the process froze):
+        nothing was received meanwhile, so every open connection is let go as of the last reading."""
+        now = self.clock()
+        prev, self.last_now = self.last_now, now
+        if prev is not None and now - prev > FROZEN_S:
+            self.stats["frozen"] += 1
+            self.say(f"tradefeed: the clock jumped {now - prev:,.0f} s (the PC slept?); reconnecting")
+            for c in self.conns:
+                if c.ws is not None:
+                    self._drop(c, now, f"asleep for {now - prev:,.0f} s", before=prev)
+        return now
+
+    def _waited(self):
+        """The clock after a call that may rightly block for a while (opening or closing a connection): not a freeze."""
+        self.last_now = self.clock()
+        return self.last_now
 
     def _housekeeping(self, now):
         if self.until is not None and now >= self.until:
@@ -362,13 +385,14 @@ class Collector:
         self.want[mint] = created
         self.stats["coins"] += 1
 
-    def _window(self, mint, w, now, end):
+    def _window(self, mint, w, to, end):
         if w["from"] is not None:
-            self.files.append("windows", {"mint": mint, "created": w["created"], "from": w["from"], "to": now,
-                                          "end": end}, now)
+            self.files.append("windows", {"mint": mint, "created": w["created"], "from": w["from"],
+                                          "to": max(to, w["from"]), "end": end}, to)
 
     def _end(self, mint, now, end):
-        """The coin's watch is over (10 minutes, or the stop): its streamed window is saved, its subscription dropped."""
+        """The coin's watch is over (10 minutes, or the stop): its streamed window is saved, its subscription
+        dropped."""
         w = self.watch.pop(mint)
         self.want.pop(mint, None)
         c = w["conn"]
@@ -392,23 +416,37 @@ class Collector:
             try:
                 c.ws = self.connect(HELIUS_WS.format(key=self.key))
             except Exception as e:  # noqa: BLE001 -- refused, offline, timeout: wait and try again
+                now = self._waited()
                 c.next_try = now + c.backoff
                 self.say(f"tradefeed: can't connect ({_err(e, self.key)}); trying again in {c.backoff:.0f}s")
                 c.backoff = min(c.backoff * 2, HELIUS_BACKOFF_S[1])
                 continue
-            c.last_ping, c.pong = now, None
+            now = self._waited()
+            c.last_ping = c.alive_at = now
+            c.pong = None
             self.stats["connects"] += 1
             if self.stats["connects"] > 1:
                 self.say(f"tradefeed: connected again (connection {c.slot + 1})")
 
-    def _drop(self, c, now, why):
-        """A connection died: its coins' windows end here and they wait for a new subscription."""
+    def _alive_at(self, c):
+        """The last time the connection surely worked: opened, a message read, or a ping sent that was answered."""
+        if c.pong is not None and c.pong.is_set():
+            return max(c.alive_at, c.last_ping)
+        return c.alive_at
+
+    def _drop(self, c, now, why, before=None):
+        """A connection died. It may have been dead for a while (a silent link is noticed at the second unanswered
+        ping; a PC sleep only on waking), so its coins' windows end at its last sign of life, not now, and the stretch
+        in between is saved as a gap. The coins wait for a new subscription."""
         self.stats["reconnects"] += 1
         self.say(f"tradefeed: connection {c.slot + 1} lost ({why}); reconnecting in {c.backoff:.0f}s")
+        alive = min(self._alive_at(c), now if before is None else before)
         for sid, mint in c.subs.items():
             w = self.watch.get(mint)
             if w is not None:
-                self._window(mint, w, now, "drop")
+                self._window(mint, w, alive, "drop")
+        self.files.append("gaps", {"from": alive, "to": now, "conn": c.slot + 1, "why": scrub(why, self.key)[:200]},
+                          now)
         for mint, w in self.watch.items():
             if w["conn"] is c:
                 w.update(conn=None, sub=None)
@@ -418,13 +456,16 @@ class Collector:
             c.ws.close()
         except Exception:  # noqa: BLE001
             pass
+        self._waited()                                  # closing a dead link can take a few seconds
         c.ws, c.pending, c.subs, c.count, c.pong = None, {}, {}, 0, None
         c.next_try = now + c.backoff
         c.backoff = min(c.backoff * 2, HELIUS_BACKOFF_S[1])
 
     def _ping(self, c, now):
-        if c.pong is not None and not c.pong.is_set():
-            return self._drop(c, now, "no answer to the last ping")
+        if c.pong is not None:
+            if not c.pong.is_set():
+                return self._drop(c, now, "no answer to the last ping")
+            c.alive_at = max(c.alive_at, c.last_ping)   # the last ping was answered: alive when it was sent
         try:
             c.pong = c.ws.ping()
         except Exception as e:  # noqa: BLE001
@@ -489,16 +530,21 @@ class Collector:
                 try:
                     text = c.ws.recv(timeout=wait if i == 0 else 0)
                 except TimeoutError:
+                    self._now()                         # the PC may have slept while this waited
                     break
                 except Exception as e:  # noqa: BLE001 -- closed, reset: reconnect
-                    self._drop(c, self.clock(), _err(e, self.key))
+                    now = self._now()
+                    if c.ws is not None:                # (not already let go as asleep)
+                        self._drop(c, now, _err(e, self.key))
                     break
-                self.handle(c, text, self.clock())
+                # read just after a sleep: the connection is let go first, so this only counts (bytes, "late")
+                self.handle(c, text, self._now())
                 if self.stopped is not None:
                     return
 
     def handle(self, c, text, now):
         size = len(text.encode("utf-8")) if isinstance(text, str) else len(text)
+        c.alive_at = max(c.alive_at, now)
         self.stats["msgs"] += 1
         self.stats["bytes"] += size
         self.usage.add(now, nbytes=size)

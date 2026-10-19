@@ -86,6 +86,57 @@ def test_repeated_same_size_trades_pair_up_by_time():
     assert hc._same(0, 0) and hc._same(1.0, 1.0009) and not hc._same(1.0, 1.002)
 
 
+def row(ts, n, wallet="W", sol=0.05):
+    return [ts, wallet, "b", sol, 1, 1e-7, "c", n]
+
+
+def test_a_same_size_trade_minutes_away_does_not_hide_a_miss():
+    down = [row(2, 1), row(100, 2), row(160, 3)]          # one bot, one size; t=2 is in the 5-s edge zone
+    live = [(row(2, 1), 3), (row(160, 3), 161)]           # the stream missed t=100
+    c = hc.match_coin(down, live, [(0, 1000)])
+    assert (c["judged"], c["matched"], c["missed"], c["edge_or_gap"], c["extra"]) == (2, 1, 1, 1, 0)
+    # a twin in the edge zone stays with its own downloaded trade, even when a judged one is 2 s away
+    down = [row(4, 1), row(6, 2)]
+    c = hc.match_coin(down, [(row(4, 1), 5)], [(0, 1000)])
+    assert (c["judged"], c["matched"], c["missed"]) == (1, 0, 1)
+    c = hc.match_coin(down, [(row(6, 2), 7)], [(0, 1000)])
+    assert (c["judged"], c["matched"], c["missed"]) == (1, 1, 0)
+    # block times a few seconds apart still pair; further apart is a miss (and the streamed one an extra)
+    c = hc.match_coin([row(100, 1)], [(row(100 + hc.MATCH_S, 1), 111)], [(0, 1000)])
+    assert c["matched"] == 1
+    c = hc.match_coin([row(100, 1)], [(row(101 + hc.MATCH_S, 1), 112)], [(0, 1000)])
+    assert (c["missed"], c["extra"]) == (1, 1)
+
+
+def test_trades_in_gaps_are_not_judged():
+    assert hc._zones([(0, 100)], [(40, 50)], 5) == [(5, 35), (55, 95)]
+    assert hc._zones([(0, 100)], [(-50, 10)], 5) == [(15, 95)]
+    assert hc._zones([(0, 100), (200, 300)], [(90, 210)], 5) == [(5, 85), (215, 295)]
+    assert hc._zones([(0, 8)], [], 5) == []
+    d = pathlib.Path(tempfile.mkdtemp())
+    tracker = Store(d / "v1", clock=lambda: T)
+    (w1,) = tracker.wallet_ids(["W1"])
+    p = 1e-7
+    down = [[int(T) + 100, w1, "b", 0.1, 1e6, p, "c", 1],    # the collector's connection was dead: not judged
+            [int(T) + 300, w1, "b", 0.2, 2e6, p, "c", 2],    # the tracker saw the PC asleep: not judged
+            [int(T) + 400, w1, "b", 0.3, 3e6, p, "c", 3],    # streamed: a match
+            [int(T) + 500, w1, "b", 0.4, 4e6, p, "c", 4]]    # not streamed while the link was alive: a real miss
+    tracker.append("trades", {"mint": A, "age": 10.0, "fetched": T + 640, "pages": 1, "complete": True,
+                              "why": "busy", "new": down}, T + 640)
+    tracker.add_gap(T + 290, T + 320, "sleep")
+    tracker.add_gap(T + 480, T + 520, "feed")                # the tracker's coin feed: not about the stream
+    tracker.flush()
+    f = DayFiles(d / "helius-test")
+    f.append("windows", {"mint": A, "created": T, "from": T + 2, "to": T + 600, "end": "done"}, T + 600)
+    f.append("gaps", {"from": T + 90, "to": T + 150, "conn": 1, "why": "no answer to the last ping"}, T + 150)
+    f.append("livetrades", {"mint": A, "seen": T + 401, "slot": 1, "sig": "s",
+                            "new": [[int(T) + 400, "W1", "b", 0.3, 3e6, p, "c", 1]]}, T + 401)
+    f.flush()
+    t = hc.analyze(d / "helius-test", d / "v1")["total"]
+    assert (t["judged"], t["matched"], t["missed"], t["edge_or_gap"]) == (2, 1, 1, 2)
+    assert hc.tracker_gaps(d / "nowhere.db") == []
+
+
 def test_nothing_to_compare_yet_and_the_command():
     d = pathlib.Path(tempfile.mkdtemp())
     Store(d / "v1", clock=lambda: T).close()

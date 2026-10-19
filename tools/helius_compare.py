@@ -1,17 +1,22 @@
 """Helius test: did the live stream see the same trades as the tracker's 10-minute pump.fun downloads?
 
-Read-only on both sides: the collector's folder (data/helius-test: livetrades, windows, stats.jsonl, usage.json; see
-tracker/tradefeed.py) and the tracker's (data/v1: the trades day files and tracker.db's wallet list). For every coin
-that was streamed AND has a complete 10-minute download, each downloaded trade inside the minutes the coin was really
-streamed (HELIUS_EDGE_S left out at each end) is looked up in the stream: same wallet, same side, SOL within 0.1%.
-Also: trades before the stream started (same-block snipers -- the plan fetches those once at scoring time), how long
-after its block each trade arrived, and what a day of streaming costs in credits. The goal: >= 99% matched.
+Read-only on both sides: the collector's folder (data/helius-test: livetrades, windows, gaps, stats.jsonl, usage.json;
+see tracker/tradefeed.py) and the tracker's (data/v1: the trades day files, tracker.db's wallet list and its gaps).
+For every coin that was streamed AND has a complete 10-minute download, each downloaded trade inside the minutes the
+coin was really streamed (HELIUS_EDGE_S left out at each end, and around the collector's dead-connection gaps and the
+tracker's PC-sleep gaps) is looked up in the stream: same wallet, same side, SOL within 0.1%, block time within
+MATCH_S. Closest pairs are made first, over all the coin's downloaded curve trades (judged or not), so a bot repeating
+one size can't hide a miss with a twin from another minute. Also: trades before the stream started (same-block
+snipers -- the plan fetches those once at scoring time), how long after its block each trade arrived, and what a day
+of streaming costs in credits. The goal: >= 99% matched.
 
     python tools/helius_compare.py [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--save]
 """
 import argparse
+import bisect
 import collections
 import json
+import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,6 +27,7 @@ from tracker.config import (DATA_DIR, HELIUS_CREDITS_PER_CALL, HELIUS_CREDITS_PE
 from tracker.dataset import _files, _read, _ro, load_trades                       # noqa: E402
 
 SOL_TOL = 0.001                    # SOL within 0.1%
+MATCH_S = 10                       # a streamed twin's block time must be this close (s); both are whole seconds
 GOAL = 0.99
 FREE_PLAN, DEVELOPER_PLAN = 1_000_000, 10_000_000
 
@@ -63,6 +69,25 @@ def load_stream(hdir, days=None):
     return windows, created, streamed
 
 
+def load_gaps(hdir):
+    """[(from, to)] when a collector connection was dead (its last sign of life -> the loss noticed). Every day: a
+    gap is filed on the day it was noticed, which may be after the days asked for."""
+    return [(r["from"], r["to"]) for p in _files(hdir, "gaps") for r in _read(p)
+            if isinstance(r.get("from"), (int, float)) and isinstance(r.get("to"), (int, float))]
+
+
+def tracker_gaps(db_path):
+    """[(start, end)] when the tracker saw the PC asleep: a safety net if the collector missed one."""
+    try:
+        db = _ro(db_path)
+        try:
+            return [(r[0], r[1]) for r in db.execute("SELECT start, end FROM gaps WHERE reason='sleep'")]
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return []
+
+
 def wallet_addrs(db_path, ids):
     ids = sorted({i for i in ids if isinstance(i, int)})
     out = {}
@@ -83,39 +108,78 @@ def _same(a, b):
     return abs(a - b) <= SOL_TOL * max(abs(a), abs(b)) if (a or b) else True
 
 
-def match_coin(down, live, windows, edge=HELIUS_EDGE_S):
-    """Counts for one coin. down: downloaded rows with wallet ADDRESSES; live: streamed rows; windows: [(from, to)]."""
+def _zones(windows, gaps, edge):
+    """Where trades are judged: each streamed window without `edge` s at either end, minus every gap (plus `edge`)."""
+    zones = [(f + edge, t - edge) for f, t in windows if f + edge <= t - edge]
+    for a, b in gaps:
+        a, b = a - edge, b + edge
+        out = []
+        for lo, hi in zones:
+            if b < lo or a > hi:
+                out.append((lo, hi))
+                continue
+            if lo < a:
+                out.append((lo, a))
+            if b < hi:
+                out.append((b, hi))
+        zones = out
+    return zones
+
+
+def _inside(zones, ts):
+    return any(lo <= ts <= hi for lo, hi in zones)
+
+
+def match_coin(down, live, windows, edge=HELIUS_EDGE_S, gaps=()):
+    """Counts for one coin. down: downloaded rows with wallet ADDRESSES; live: streamed rows; windows: [(from, to)];
+    gaps: [(from, to)] when nothing could be streamed (a dead connection, the PC asleep)."""
     c = collections.Counter()
     first = min(f for f, _ in windows)
-    pool = collections.defaultdict(list)            # (wallet, side) -> [[ts, sol, price, used]]
+    zones = _zones(windows, gaps, edge)
+    pool = collections.defaultdict(list)            # (wallet, side) -> [(ts, sol, price)] by time
     for x, _seen in live:
-        pool[(x[1], x[2])].append([x[0], x[3], x[5], False])
-    for x in down:
-        ts, wallet, side, sol, price, prog = x[0], x[1], x[2], x[3], x[5], x[6]
-        if prog != "c":
-            c["pumpswap"] += 1                       # after graduation: PumpSwap's events aren't decoded yet
+        pool[(x[1], x[2])].append((x[0], x[3], x[5]))
+    times = {}
+    for k, lst in pool.items():
+        lst.sort(key=lambda r: r[0])
+        times[k] = [r[0] for r in lst]
+    curve = [x for x in down if x[6] == "c"]
+    c["pumpswap"] = len(down) - len(curve)          # after graduation: PumpSwap's events aren't decoded yet
+    # Every downloaded curve trade (judged or not) may pair with a streamed twin close in time, the closest pairs
+    # first: a trade left out of the judging keeps its own twin, and no twin from another minute hides a miss.
+    pairs = []
+    for i, x in enumerate(curve):
+        k = (x[1], x[2])
+        if k not in pool:
             continue
+        lo = bisect.bisect_left(times[k], x[0] - MATCH_S)
+        hi = bisect.bisect_right(times[k], x[0] + MATCH_S)
+        pairs += [(abs(pool[k][j][0] - x[0]), i, j) for j in range(lo, hi) if _same(x[3], pool[k][j][1])]
+    twin, used = {}, set()
+    for _dt, i, j in sorted(pairs):
+        k = (curve[i][1], curve[i][2])
+        if i not in twin and (k, j) not in used:
+            twin[i] = pool[k][j]
+            used.add((k, j))
+    for i, x in enumerate(curve):
+        ts, price = x[0], x[5]
         if ts < first:
             c["before"] += 1
             continue
-        if not any(f + edge <= ts <= t - edge for f, t in windows):
+        if not _inside(zones, ts):
             c["edge_or_gap"] += 1
             continue
         c["judged"] += 1
-        best = None
-        for cand in pool.get((wallet, side), ()):
-            if not cand[3] and _same(sol, cand[1]) and (best is None or abs(cand[0] - ts) < abs(best[0] - ts)):
-                best = cand
+        best = twin.get(i)
         if best is None:
             c["missed"] += 1
             continue
-        best[3] = True
         c["matched"] += 1
         if price and best[2] and abs(best[2] / price - 1) <= SOL_TOL:
             c["price_same"] += 1
     # streamed in the judged minutes but not in pump.fun's download
-    c["extra"] = sum(1 for lst in pool.values() for cand in lst
-                     if not cand[3] and any(f + edge <= cand[0] <= t - edge for f, t in windows))
+    c["extra"] = sum(1 for k, lst in pool.items() for j, r in enumerate(lst)
+                     if (k, j) not in used and _inside(zones, r[0]))
     return c
 
 
@@ -144,7 +208,8 @@ def credits_summary(hdir):
             month = None
     return {"runs": len(runs), "hours": hours, "credits": credits, "coins": coins, "mb": mb,
             "reconnects": sum(r.get("reconnects", 0) for r in runs.values()),
-            "bad": sum(r.get("bad", 0) for r in runs.values()), "trades": sum(r.get("trades", 0) for r in runs.values()),
+            "bad": sum(r.get("bad", 0) for r in runs.values()),
+            "trades": sum(r.get("trades", 0) for r in runs.values()),
             "per_day": credits / hours * 24 if hours else None, "usage": month}
 
 
@@ -156,7 +221,9 @@ def analyze(hdir=HELIUS_DIR, tdir=DATA_DIR, days=None, db_path=None):
         t = created.get(m) or min(f for f, _ in windows[m])
         tdays |= {_day(t), _day(t + 86400)}
     trades, meta = load_trades(tdir, mints, tdays) if mints else ({}, {})
-    addrs = wallet_addrs(db_path or Path(tdir) / "tracker.db", [x[1] for v in trades.values() for x in v])
+    db_path = db_path or Path(tdir) / "tracker.db"
+    addrs = wallet_addrs(db_path, [x[1] for v in trades.values() for x in v])
+    gaps = load_gaps(hdir) + (tracker_gaps(db_path) if mints else [])
     total = collections.Counter()
     per_coin = []
     for m in sorted(mints):
@@ -170,7 +237,7 @@ def analyze(hdir=HELIUS_DIR, tdir=DATA_DIR, days=None, db_path=None):
         fetched = min(f[0] for f in f10 if f[1])
         wins = [(f, min(t, fetched)) for f, t in windows[m]]
         down = [[x[0], addrs.get(x[1]), *x[2:]] for x in trades.get(m, ()) if x[0] <= fetched]
-        c = match_coin(down, streamed.get(m, ()), wins)
+        c = match_coin(down, streamed.get(m, ()), wins, gaps=gaps)
         total.update(c)
         total["coins"] += 1
         if c["judged"] and c["matched"] < c["judged"]:
@@ -196,8 +263,8 @@ def report(res):
         share = t["matched"] / t["judged"]
         verdict = "meets" if share >= GOAL else "is BELOW"
         lines.append(f"Match: {t['matched']:,} of {t['judged']:,} downloaded trades were also streamed (same wallet, "
-                     f"side, SOL within 0.1%) = {share:.2%}, which {verdict} the {GOAL:.0%} goal. "
-                     f"Missed: {t['missed']:,}.")
+                     f"side, SOL within 0.1%, time within {MATCH_S} s) = {share:.2%}, which {verdict} the "
+                     f"{GOAL:.0%} goal. Missed: {t['missed']:,}.")
         lines.append(f"Same price too: {t['price_same'] / max(t['matched'], 1):.2%} of the matched trades. "
                      f"Streamed but not in pump.fun's download (same minutes): {t['extra']:,}.")
         if res["worst"]:
@@ -210,7 +277,8 @@ def report(res):
                  f"({t['before'] / max(before_all, 1):.1%} of the curve trades; same-block snipers -- the plan fetches "
                  f"these once at scoring time). The stream started on average "
                  f"{'?' if delay is None else f'{delay:.1f}'} s after the tracker saw the launch.")
-    lines.append(f"Not judged: {t['edge_or_gap']:,} within {HELIUS_EDGE_S} s of a window's edge or in a reconnect gap; "
+    lines.append(f"Not judged: {t['edge_or_gap']:,} within {HELIUS_EDGE_S} s of a window's edge or in a gap (a lost "
+                 f"connection, from its last sign of life; the PC asleep); "
                  f"{t['pumpswap']:,} PumpSwap trades after graduation (not decoded by this test).")
     if lag["median"] is not None:
         lines.append(f"Arrival after the block time: median {lag['median']:.1f} s, 90% within {lag['p90']:.1f} s, "

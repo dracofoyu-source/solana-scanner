@@ -69,6 +69,9 @@ class FakeWS:
         if self.server.break_next:
             self.server.break_next = False
             raise ConnectionError(f"reset by peer at wss://mainnet.helius-rpc.com/?api-key={KEY}")
+        if self.server.freeze:                          # the PC sleeps while the loop waits here
+            self.server.clock.t += self.server.freeze
+            self.server.freeze = 0
         if self.inbox:
             return self.inbox.pop(0)
         self.server.clock.t += timeout or 0
@@ -89,9 +92,11 @@ class Server:
     def __init__(self, clock):
         self.clock, self.sent, self.subs, self.sids, self.conns = clock, [], {}, itertools.count(100), []
         self.urls, self.pong, self.refuse, self.break_next, self.auto_reply = [], True, 0, False, True
+        self.freeze = self.connect_delay = 0
 
     def connect(self, url):
         self.urls.append(url)
+        self.clock.t += self.connect_delay
         if self.refuse:
             self.refuse -= 1
             raise OSError(f"can't reach {url}")
@@ -275,8 +280,7 @@ def test_a_coin_whose_10_minutes_end_while_asking_is_unsubscribed_on_the_answer(
     coin(tracker, MINT, T)
     c.step()                                             # polled, connected, asked
     assert srv.methods("logsSubscribe") and c.watch[MINT]["sub"] is None
-    clock.t = T + HELIUS_WATCH_S + 1
-    c.step()                                             # its time is up before the answer
+    until(c, clock, T + HELIUS_WATCH_S + 1)              # its time is up before the answer
     assert MINT not in c.watch and c.conns[0].count == 0
     srv.conns[-1].inbox.append(json.dumps({"jsonrpc": "2.0", "result": 555, "id": 1}))
     until(c, clock, clock.t + 2)
@@ -324,8 +328,12 @@ def test_requests_stay_under_the_per_second_limit():
 def test_reconnects_and_resubscribes_after_a_drop():
     d, clock, tracker, srv, c, logs = mk()
     coin(tracker, MINT, T)
-    until(c, clock, T + 30)
+    until(c, clock, T + 20)
     first_from = c.watch[MINT]["from"]
+    srv.notify(MINT, FIX["messages"]["no_trade"][0])    # any message read is a sign of life
+    until(c, clock, T + 30)
+    alive = c.conns[0].alive_at
+    assert T + 20 <= alive <= T + 20.5
     srv.break_next = True
     until(c, clock, T + 31)
     assert c.stats["reconnects"] == 1 and c.watch[MINT]["sub"] is None and MINT in c.want
@@ -339,7 +347,11 @@ def test_reconnects_and_resubscribes_after_a_drop():
     c.stop(clock.t, "test")
     wins = saved(d, "windows")
     assert [w["end"] for w in wins] == ["drop", "stop"]
-    assert wins[0]["from"] == first_from and T + 30 <= wins[0]["to"] <= T + 31.5 and wins[1]["from"] > wins[0]["to"]
+    # the window ends at the last sign of life, not when the reset was noticed; the rest is a gap
+    assert wins[0]["from"] == first_from and wins[0]["to"] == alive and wins[1]["from"] > T + 31
+    (gap,) = saved(d, "gaps")
+    assert gap["from"] == alive and T + 30 <= gap["to"] <= T + 31.5 and gap["conn"] == 1 and "reset" in gap["why"]
+    assert c.stats["frozen"] == 0
 
 
 def test_reconnect_waits_grow():
@@ -363,8 +375,74 @@ def test_pings_each_minute_and_drops_a_silent_connection():
     assert srv.conns[0].pings == 2 and c.stats["reconnects"] == 0       # this ping's answer is still awaited
     until(c, clock, T + 3 * HELIUS_PING_S + 1)
     assert c.stats["reconnects"] == 1 and any("ping" in l for l in logs)
+    c.files.flush()
+    (win,) = saved(d, "windows")                         # ends when the last ANSWERED ping was sent
+    assert win["end"] == "drop" and T + HELIUS_PING_S <= win["to"] <= T + HELIUS_PING_S + 1
     until(c, clock, T + 3 * HELIUS_PING_S + 5)
     assert len(srv.conns) == 2 and c.watch[MINT]["sub"] is not None    # back, and the coin streams again
+
+
+def test_a_silent_link_ends_windows_at_its_last_sign_of_life():
+    d, clock, tracker, srv, c, logs = mk()
+    coin(tracker, MINT, T)
+    until(c, clock, T + 5)
+    srv.notify(MINT, BUY)
+    until(c, clock, T + 6)
+    alive = c.conns[0].alive_at                          # ~T+5; then nothing comes and pings get no answer
+    srv.pong = False
+    until(c, clock, T + 2 * HELIUS_PING_S + 1)
+    assert c.stats["reconnects"] == 1 and c.stats["frozen"] == 0
+    c.files.flush()
+    (win,) = saved(d, "windows")
+    (gap,) = saved(d, "gaps")
+    assert T + 5 <= alive <= T + 5.5 and win["end"] == "drop" and win["to"] == alive     # not T+120 (noticed)
+    assert gap["from"] == alive and gap["to"] >= T + 2 * HELIUS_PING_S and "ping" in gap["why"]
+
+
+def test_a_pc_sleep_ends_windows_before_the_sleep():
+    d, clock, tracker, srv, c, logs = mk()
+    coin(tracker, MINT, T - 50)                          # its 10 minutes end during the sleep
+    until(c, clock, T + 20)
+    coin(tracker, MINT2, T + 20)                         # this one still has minutes left on waking
+    srv.notify(MINT, BUY)
+    until(c, clock, T + 30)
+    alive = c.conns[0].alive_at                          # the trade, then MINT2's subscribe answer
+    assert T + 20 <= alive <= T + 23 and c.watch[MINT2]["from"] <= alive
+    clock.t = T + 600                                    # the PC sleeps between two turns of the loop
+    until(c, clock, T + 610)
+    assert c.stats["frozen"] == 1 and c.stats["reconnects"] == 1 and any("clock jumped" in l for l in logs)
+    assert MINT not in c.watch and c.watch[MINT2]["sub"] is not None and c.watch[MINT2]["from"] > T + 600
+    c.stop(clock.t, "test")
+    wins = {(w["mint"], w["end"]): w for w in saved(d, "windows")}
+    assert set(wins) == {(MINT, "drop"), (MINT2, "drop"), (MINT2, "stop")}     # no "done" window across the sleep
+    assert wins[(MINT, "drop")]["to"] == wins[(MINT2, "drop")]["to"] == alive
+    (gap,) = saved(d, "gaps")
+    assert gap["from"] == alive and gap["to"] >= T + 600 and "asleep" in gap["why"]
+
+
+def test_a_sleep_while_waiting_and_a_message_read_on_waking():
+    d, clock, tracker, srv, c, logs = mk()
+    coin(tracker, MINT, T)
+    until(c, clock, T + 20)
+    alive = c.conns[0].alive_at                          # the subscribe answer
+    srv.freeze = 300                                     # the PC sleeps inside the wait for a message...
+    srv.notify(MINT, BUY)                                # ...and one that was on its way is read on waking
+    until(c, clock, T + 330)
+    assert c.stats["frozen"] == 1 and c.stats["trades"] == 0 and c.stats["late"] == 1
+    c.stop(clock.t, "test")
+    wins = saved(d, "windows")
+    assert wins[0]["end"] == "drop" and wins[0]["to"] == alive < T + 2
+    assert saved(d, "gaps")[0]["from"] == alive
+
+
+def test_a_slow_connect_is_not_a_sleep():
+    d, clock, tracker, srv, c, logs = mk()
+    srv.connect_delay = 18                               # the library waits up to 20 s for a connection
+    srv.refuse = 1
+    coin(tracker, MINT, T)
+    until(c, clock, T + 50)
+    assert len(srv.urls) == 2 and c.stats["frozen"] == 0 and c.stats["reconnects"] == 0
+    assert c.watch[MINT]["sub"] is not None
 
 
 # ---------------------------------------------------------------- credits
