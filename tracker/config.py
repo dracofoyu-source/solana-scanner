@@ -61,5 +61,27 @@ XFEED_USER_TAGS = ("kol", "trader", "master", "politics", "media", "companies", 
                    "binance_square", "instagram", "exchange_listing", "other")
 XFEED_TW_TYPES = ("tweet", "quote", "reply", "repost", "pin", "photo", "name", "handle", "description", "banner")
 
+# Helius live trade-feed TEST (research/live-trade-feed.md; owner 16 Oct: free plan side-by-side test first). A separate
+# process the owner starts (python -m tracker.tradefeed run --hours H); the tracker itself never starts or reads it.
+HELIUS_TEST_ON = False            # OFF: `run` refuses until this is True (it spends the owner's Helius credits)
+HELIUS_KEY_FILE = ROOT / "secrets" / "helius_key.txt"     # the owner's key (git-ignored); read at run time only
+HELIUS_WS = "wss://mainnet.helius-rpc.com/?api-key={key}"
+HELIUS_RPC = "https://mainnet.helius-rpc.com/?api-key={key}"
+HELIUS_DIR = DATA_DIR.parent / "helius-test"              # its own folder, never the tracker's day files
+HELIUS_WATCH_S = 600              # each coin is streamed for its first 10 minutes, then unsubscribed
+HELIUS_JOIN_MAX_S = 60            # a coin older than this when first seen is skipped (its start is already gone)
+HELIUS_POLL_S = 1.5               # how often tracker.db is read (read-only) for new coins
+HELIUS_SKIP_INSTANT = True        # copycat instant coins graduate at launch: the tracker never downloads their trades
+HELIUS_MAX_CONNECTIONS = 1        # free plan allows 5; the test stays at 1
+HELIUS_MAX_SUBS = 1000            # subscriptions per connection (the plan's limit); ~150 are open at a time
+HELIUS_REQ_PER_S = 5              # subscribe / unsubscribe requests per second at most (free plan: 10 calls/s)
+HELIUS_PING_S = 60                # Helius drops a connection after 10 idle minutes; no pong by the next ping = dead
+HELIUS_BACKOFF_S = (2, 120)       # reconnect wait: doubles from 2 s up to 120 s
+HELIUS_CREDITS_PER_MB = 20        # streaming: 2 credits per 0.1 MB of uncompressed messages (MB = 1,000,000 bytes)
+HELIUS_CREDITS_PER_CALL = 1       # one plain RPC call (getHealth)
+HELIUS_CREDIT_BUDGET = 800_000    # stops when this month's estimate reaches this (free plan: 1,000,000 a month)
+HELIUS_MAX_HOURS = 96
+HELIUS_EDGE_S = 5                 # compare: trades this close to a window's start or end aren't judged
+
 API_PORT = 8790                   # read-only local service for the browser extension (127.0.0.1 only)
 API_RETRY_S = 60                  # if the port is taken, try again this often (the tracker keeps recording)

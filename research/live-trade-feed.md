@@ -41,6 +41,23 @@ can't use trade ideas. The owner asked: "find the best one. i am willing to pay"
 - The key is the owner's: they sign up, paste the key into `secrets/helius_key.txt` (git-ignored); Claude never sees it
   in chat. Autoscaling OFF so the bill can't grow past the plan.
 
+## Test collector (built 18 Oct, switched OFF until the owner starts the 2-3 day test)
+- `tracker/tradefeed.py`: a separate process (no tracker restart, not part of the tracker or the live alerts). Reads new
+  coins from tracker.db read-only, one `logsSubscribe` per coin for its first 10 min (1 connection, <= 1,000 subs,
+  <= 5 requests/s, ping each minute, reconnect + resubscribe), decodes the curve TradeEvent (only lines logged by the
+  pump.fun program itself) and writes `data/helius-test/livetrades/` + `windows/` (the minutes really streamed),
+  `stats.jsonl` (counters each minute) and `usage.json` (this month's credit estimate: 20 per MB, sent + received).
+  Stops itself at 800,000 credits this month (`HELIUS_CREDIT_BUDGET`). The key never reaches the screen or files.
+- Decode checked 18 Oct on real data: the logs' TradeEvent for an older coin equals pump.fun's own trade list exactly
+  (SOL, tokens, price after the trade, wallet, side, time). The logs don't carry the position in the block, so
+  `slot_key` = slot + arrival order inside the slot.
+- To start (Claude does this when the owner says go): set `HELIUS_TEST_ON = True` in tracker/config.py, then
+  `python -m tracker.tradefeed check` (1 credit) and `python -m tracker.tradefeed run --hours 72` in its own window.
+  Stop early: Ctrl+C or create `data/helius-test/STOP`.
+- Judge it with `python tools/helius_compare.py [--save]`: share of the 10-minute downloads' curve trades also streamed
+  (wallet, side, SOL within 0.1%; goal >= 99%), trades before the stream started, arrival lag, credits a day.
+  Not covered yet: PumpSwap events after graduation, and the backfill of same-block snipers.
+
 Sources: helius.dev/pricing; helius.dev/docs/billing/credits.md; helius.dev/blog/laserstream-websockets;
 helius.dev/docs/billing/rate-limits; chainstack.com/pricing; pumpportal.fun/data-api/real-time (metered trades);
 chainstack.com/learn/compare/best-yellowstone-grpc-providers-solana-2026; rpcfast.com/blog/best-solana-grpc-providers.
