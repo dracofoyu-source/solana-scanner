@@ -1,6 +1,7 @@
 # Solana runner scanner — progress (resume from here)
 
 ## >>> RESUME HERE <<<  (updated 17 Oct 2026 06:45 EDT: stage 3 steps 4-10 LIVE + review fixes; earlier notes below)
+**19 Oct 06:24: smart-money + Telegram recorders LIVE** (owner: "Yes, turn them on"; master 5e8d189 = the tested combination, tracker restarted 06:24): tracker/smartfeed.py (GMGN smartmoney_cards/trades/sol every 15 s -> 'smartbuys'; ~80 trades/min; `quote` = GMGN's raw quote amount, use `usd`), tracker/tgfeed.py (GMGN tg/messages every 60 s -> 'tgcalls'), shared helper tracker/gmgnfeed.py; status `smart={...}` `tg={...}`; gaps reasons smart/tg. Helius test collector merged OFF (c129f8e). Recording only: clues after the 24 Oct test.
 **18 Oct: GMGN feeds built on branch gmgn-feeds (recording only; not merged yet):**
 tracker/smartfeed.py (smart-money trades every 15 s -> "smartbuys" day files) + tracker/tgfeed.py (Telegram calls
 every 60 s -> "tgcalls"). Data notes for the clue work after 24 Oct: smartbuys `quote` is GMGN's raw quote_amount in
