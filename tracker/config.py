@@ -98,5 +98,23 @@ HELIUS_CREDIT_BUDGET = 800_000    # stops when this month's estimate reaches thi
 HELIUS_MAX_HOURS = 96
 HELIUS_EDGE_S = 5                 # compare: trades this close to a window's start or end aren't judged
 
+# Helius miss check (owner 20 Oct: "Buy Helius for this", then "Prove it on free first"): tracker/misscheck.py grades
+# the coins the tracker never grades (grader.is_candidate False) from their own trades, to count the 10x runners the
+# candidate rule never looks at. Its own process (server service candle-misscheck); it only ever reads tracker.db.
+# 20 Oct probe: Helius matched 149/149 of a busy coin's first-10-minute trades and a 3,922-trade runner's grade at all
+# 6 moments; a never-graded coin costs ~12 credits (~22 if the empty last page is billed: see STOP_ON_SHORT_PAGE).
+MISS_ON = True
+MISS_SHARE = 0.06                 # share of never-graded coins checked: ~1,500 a day of ~24,600; 1.0 = every coin
+MISS_FROM = 1792195200            # 17 Oct 2026 00:00 UTC: coins created before this aren't checked
+MISS_MIN_AGE_H = 25.5             # like the tracker's 24 h grade: 24 h after the latest (60-min) alert + margin
+MISS_CREDIT_BUDGET = 300_000      # Helius credits a month (UTC) for this check; the free plan has 1,000,000 for
+                                  # everything (the trade-feed test's own 800,000 cap is separate: never run both)
+MISS_MAX_PAGES = 20               # 20,000 transactions (~2,000 credits): a busier coin is noted "too busy", not graded
+MISS_STOP_ON_SHORT_PAGE = False   # Helius sends an empty last page after a short one; skip it only once the free-plan
+                                  # run shows a short page is always the end (the report counts any that weren't)
+MISS_GAP_S = 1.0                  # at least this long between two Helius calls (free plan: 10 a second)
+MISS_POLL_S = 300                 # nothing to do: look for newly old-enough coins this often
+MISS_DB = DATA_DIR / "misscheck.db"
+
 API_PORT = 8790                   # read-only local service for the browser extension (127.0.0.1 only)
 API_RETRY_S = 60                  # if the port is taken, try again this often (the tracker keeps recording)
