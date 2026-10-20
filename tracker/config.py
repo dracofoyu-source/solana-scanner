@@ -42,6 +42,8 @@ GRADE_RETRY_S = 1200             # a failed 24 h candle fetch is retried 20 min 
 GRADE_GIVE_UP_H = 80             # ...until here (5-min candles reach back ~83 h)
 MOMENTS_MIN = [2, 5, 10, 15, 30, 60]
 RUNNER_MULT = 10
+RUNNER_WICK_MAX = 3               # a candle's top counts at most 3x its own open/close (owner, 20 Oct: 10x must be held)
+PRICE_LISTS_MAX_DIFF = 2          # 5-min vs 1-min candles of the same minutes further apart than this: unknown history
 HORIZON_H = 24
 
 FLUSH_S = 20

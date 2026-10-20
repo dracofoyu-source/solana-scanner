@@ -3,12 +3,13 @@
 pump.fun returns only the latest 1,000 candles, so 1-minute candles are fetched at ~15 h (they still reach back to
 launch) and 5-minute candles at 24.5 h for the rest of the day. Candles are (ts_seconds, open, high, low, close), in SOL.
 """
+import bisect
 import math
 import random
 import time
 
 from tracker.config import (GRADE1M_AGE_H, GRADE5M_AGE_H, GRADE_GIVE_UP_H, GRADE_RETRY_S, HORIZON_H, MOMENTS_MIN,
-                            PUMP_CANDLES, RUNNER_MULT)
+                            PRICE_LISTS_MAX_DIFF, PUMP_CANDLES, RUNNER_MULT, RUNNER_WICK_MAX)
 
 AUDIT_MAX_AGE_H = 72
 
@@ -40,8 +41,28 @@ def parse_candles(rows):
     return sorted(out)
 
 
+def _top(c):
+    """A candle's top, counted at most RUNNER_WICK_MAX x where it opened or closed: tiny "dust" trades print tops
+    50-4,000x above both, a price nobody could sell at."""
+    return min(c[2], RUNNER_WICK_MAX * max(c[1], c[4]))
+
+
+def _next_candle(later, i):
+    """The candle after later[i]: the first one that starts once it has ended (the 5-minute candle that covers the
+    last 1-minute candles is the same trading, never a second candle). None at the end."""
+    a = later[i]
+    j = i + 1
+    while j < len(later) and later[j][0] < a[0] + a[5]:
+        j += 1
+    return later[j] if j < len(later) else None
+
+
 def grade(moment_min, created, c1m, c5m, horizon_s=HORIZON_H * 3600):
-    """Owner's rule: runner = 10x within 24 h after the ALERT, from the price a minute after it."""
+    """Owner's rule: runner = 10x within 24 h after the ALERT, from the price a minute after it -- and (owner, 20 Oct)
+    the 10x must be HELD: reached on two candles in a row, each candle's top counted by _top. One candle alone (seen:
+    a third of all "runners", one candle 10x-4,000x up and straight back, mostly at the migration minute) is pump.fun
+    candle noise, not a price anyone could sell at. peak = the best price held on two candles in a row; the 24 h price
+    counts at most that peak, so an unconfirmed last print can't come back in through the money test."""
     t_alert = created + 60 * moment_min
     t_buy, end = t_alert + 60, t_alert + horizon_s
     base, coarse = (c1m, 0) if c1m else (c5m, 1)
@@ -51,16 +72,25 @@ def grade(moment_min, created, c1m, c5m, horizon_s=HORIZON_H * 3600):
     if entry <= 0:
         return None
     c1m_end = c1m[-1][0] + 60 if c1m else t_buy
-    later = sorted([c for c in c1m if t_buy < c[0] <= end] +
-                   [c for c in c5m if c[0] > t_buy and c[0] + 300 > c1m_end and c[0] <= end])
-    peak = max((c[2] for c in later), default=entry)
-    hit = next((c for c in later if c[2] >= RUNNER_MULT * entry), None)
-    stop = hit or next((c for c in later if c[2] == peak), None)
+    later = sorted([(*c[:5], 60) for c in c1m if t_buy < c[0] <= end] +
+                   [(*c[:5], 300) for c in c5m if c[0] > t_buy and c[0] + 300 > c1m_end and c[0] <= end])
+    peak, hit, top_at = entry, None, None
+    for i, a in enumerate(later):
+        b = _next_candle(later, i)
+        if b is None:
+            continue
+        held = min(_top(a), _top(b))
+        if held > peak:
+            peak, top_at = held, a
+        if hit is None and held >= RUNNER_MULT * entry:
+            hit = a
+    stop = hit or top_at                              # None: it never held above the buy price -> its whole 24 h
     lows = [c[3] for c in later if stop is None or c[0] <= stop[0]]
     last = max((c for c in list(c1m) + list(c5m) if c[0] <= end), default=None)
     return {"alertable": 1, "entry": entry, "peak": peak, "runner": int(peak >= RUNNER_MULT * entry),
             "mins_to_10x": (hit[0] - t_alert) / 60 if hit else None,
-            "dip": min(lows, default=entry) / entry, "p24": (last[4] if last else entry) / entry, "coarse": coarse}
+            "dip": min(lows, default=entry) / entry, "p24": min(last[4] if last else entry, peak) / entry,
+            "coarse": coarse}
 
 
 def _fetch(store, http, coin, interval):
@@ -107,6 +137,28 @@ def truncated(created, c1m, c5m):
     return c5m[0][0] > reach
 
 
+def price_lists_disagree(c1m, c5m):
+    """pump.fun's 5-minute candles sometimes sit at another price level than its 1-minute candles for the very same
+    minutes (seen 20 Oct: 69 of ~10,000 coins, 50-400x apart). Then the 5-minute tail -- hours 15-24 of a grade --
+    can't be trusted either: the coin's history is unknown (like `truncated`), NOT "did not run"."""
+    if not c1m:
+        return False
+    ts1 = [c[0] for c in c1m]
+    end1 = ts1[-1] + 60
+    for c in c5m:
+        if c[0] + 300 > end1:
+            break
+        lo, hi = bisect.bisect_left(ts1, c[0]), bisect.bisect_left(ts1, c[0] + 300)
+        if lo == hi:
+            continue                                  # no 1-minute trading in these 5 minutes: nothing to compare
+        top1 = max(x[2] for x in c1m[lo:hi])
+        if top1 <= 0 or c[2] <= 0:
+            continue
+        if not 1 / PRICE_LISTS_MAX_DIFF <= c[2] / top1 <= PRICE_LISTS_MAX_DIFF:
+            return True
+    return False
+
+
 def grade5m_job(store, http, mint):
     c = store.coin(mint)
     if c is None or not is_candidate(c):
@@ -123,7 +175,7 @@ def grade5m_job(store, http, mint):
             store.drop_candles1m(mint)
         return
     c1m = store.get_candles1m(mint) or []
-    if truncated(c["created"], c1m, c5m):
+    if truncated(c["created"], c1m, c5m) or price_lists_disagree(c1m, c5m):
         store.update_coin(mint, graded=2)              # 2 = history incomplete: unknown, NOT "did not run"
     else:
         _write_grades(store, c, c1m, c5m, audit=0)

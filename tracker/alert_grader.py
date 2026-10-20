@@ -11,7 +11,7 @@ the alert book. Nothing here trades.
 """
 from tracker.config import GRADE5M_AGE_H, GRADE_GIVE_UP_H, HORIZON_H
 from tracker.dataset import _files
-from tracker.grader import _fetch, grade, truncated
+from tracker.grader import _fetch, grade, price_lists_disagree, truncated
 from tracker.live_context import _day, _next_day
 
 GRADE_AFTER_S = GRADE5M_AGE_H * 3600 + 600         # the tracker's own 5-minute candles are fetched at 25.5 h
@@ -56,7 +56,7 @@ def grade_alert(alert, c1m, c5m):
         return None
     five = usable[0]
     one = c1m or []
-    if truncated(alert["created"], one, five):
+    if truncated(alert["created"], one, five) or price_lists_disagree(one, five):
         return {"grade_note": "history incomplete"}
     g = grade(age_min, alert["created"], one, five)
     if g is None:

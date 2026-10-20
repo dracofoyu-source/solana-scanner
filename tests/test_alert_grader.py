@@ -41,7 +41,7 @@ def setup(candidate=True, with_candles=True, peak=12.0, ck_state=0):
     book = AlertBook(d / "alerts.db")
     add(store, book, "COIN1", candidate, ck_state)
     if with_candles:
-        c5 = five_min(T, [1.0] * 2 + [peak] + [2.0] * 300)
+        c5 = five_min(T, [1.0] * 2 + [peak] * 2 + [2.0] * 300)      # held for two candles (owner, 20 Oct)
         store.append("candles", {"mint": "COIN1", "interval": "5m", "fetched": T + 25.5 * 3600, "candles": c5},
                      T + 25.5 * 3600)
         store.flush()
@@ -142,8 +142,23 @@ def test_history_incomplete():
     assert a["grade_note"] == "history incomplete" and a["runner"] is None
 
 
+def test_price_lists_disagree_is_history_incomplete():
+    d, store, book = setup(with_candles=False)
+    c1 = [(T + 60 * i, 1.0, 1.0, 1.0, 1.0) for i in range(900)]
+    store.append("candles", {"mint": "COIN1", "interval": "1m", "fetched": T + 15 * 3600, "candles": c1},
+                 T + 15 * 3600)
+    other = five_min(T, [86.0] * 300)                            # the same minutes at a whole other price level
+    store.append("candles", {"mint": "COIN1", "interval": "5m", "fetched": T + 25.5 * 3600, "candles": other},
+                 T + 25.5 * 3600)
+    store.flush()
+    g = AlertGrader(book, store, d, log=lambda m: None)
+    assert g.grade_due(T + GRADE_AFTER_S + 1) == 1
+    a = book.recent()[0]
+    assert a["grade_note"] == "history incomplete" and a["runner"] is None
+
+
 def test_several_alerts_on_one_coin_each_from_its_own_time_with_fine_candles():
-    d, store, book = setup()
+    d, store, book = setup(peak=2.0)                             # 5-minute candles that agree with the 1-minute ones
     add(store, book, "COIN1", try_id="H5b@T5", alert_age=420)    # the same coin, a second idea, 7 min old
     c1 = [(T + 60 * i, p, p, p, p) for i, p in enumerate([1.0] * 5 + [1.1] * 5 + [2.0] * 890)]
     store.append("candles", {"mint": "COIN1", "interval": "1m", "fetched": T + 15 * 3600, "candles": c1},

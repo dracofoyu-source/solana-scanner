@@ -2,7 +2,8 @@ import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().par
 import random
 import tempfile
 from tests._t import run
-from tracker.grader import audit_job, audit_mints, grade, grade1m_job, grade5m_job, is_candidate, parse_candles
+from tracker.grader import (audit_job, audit_mints, grade, grade1m_job, grade5m_job, is_candidate, parse_candles,
+                            price_lists_disagree)
 from tracker.store import Store
 
 
@@ -11,10 +12,42 @@ def flat(ts_list, price=1.0):
 
 
 def test_runner_from_2min():
-    c1m = flat(range(0, 601, 60)) + [[1200, 1.0, 12.0, 1.0, 1.0]]
+    # owner, 20 Oct: the 10x must be HELD -- on two candles in a row
+    c1m = flat(range(0, 601, 60)) + [[1200, 1.0, 12.0, 1.0, 11.0], [1260, 11.0, 13.0, 10.0, 11.0]]
     g = grade(2, 0, c1m, [])
     assert g["entry"] == 1.0 and g["runner"] == 1 and g["mins_to_10x"] == 18.0 and g["coarse"] == 0
-    assert g["peak"] == 12.0 and g["dip"] == 1.0 and g["p24"] == 1.0 and g["alertable"] == 1
+    assert g["peak"] == 12.0 and g["dip"] == 1.0 and g["p24"] == 11.0 and g["alertable"] == 1
+
+
+def test_one_candle_spike_is_not_a_runner():
+    # seen 20 Oct: a third of the "runners" were one candle jumping 10x-4,000x and falling straight back
+    c1m = flat(range(0, 601, 60)) + [[1200, 1.0, 40.0, 1.0, 4.0], [1260, 4.0, 5.0, 0.5, 0.6]]
+    g = grade(2, 0, c1m, [])
+    assert g["runner"] == 0 and g["mins_to_10x"] is None
+    assert g["peak"] == 5.0                          # the best price it held on two candles in a row
+
+
+def test_dust_wicks_far_above_open_and_close_dont_count():
+    # tiny trades print tops 50x-500x above where the candle opened and closed: a top counts at most 3x those
+    c1m = flat(range(0, 601, 60)) + [[1200, 1.0, 50.0, 1.0, 1.0], [1260, 1.0, 60.0, 1.0, 1.0]]
+    g = grade(2, 0, c1m, [])
+    assert g["runner"] == 0 and g["peak"] == 3.0
+
+
+def test_last_candle_alone_is_not_held():
+    # the final candle in the window has no second candle: unconfirmed, and the 24 h price can't sneak it back in
+    c1m = flat(range(0, 601, 60)) + [[1200, 1.0, 12.0, 1.0, 11.0]]
+    g = grade(2, 0, c1m, [])
+    assert g["runner"] == 0 and g["peak"] == 1.0 and g["p24"] == 1.0
+
+
+def test_overlapping_candles_are_not_two_in_a_row():
+    # the 5-minute candle that covers the last 1-minute candles is the same trading, not a second candle
+    c1m = flat(range(0, 57481, 60))
+    c1m[-1] = [57480, 1.0, 12.0, 1.0, 11.0]           # the 1-minute data ends at 57540 with one spike
+    c5m = flat(range(0, 86401, 300))
+    c5m[191] = [57300, 1.0, 12.0, 1.0, 11.0]          # the same spike inside the 5-minute candle 57300-57600
+    assert grade(2, 0, c1m, c5m)["runner"] == 0
 
 
 def test_not_runner():
@@ -31,7 +64,8 @@ def test_peak_only_in_5m_tail():
     c1m = flat(range(0, 57541, 60))
     assert len(c1m) == 960
     c5m = flat(range(0, 70201, 300))
-    c5m[-1] = [70200, 1.0, 11.0, 1.0, 1.0]
+    c5m[-2] = [69900, 1.0, 11.0, 1.0, 10.5]
+    c5m[-1] = [70200, 10.5, 11.5, 10.0, 11.0]
     g = grade(2, 0, c1m, c5m)
     assert g["runner"] == 1 and g["coarse"] == 0
 
@@ -39,14 +73,33 @@ def test_peak_only_in_5m_tail():
 def test_beyond_24h_ignored():
     c1m = flat(range(0, 57541, 60))
     c5m = flat(range(0, 90001, 300))
-    c5m[-1] = [90000, 1.0, 11.0, 1.0, 1.0]
+    c5m[-2] = [89700, 1.0, 11.0, 1.0, 10.5]
+    c5m[-1] = [90000, 10.5, 11.5, 10.0, 11.0]
     assert grade(2, 0, c1m, c5m)["runner"] == 0
 
 
 def test_coarse_when_no_1m():
-    c5m = [[0, 1.0, 1.0, 1.0, 2.0], [300, 2.0, 30.0, 2.0, 2.0]]
+    c5m = [[0, 1.0, 1.0, 1.0, 2.0], [300, 2.0, 30.0, 2.0, 25.0], [600, 25.0, 30.0, 24.0, 26.0]]
     g = grade(2, 0, [], c5m)
     assert g["coarse"] == 1 and g["entry"] == 2.0 and g["runner"] == 1
+
+
+def test_price_lists_disagree():
+    # seen 20 Oct (69 of ~10,000 coins): pump.fun's 5-minute candles sat 50-400x away from its 1-minute candles for
+    # the very same minutes, so the 5-minute tail (hours 15-24) can't be trusted either
+    c1m = flat(range(0, 3601, 60))
+    c5m = flat(range(0, 86401, 300))
+    assert not price_lists_disagree(c1m, c5m)
+    assert not price_lists_disagree([], c5m)                  # nothing to compare with
+    away = [list(c) for c in c5m]
+    away[2] = [600, 86.0, 86.0, 86.0, 86.0]
+    assert price_lists_disagree(c1m, away)
+    late = [list(c) for c in c5m]
+    late[100] = [30000, 86.0, 86.0, 86.0, 86.0]                # after the 1-minute data ends: nothing to compare
+    assert not price_lists_disagree(c1m, late)
+    close = [list(c) for c in c5m]
+    close[2] = [600, 1.0, 1.8, 1.0, 1.0]                       # within 2x: the same trades
+    assert not price_lists_disagree(c1m, close)
 
 
 def test_parse_candles():
@@ -135,7 +188,8 @@ def test_window_is_24h_after_alert():
     # owner's rule: 10x within 24 h after the ALERT (not after launch)
     c1m = flat(range(0, 3661, 60))
     c5m = flat(range(0, 89701, 300))
-    c5m[-1] = [89700, 1.0, 11.0, 1.0, 1.0]           # 24 h 55 min after launch = 23 h 55 min after a 60-min alert
+    c5m[-2] = [89400, 1.0, 11.0, 1.0, 10.5]
+    c5m[-1] = [89700, 10.5, 11.0, 10.2, 10.6]        # 24 h 55 min after launch = 23 h 55 min after a 60-min alert
     assert grade(60, 0, c1m, c5m)["runner"] == 1
     assert grade(2, 0, c1m, c5m)["runner"] == 0      # for a 2-min alert that's past 24 h
 
@@ -181,6 +235,22 @@ def test_grade5m_truncated_marks_incomplete():
     grade5m_job(s, CandleHttp(range(4 * 3600, 4 * 3600 + 1000 * 300, 300)), "m")
     assert s.coin("m")["graded"] == 2               # 2 = incomplete history: unknown, NOT "not a runner"
     assert s.db.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0
+    s.close()
+
+
+def test_grade5m_price_lists_disagree_marks_incomplete():
+    d, s = mk_at(25.6 * 3600, trades_saved=1)
+    s.put_candles1m("m", flat(range(0, 3601, 60)))
+    rows = [[t, 86.0, 86.0, 86.0, 86.0] for t in range(0, 86401, 300)]   # a whole other price level
+
+    class Http:
+        def get_json(self, url, params=None, timeout=20):
+            return 200, [{"timestamp": r[0] * 1000, "open": r[1], "high": r[2], "low": r[3], "close": r[4]}
+                         for r in rows]
+    grade5m_job(s, Http(), "m")
+    assert s.coin("m")["graded"] == 2               # unknown, NOT "did not run" and NOT a 86x runner
+    assert s.db.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0
+    assert s.get_candles1m("m") is None
     s.close()
 
 
