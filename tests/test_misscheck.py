@@ -282,6 +282,18 @@ def test_a_coin_with_no_trades_and_a_token_that_is_not_a_pump_coin():
     assert c.db.row(m2)["status"] == "not_pump" and c.db.row(m2)["pages"] == 1   # stopped after one full page
 
 
+def test_a_coin_traded_in_another_currency_is_noted_not_graded():
+    """20 Oct, real coin DywZVK..: its curve trades in USDC, so pump.fun's TradeEvent carries 0 SOL and 0 SOL reserves
+    (price 0). The check can't price it: noted, never graded as "did not run"."""
+    raw, m = mint_of("usdc-curve")
+    t0 = NOW - 30 * 3600
+    d, s = tracker_with([{"mint": m, "created": t0}])
+    c, _ = checker(d, FakeHelius({m: trade_txs(raw, [(t0 + 10 + i, 0.0) for i in range(30)])}))
+    c.step(NOW)
+    assert c.db.row(m)["status"] == "not_sol" and c.db.grades(m) == {}
+    assert "not_sol" in mc.FINAL and "another currency" in mc.report(c.db, c.tracker, NOW, share=1.0)
+
+
 def test_a_coin_too_busy_for_the_page_limit_is_noted_not_graded():
     raw, m = mint_of("too-busy")
     t0 = NOW - 30 * 3600

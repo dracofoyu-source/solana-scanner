@@ -10,8 +10,9 @@ equal pump.fun's own list; a 3,922-trade runner got the tracker's exact grade at
 
 Which coins: those whose mint hash falls in MISS_SHARE (1.0 = every coin), a fixed, random-like choice a restart can't
 change; oldest first, from MISS_FROM. Results go to the check's OWN database (data/v1/misscheck.db); tracker.db is only
-ever opened read-only. A coin whose curve completed (the tracker's feed missed the graduation), a token that isn't a
-pump.fun coin, or one too busy for MISS_MAX_PAGES is noted, not graded.
+ever opened read-only. A coin whose curve completed (the tracker's feed missed the graduation), one whose curve
+trades in another currency (USDC: pump.fun's TradeEvent then has 0 SOL), a token that isn't a pump.fun coin, or one
+too busy for MISS_MAX_PAGES is noted, not graded.
 
 Credits: Helius meters this call at 10 per 100 returned transactions (10 at least; a failed answer is free). This
 month's (UTC) credits are counted in misscheck.db with each result, and the check makes no calls once
@@ -49,7 +50,7 @@ PAUSE_429_S = 60                  # Helius said "too many requests": no calls fo
 BEFORE_S = 60                     # the trades window opens a minute before the launch the feed reported
 COMPLETE_EVENT = hashlib.sha256(b"event:CompleteEvent").digest()[:8]   # pump.fun: the bonding curve is full
 STATUS_EVERY_S = 600
-FINAL = ("graded", "no_trades", "not_pump", "too_busy", "graduated", "failed")
+FINAL = ("graded", "no_trades", "not_pump", "not_sol", "too_busy", "graduated", "failed")
 UP95_ZERO = 2.996                 # 95% one-sided upper limit of a Poisson count when none was seen
 
 SCHEMA = """
@@ -210,6 +211,10 @@ def check_coin(post, url, mint, created, max_pages, stop_on_short, sleep, gap_s)
         return {**out, "status": "graduated", "note": "its curve completed, but the tracker has no graduation"}
     if not trades:
         return {**out, "status": "no_trades"}
+    priced = [t for t in trades if t["price_sol"] > 0]
+    if not priced:                                     # 20 Oct, DywZVK..: a USDC curve -> 0 SOL in every TradeEvent
+        return {**out, "status": "not_sol", "note": "trades in another currency (e.g. USDC): price unknown"}
+    trades = priced
     c1m, c5m = candles(trades, created)
     grades = {}
     for m in MOMENTS_MIN:
@@ -430,8 +435,8 @@ def _day_line(day, d):
     judged, found, own, unwatched = d["judged"], d["found"], d["own"], d["unwatched"]
     text = (f"{day}: never-graded coins {unwatched:,}, in the sample {d['sampled']:,}, checked {d['checked']:,} "
             f"(graded {d['graded']:,}, no trades {d['no_trades']:,}, too busy {d['too_busy']}, graduated unseen "
-            f"{d['graduated']}, not pump.fun {d['not_pump']}, failed {d['failed']}); missed runners found {found}; "
-            f"tracker's own runners {own}")
+            f"{d['graduated']}, in another currency {d['not_sol']}, not pump.fun {d['not_pump']}, "
+            f"failed {d['failed']}); missed runners found {found}; tracker's own runners {own}")
     if judged:
         est = found * unwatched / judged
         if found:
