@@ -29,6 +29,11 @@ RECHECK_S = 300                      # current.json is re-read when it changes, 
 LIVE_MOMENTS = (2, 5, 10)            # the minutes the live part scores coins at (scanner.LIVE_MAX_LATE_S)
 VID_RE = re.compile(r"^P(\d+)-[A-Za-z0-9_-]{1,40}$")
 KINDS = ("low", "high", "eq0", "eq1", "ge1")
+# The scorecard's words for practice picks: the lab never checked a practice version, so it is never "Proven"
+PASSING = "Passing so far (practice)"
+NO_VERSION = "No practice version running"
+BASE_FROM = "this practice version's training data"
+NOTE = "Practice picks: learning only, never a buy signal (the lab never checked these versions)."
 
 
 def empty():
@@ -118,10 +123,47 @@ def read_picks(data_dir):
         db.close()
 
 
+def _first_per_coin(picks):
+    """Each coin once: its earliest pick, whichever model made it (picks come oldest first)."""
+    seen, out = set(), []
+    for a in picks:
+        if a["mint"] not in seen:
+            seen.add(a["mint"])
+            out.append(a)
+    return out
+
+
+def _practice_words(sc):
+    """scorecard.build()'s words made true for practice picks: the base rate comes from the version's own training
+    data, a try that passes the bar is "Passing so far (practice)" -- never "Proven", the lab never checked it -- and
+    with no practice version running the card says so (not "nothing has passed the bar")."""
+    from tracker.scorecard import PROVEN_MIN
+    for c in sc["ideas"]:
+        c["base_from"] = BASE_FROM
+        c["why"] = c["why"].replace("alerts", "practice picks")
+        if c["status"] == "Proven":
+            c["status"] = PASSING
+            c["why"] += " -- practice only, not a buy signal"
+    if sc["status"] == "Proven":
+        sc["status"], sc["why"] = PASSING, (f"a practice try passes the bar on {PROVEN_MIN}+ graded practice picks -- "
+                                            f"practice only, not a buy signal")
+    elif sc["status"] == "Unproven":
+        sc["why"] = f"no practice try has {PROVEN_MIN} graded practice picks that pass the bar"
+    else:
+        sc["status"], sc["why"] = NO_VERSION, "no practice version is running, so there are no new practice picks"
+    sc["note"] = NOTE
+    return sc
+
+
 def card(data_dir, lab_dir, now=None):
     """Everything /api/practice shows except the list of latest picks (the API adds it): the current version's
     manifest, every version (newest first), each version's results so far, and the scorecard of the practice tries --
-    the same bar as the real alerts, judged on practice picks. Read-only."""
+    the same bar as the real alerts, judged on practice picks, in practice words (_practice_words). Read-only.
+
+    by_version counts each coin ONCE per version (its earliest pick, whichever model made it): "picks" = coins the
+    version picked, and runners / hit / paper_usd ($50 per coin) are judged on those. Show these as the version's
+    progress; each model on its own is in the scorecard's ideas. The luck limit is shared by every practice try that
+    has made picks (all versions so far, plus the current one's): over many retrains, one passing by luck stays rare."""
     from tracker import scorecard
     now = now or time.time()
     mans = read_manifests(lab_dir)
@@ -138,16 +180,17 @@ def card(data_dir, lab_dir, now=None):
                for vid, man in mans.items()}
     by_version = []
     for vid in order:
-        mine = [a for a in picks if a["freeze_id"] == vid]
+        mine = _first_per_coin([a for a in picks if a["freeze_id"] == vid])
         base = _base(mans.get(vid))
         j = scorecard.judge(mine, base, migrated, fallback)
         by_version.append({"version": vid, "trained_through": (mans.get(vid) or {}).get("trained_through"),
                            "picks": len(mine), "graded": j["graded"], "runners": j["runners"], "hit": j["hit"],
                            "base": base, "paper_usd": j["paper_usd"], "no_price_data": j["no_price_data"]})
     live = {"freeze": cur, "tries": list(freezes[cur])} if current else None
+    tried = {(a["freeze_id"], a["try_id"]) for a in picks} | {(cur, t) for t in (live or {}).get("tries", [])}
+    sc = scorecard.build(picks, live, freezes, migrated, now, fallback, luck_tries=len(tried))
     return {"current": current, "versions": [_summary(mans[v], v == cur) for v in order if v in mans],
-            "alerts": [], "by_version": by_version,
-            "scorecard": scorecard.build(picks, live, freezes, migrated, now, fallback)}
+            "alerts": [], "by_version": by_version, "scorecard": _practice_words(sc)}
 
 
 # ---------------------------------------------------------------- loading the current version (live part only)

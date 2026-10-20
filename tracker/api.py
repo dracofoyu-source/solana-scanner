@@ -9,8 +9,9 @@ GET /api/alerts            -> the live alerts (newest first, ?limit=), with thei
 GET /api/scorecard         -> the honest scorecard of the live ideas (?format=text: one line for reports); kept
                               for CARD_TTL_S, so a page polling every few seconds costs one build a half-minute
 GET /api/practice          -> practice picks (learning only, never a buy signal): the current practice version,
-                              every version's results, the latest picks and their scorecard (tracker/practice.py);
-                              kept for CARD_TTL_S like the scorecard
+                              every version's results (each coin counted once per version), the latest picks and
+                              their scorecard in practice words, never "Proven" (tracker/practice.py card()); kept
+                              for CARD_TTL_S like the scorecard
 The database is opened read-only per request; with WAL, the tracker's writes never block these reads.
 """
 import json

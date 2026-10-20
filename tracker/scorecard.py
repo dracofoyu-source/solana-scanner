@@ -10,7 +10,7 @@ time, a lottery mark and an exact "could it be luck" test. Status:
   winning coins, not luck, not a lottery) on all of them, on the latest PROVEN_MIN, and on the older and the newer half
   separately (two separate periods, as the lab needed). Alerts given up on ("no price data") are in every part, counted
   as $50 lost. The luck limit is shared by the live ideas (0.05 / their number): "any one of N" passing by luck stays
-  rare.
+  rare. (Practice picks: shared by every practice try so far, and never "Proven" -- see tracker/practice.py card().)
 Nothing here trades.
 """
 import json
@@ -134,10 +134,12 @@ def idea_card(try_id, alerts, base, migrated=None, fallback_sol_usd=None, luck_l
             "latest": latest, "older": older, "newer": newer, "base_from": "the lab's learn period"}
 
 
-def build(alerts, live, freezes, migrated=None, now=None, fallback_sol_usd=None):
+def build(alerts, live, freezes, migrated=None, now=None, fallback_sol_usd=None, luck_tries=None):
     """The whole scorecard. alerts: AlertBook rows; live: live.json dict or None; freezes: {freeze id: {try id: freeze
     entry}}. An idea is one freeze's try: the same try id in another freeze is a different idea (and the same coin may
-    be alerted once per freeze), so they are never mixed. Totals cover the live ideas; "today" is this PC's day."""
+    be alerted once per freeze), so they are never mixed. Totals cover the live ideas; "today" is this PC's day.
+    luck_tries: how many ideas share the luck limit when that is more than the live ones (practice: every try of every
+    version so far)."""
     now = now or time.time()
     chosen = (live or {}).get("tries") or []
     live_fid = (live or {}).get("freeze")
@@ -149,7 +151,7 @@ def build(alerts, live, freezes, migrated=None, now=None, fallback_sol_usd=None)
     for a in alerts:
         by_idea.setdefault((a["freeze_id"], a["try_id"]), []).append(a)
     keys = set(by_idea) | ({(live_fid, t) for t in chosen} if live_fid else set())
-    luck_limit = LUCK_P / max(1, len(chosen))
+    luck_limit = LUCK_P / max(1, len(chosen), luck_tries or 0)
     ideas = []
     for fid, tid in sorted(keys, key=lambda k: (not (k[0] == live_fid and k[1] in chosen), str(k[0]), k[1])):
         base = ((((freezes or {}).get(fid) or {}).get(tid) or {}).get("learn") or {}).get("base")

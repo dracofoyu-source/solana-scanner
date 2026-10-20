@@ -150,7 +150,7 @@ class LiveRunner:
         self.practice_per_try = collections.Counter()       # (day, try_id) -> picks (the daily safety valve)
         self.practice_errors = 0
         self.practice_failing = None                        # the last error's words while a streak lasts
-        self._practice_bad_tick = False
+        self.practice_failing_steps = set()                 # the steps that failed and haven't worked since
 
     # ---------------------------------------------------------------- start / stop
     def start(self, background=True):
@@ -421,13 +421,13 @@ class LiveRunner:
     # ---------------------------------------------------------------- practice picks (learning only)
     def _check_practice(self, now):
         """Keep the current practice version loaded (practice.PracticeWatch). Never raises."""
-        self._practice_bad_tick = False
         if self.practice_book is None:
             return
         try:
             self.practice_tries = self.practice.check(now)
         except Exception as e:  # noqa: BLE001
-            self._practice_error(e)
+            return self._practice_error(e, "load")
+        self._practice_ok("load")                           # check() only returns once the version could be read
 
     def _practice_score(self, fresh, skipped, now):
         """The rows the real ideas just saw (same exclusions) go to the practice tries; their picks go to practice.db
@@ -440,17 +440,19 @@ class LiveRunner:
                 for t in p.tries:
                     if t.moment == r.moment and (t.idea.group == "all" or r.row.get("busy_by_t") == 1):
                         self.practice_counts[(t.try_id, why)] += 1
-            if fresh:
-                self._practice_pick(p, fresh, now)
+            if not fresh:
+                return                                       # nothing scored, nothing written: no news either way
+            fired, scored = p.evaluate([dict(r.row, mint=r.mint, moment=r.moment) for r in fresh])
         except Exception as e:  # noqa: BLE001 -- a practice problem never reaches the real alerts
-            self._practice_error(e)
-            return
-        if not self._practice_bad_tick:
-            self._practice_ok()
+            return self._practice_error(e, "score")
+        self._practice_ok("score")
+        try:
+            self._practice_pick(fired, scored, fresh, now)
+        except Exception as e:  # noqa: BLE001
+            self._practice_error(e, "save")
 
-    def _practice_pick(self, p, fresh, now):
+    def _practice_pick(self, fired, scored, fresh, now):
         by_row = {(r.mint, r.moment): r for r in fresh}
-        fired, scored = p.evaluate([dict(r.row, mint=r.mint, moment=r.moment) for r in fresh])
         for tid, n in scored.items():
             self.practice_counts[(tid, "scored")] += n
         day = _day(now)
@@ -459,7 +461,9 @@ class LiveRunner:
                 self.practice_counts[(f["try_id"], "capped")] += 1
                 continue
             r = by_row[(f["mint"], f["moment"])]
-            if self.practice_book.add(_record(f, r, now)):
+            added = self.practice_book.add(_record(f, r, now))
+            self._practice_ok("save")                        # practice.db took it (or already had it)
+            if added:
                 self.practice_counts[(f["try_id"], "fired")] += 1
                 self.practice_today[day] += 1
                 self.practice_per_try[(day, f["try_id"])] += 1
@@ -478,20 +482,27 @@ class LiveRunner:
         try:
             self.practice_book.count_many(counts, ts=now)
         except Exception as e:  # noqa: BLE001
-            self._practice_error(e)
+            return self._practice_error(e, "count")
+        self._practice_ok("count")
 
-    def _practice_error(self, e):
-        """Counted every time; logged once per streak of errors. Real alerts and the live part carry on untouched."""
+    def _practice_error(self, e, step):
+        """Counted every time; logged once per streak of errors. step: what failed -- "load" (reading the version),
+        "score", "save" (writing a pick) or "count" (writing the counters). Real alerts and the live part carry on."""
         self.practice_errors += 1
-        self._practice_bad_tick = True
         first = self.practice_failing is None
         self.practice_failing = f"{type(e).__name__}: {str(e)[:200]}"
+        self.practice_failing_steps.add(step)
         if first:
             self._practice_log(f"practice: error {self.practice_failing} -- practice picks skipped until it works "
                                f"again (real alerts and the recording are unaffected)")
 
-    def _practice_ok(self):
-        if self.practice_failing is not None:
+    def _practice_ok(self, step):
+        """This step just worked. The streak ends only when every step that failed has worked again -- a tick that
+        wrote nothing proves nothing."""
+        if step not in self.practice_failing_steps:
+            return
+        self.practice_failing_steps.discard(step)
+        if not self.practice_failing_steps:
             self.practice_failing = None
             self._practice_log(f"practice: working again ({self.practice_errors} error(s) so far)")
 
@@ -528,7 +539,7 @@ class LiveRunner:
                 + self._practice_text(now))
 
     def _practice_text(self, now=None):
-        """'; practice <version>: N picks today' -- or why there are no practice picks."""
+        """'; practice <version>: N picks today UTC' -- or why there are no practice picks."""
         if self.practice_book is None:
             return f"; practice off: {self.practice_off or 'not started'}"
         p = self.practice_tries
@@ -538,7 +549,7 @@ class LiveRunner:
             return f"; practice off: {p.message}"
         n = self.practice_today.get(_day(now), 0) if now else sum(self.practice_today.values())
         err = f" (failing: {self.practice_failing}; {self.practice_errors} error(s))" if self.practice_failing else ""
-        return f"; practice {p.freeze_id}: {n} picks today{err}"
+        return f"; practice {p.freeze_id}: {n} picks today UTC{err}"
 
 
 def _record(f, r, now):

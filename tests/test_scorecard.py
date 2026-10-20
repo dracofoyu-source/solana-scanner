@@ -91,6 +91,9 @@ def test_no_data_alerts_count_in_the_latest_200_and_luck_is_shared():
     assert idea["latest"]["paper_usd"] < idea["all"]["paper_usd"]
     two = build([], {"freeze": "F1", "tries": ["A", "B"]}, {})
     assert two["luck_limit"] == 0.025 and len(two["ideas"]) == 2
+    many = build([], {"freeze": "F1", "tries": ["A", "B"]}, {}, luck_tries=10)      # practice: every try so far
+    assert many["luck_limit"] == 0.005
+    assert build([], {"freeze": "F1", "tries": ["A", "B"]}, {}, luck_tries=1)["luck_limit"] == 0.025   # never looser
 
 
 def test_load_from_files_and_text_line():

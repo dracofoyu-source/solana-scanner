@@ -246,7 +246,7 @@ def test_practice_picks_go_to_their_own_book():
         assert (a["ref_price_sol"], a["ref_mc_usd"], a["sol_usd"]) == (real[0]["ref_price_sol"],
                                                                        real[0]["ref_mc_usd"], real[0]["sol_usd"])
     assert (d / "v1" / "practice.db").exists() and {a["freeze_id"] for a in real} == {"F1"}
-    assert runner.status_text(T + 660).endswith(f"; practice {vid}: 2 picks today")
+    assert runner.status_text(T + 660).endswith(f"; practice {vid}: 2 picks today UTC")
     assert runner.practice_version() == vid
     assert sum("practice pick (learning only, not a buy signal)" in m for m in logs) == 2
     runner.tick(T + 670)
@@ -316,6 +316,79 @@ def test_a_practice_crash_never_touches_real_alerts():
     assert len(runner.book.recent()) == 4 and runner.state == "on" and runner.practice_errors == 3
 
 
+def spy_loader(seen):
+    """P.load, but every evaluate call notes the moments of the rows it was given."""
+    def loader(*a, **k):
+        lt = P.load(*a, **k)
+        real = lt.evaluate
+        lt.evaluate = lambda rows: seen.append(sorted(r["moment"] for r in rows)) or real(rows)
+        return lt
+    return loader
+
+
+def quiet_coin(store, tag, created):
+    """A coin with only its 1-minute snapshot: its 2-minute row is scored at created + 122, and no practice try
+    (10-minute trade ideas) can pick it -- a tick that writes nothing to practice.db."""
+    launch(store, tag, created)
+    snapshot(store, tag, created)
+
+
+def test_a_broken_practice_book_stays_failing_until_a_pick_is_written():
+    lab_dir = tmp()
+    vid = make_version(lab_dir, 1)
+    seen = []
+    d, store, runner, logs = psetup(SOLD_IDEA, lab_dir=lab_dir, loader=spy_loader(seen))
+    real_add = runner.practice_book.add
+    runner.practice_book.add = lambda a: 1 / 0                            # e.g. practice.db became read-only
+    busy_coin(store, "A", T)
+    runner.tick(T + 660)
+    quiet_coin(store, "B", T + 700)
+    runner.tick(T + 822)                                                  # practice scored B's row, wrote nothing
+    assert 2 in seen[-1] and runner.practice_errors == 1
+    busy_coin(store, "C", T + 1000)
+    runner.tick(T + 1660)                                                 # another pick: fails again
+    said = [m for m in logs if m.startswith("practice: error") or "working again" in m]
+    assert len(said) == 1 and "ZeroDivisionError" in said[0] and runner.practice_errors == 2       # once per streak
+    assert f"; practice {vid}: 0 picks today UTC (failing: ZeroDivisionError" in runner.status_text(T + 1660)
+    runner.practice_book.add = real_add                                   # fixed: the next pick is written
+    quiet_coin(store, "E", T + 2000)
+    runner.tick(T + 2122)
+    assert runner.practice_failing is not None                            # a quiet tick still proves nothing
+    busy_coin(store, "D", T + 2200)
+    runner.tick(T + 2860)
+    assert [a["mint"] for a in runner.practice_book.recent()] == [mint("D")] * 2
+    assert [m for m in logs if "working again" in m] == ["practice: working again (2 error(s) so far)"]
+    assert runner.status_text(T + 2860).endswith(f"; practice {vid}: 2 picks today UTC")
+    assert len(runner.book.recent()) == 3 and runner.state == "on"         # real alerts never noticed
+    runner.stop()
+
+
+def test_a_failing_counter_write_is_logged_once():
+    lab_dir = tmp()
+    vid = make_version(lab_dir, 1)
+    seen = []
+    d, store, runner, logs = psetup(SOLD_IDEA, lab_dir=lab_dir, loader=spy_loader(seen))
+    real_count = runner.practice_book.count_many
+    runner.practice_book.count_many = lambda counts, ts=None: 1 / 0
+    busy_coin(store, "A", T)
+    runner.tick(T + 660)                                                  # the pick is written, its counters not
+    for i in range(10):                                                   # 10 minutes: a quiet row + a flush each
+        quiet_coin(store, f"Q{i}", T + 700 + 60 * i)
+        runner.practice_counts[(f"{vid}:H13gb@T10/1%", "scored")] += 1
+        runner.tick(T + 822 + 60 * i)
+        assert 2 in seen[-1]                                              # practice scored the quiet row
+    assert runner.practice_errors == 11 and len(runner.practice_book.recent()) == 2
+    said = [m for m in logs if m.startswith("practice: error") or "working again" in m]
+    assert len(said) == 1 and "ZeroDivisionError" in said[0]                                 # one line, not 20
+    assert "(failing: ZeroDivisionError" in runner.status_text(T + 1362)
+    runner.practice_book.count_many = real_count
+    runner.practice_counts[(f"{vid}:H13gb@T10/1%", "scored")] += 1
+    runner.tick(T + 1422)
+    assert [m for m in logs if "working again" in m] == ["practice: working again (11 error(s) so far)"]
+    assert "failing" not in runner.status_text(T + 1422)
+    runner.stop()
+
+
 def test_a_loader_that_raises_never_touches_real_alerts():
     def loader(*a, **k):
         raise OSError("disk says no")
@@ -326,6 +399,26 @@ def test_a_loader_that_raises_never_touches_real_alerts():
     assert runner.state == "on" and len(runner.book.recent()) == 1 and runner.practice_errors >= 2
     assert sum(m.startswith("practice: error OSError") for m in logs) == 1
     assert runner.status_text(T + 661).endswith("; practice off: not read yet") and runner.practice_version() is None
+
+
+def test_working_again_once_the_version_can_be_read():
+    lab_dir = tmp()
+    vid = make_version(lab_dir, 1)
+    broken = [True]
+
+    def loader(*a, **k):
+        if broken[0]:
+            raise OSError("disk says no")
+        return P.load(*a, **k)
+    d, store, runner, logs = psetup(SOLD_IDEA, lab_dir=lab_dir, loader=loader)
+    runner.tick(T)
+    runner.tick(T + 1)
+    assert runner.practice_errors == 3 and not any("working again" in m for m in logs)
+    broken[0] = False
+    runner.tick(T + 2)
+    assert [m for m in logs if "working again" in m] == ["practice: working again (3 error(s) so far)"]
+    assert runner.status_text(T + 2).endswith(f"; practice {vid}: 0 picks today UTC")
+    runner.stop()
 
 
 def test_a_damaged_practice_book_leaves_real_alerts_alone():
@@ -479,7 +572,8 @@ def test_api_practice_shape():
     assert [b["version"] for b in body["by_version"]] == [v2, v1]
     assert set(bv[v1]) == {"version", "trained_through", "picks", "graded", "runners", "hit", "base", "paper_usd",
                            "no_price_data"}
-    assert (bv[v1]["picks"], bv[v1]["graded"], bv[v1]["runners"], bv[v1]["hit"], bv[v1]["base"]) == (2, 1, 1, 1.0, 0.02)
+    # v1's two models both picked KNOWN: one coin, judged once (its earliest pick, the graded one)
+    assert (bv[v1]["picks"], bv[v1]["graded"], bv[v1]["runners"], bv[v1]["hit"], bv[v1]["base"]) == (1, 1, 1, 1.0, 0.02)
     assert bv[v1]["paper_usd"] > 0 and bv[v1]["no_price_data"] == 0
     assert (bv[v2]["picks"], bv[v2]["graded"], bv[v2]["hit"], bv[v2]["base"]) == (1, 0, None, 0.025)
     alerts = body["alerts"]
@@ -488,10 +582,14 @@ def test_api_practice_shape():
     assert alerts[0]["age_at_alert_s"] == 604.0 and alerts[2]["runner"] == 1
     card = body["scorecard"]
     assert card["freeze"] == v2 and card["alerts_total"] == 3 and card["status"] == "Unproven"
+    assert card["why"] == "no practice try has 200 graded practice picks that pass the bar" and card["note"] == P.NOTE
     live = [c for c in card["ideas"] if c["live"]]
     assert sorted(c["try"] for c in live) == [f"{v2}:H13gb@T10/1%", f"{v2}:H13lr@T10/1%"]
     old = [c for c in card["ideas"] if c["freeze"] == v1 and c["try"] == f"{v1}:H13gb@T10/1%"][0]
     assert old["all"]["runners"] == 1 and old["all"]["base"] == 0.02 and not old["live"]
+    assert all(c["base_from"] == "this practice version's training data" for c in card["ideas"])
+    assert live[0]["why"] == "0/200 practice picks graded so far -- too early to judge"
+    assert card["luck_limit"] == 0.05 / 4                         # v1's two tries made picks, plus v2's two
 
 
 def test_api_practice_empty_and_cached():
@@ -508,8 +606,54 @@ def test_api_practice_empty_and_cached():
     assert api.practice_info(db, NOW + api.CARD_TTL_S - 1) is first                       # kept a little while
     (pathlib.Path(db).parent.parent / "lab" / "practice" / P.CURRENT_FILE).unlink()
     later = api.practice_info(db, NOW + api.CARD_TTL_S + 1)
-    assert later["current"] is None and later["scorecard"]["status"] == "Nothing has passed the bar yet"
+    assert later["current"] is None and later["scorecard"]["status"] == "No practice version running"
+    assert later["scorecard"]["why"] == "no practice version is running, so there are no new practice picks"
     assert len(later["by_version"]) == 2                                                  # the history stays
+
+
+def graded_pick(book, m, vid, name, i, runner, p24=1.0):
+    """One practice pick, graded (made like tests/test_scorecard.py's alerts)."""
+    from tests.test_scorecard import alert
+    a = alert(i, runner, mint=m, try_id=f"{vid}:H13{name}@T10/1%", p24=p24)
+    book.add({k: a[k] for k in ("mint", "try_id", "moment_min", "created", "alert_ts", "sol_usd")}
+             | {"freeze_id": vid, "due_ts": a["created"] + 120, "score": 0.5, "threshold": 0.0, "reasons": ["x"]})
+    got = [x for x in book.recent() if x["mint"] == m and x["try_id"] == a["try_id"]][0]
+    book.set_grade(got["id"], {"graded_ts": a["graded_ts"], "runner": a["runner"], "entry_sol": a["entry_sol"],
+                               "p24_x": a["p24_x"], "mins_to_10x": a["mins_to_10x"]})
+
+
+def test_by_version_counts_each_coin_once():
+    d = tmp()
+    vid = make_version(d / "lab", 1, with_models=False)
+    book = AlertBook(d / "v1" / P.BOOK_FILE)
+    graded_pick(book, "COIN1", vid, "gb", 0, 1)                           # both models picked the same coin
+    graded_pick(book, "COIN1", vid, "lr", 0, 1)
+    book.close()
+    out = P.card(d / "v1", d / "lab", now=NOW)
+    bv = out["by_version"][0]
+    one = [c for c in out["scorecard"]["ideas"] if c["try"] == f"{vid}:H13gb@T10/1%"][0]["all"]
+    assert (bv["picks"], bv["graded"], bv["runners"]) == (1, 1, 1) and one["runners"] == 1
+    assert bv["paper_usd"] == one["paper_usd"] > 0                          # one coin, one $50 paper test
+
+
+def test_a_practice_try_is_never_called_proven():
+    from tests.test_scorecard import BASE
+    from tracker.scorecard import PROVEN_MIN
+    d = tmp()
+    old = make_version(d / "lab", 1, with_models=False, current=False, base=BASE)
+    vid = make_version(d / "lab", 2, with_models=False, base=BASE)
+    book = AlertBook(d / "v1" / P.BOOK_FILE)
+    graded_pick(book, "OLD1", old, "gb", 0, 0)
+    for i in range(PROVEN_MIN):                                            # 1 runner in 10: passes the real bar
+        graded_pick(book, f"M{i}", vid, "gb", i, 1 if i % 10 == 0 else 0)
+    book.close()
+    sc = P.card(d / "v1", d / "lab", now=NOW)["scorecard"]
+    gb = [c for c in sc["ideas"] if c["try"] == f"{vid}:H13gb@T10/1%"][0]
+    assert sc["status"] == gb["status"] == P.PASSING == "Passing so far (practice)"
+    assert gb["why"].startswith("passes the bar on all 200 graded practice picks") and "not a buy signal" in gb["why"]
+    assert "not a buy signal" in sc["why"] and sc["note"] == P.NOTE and gb["base_from"] == P.BASE_FROM
+    assert '"Proven"' not in json.dumps(sc)                                  # the extension's "passed the bar" words
+    assert sc["luck_limit"] == 0.05 / 3                                     # P1's gb made a pick, plus P2's two
 
 
 def test_api_practice_loads_no_heavy_libraries():
