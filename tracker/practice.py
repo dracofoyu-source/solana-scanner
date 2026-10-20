@@ -1,0 +1,274 @@
+"""Practice predictions (owner, 20 Oct: "start a prediction bot now with the data collected and keep improving it, so
+I can see its progress"). LEARNING ONLY: a practice pick is never a buy signal, never a real alert, never shown to
+Discord customers -- and nothing here trades.
+
+A practice VERSION is a folder data/lab/practice/<vid>/ (vid like "P1-20261020": P + a number counting up + the day it
+was trained) holding manifest.json and the lab's own model files (model_T10_gb.joblib, model_T10_lr.joblib). The
+trainer writes a new version, then points data/lab/practice/current.json at it. The tracker's live part keeps the
+current version loaded (PracticeWatch: re-read when current.json changes, and every 5 minutes), runs its tries on the
+same rows the real ideas see, and writes the picks to their own book, data/v1/practice.db -- graded exactly like the
+real alerts, so the owner can watch each version's results.
+
+A practice version is not checked by the lab (that is why its picks are never real alerts). One check stays: it must
+have been trained with this process's Python and libraries, because a saved model may not load right otherwise.
+
+The top of this file is light (json, sqlite): the tracker's API reads the practice card without pandas or
+scikit-learn. The loader imports them only when it runs (inside the live part, which has them loaded already).
+"""
+import json
+import math
+import re
+import time
+from pathlib import Path
+
+PRACTICE_DIR = "practice"            # inside data/lab
+CURRENT_FILE = "current.json"
+MANIFEST_FILE = "manifest.json"
+BOOK_FILE = "practice.db"            # inside data/v1, next to alerts.db
+RECHECK_S = 300                      # current.json is re-read when it changes, and every 5 minutes anyway
+LIVE_MOMENTS = (2, 5, 10)            # the minutes the live part scores coins at (scanner.LIVE_MAX_LATE_S)
+VID_RE = re.compile(r"^P(\d+)-[A-Za-z0-9_-]{1,40}$")
+KINDS = ("low", "high", "eq0", "eq1", "ge1")
+
+
+def empty():
+    """What /api/practice says when there is no practice data at all."""
+    return {"current": None, "versions": [], "alerts": [], "by_version": [], "scorecard": None}
+
+
+def practice_dir(lab_dir):
+    return Path(lab_dir) / PRACTICE_DIR
+
+
+# ---------------------------------------------------------------- reading the files (light)
+def read_current(lab_dir):
+    """The current version's id from current.json; None if it is missing, damaged or names no proper version id."""
+    try:
+        cur = json.loads((practice_dir(lab_dir) / CURRENT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    vid = cur.get("version") if isinstance(cur, dict) else None
+    return vid if isinstance(vid, str) and VID_RE.fullmatch(vid) else None
+
+
+def read_manifest(lab_dir, vid):
+    """One version's manifest.json, or None (missing, damaged, or not this version's)."""
+    if not isinstance(vid, str) or not VID_RE.fullmatch(vid):
+        return None
+    try:
+        man = json.loads((practice_dir(lab_dir) / vid / MANIFEST_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(man, dict) or man.get("version") != vid or not isinstance(man.get("tries"), list):
+        return None
+    return man
+
+
+def read_manifests(lab_dir):
+    """{vid: manifest} for every version folder whose manifest can be read."""
+    try:
+        names = [p.name for p in practice_dir(lab_dir).iterdir() if p.is_dir() and VID_RE.fullmatch(p.name)]
+    except OSError:
+        return {}
+    out = {}
+    for vid in names:
+        man = read_manifest(lab_dir, vid)
+        if man is not None:
+            out[vid] = man
+    return out
+
+
+def _newest_first(vids, mans):
+    def key(vid):
+        man = mans.get(vid) or {}
+        m = VID_RE.fullmatch(str(vid))
+        n = man.get("n")
+        n = n if isinstance(n, int) and not isinstance(n, bool) else int(m.group(1)) if m else -1
+        t = man.get("trained_at")
+        return n, t if isinstance(t, (int, float)) and not isinstance(t, bool) else 0, str(vid)
+    return sorted(vids, key=key, reverse=True)
+
+
+def _base(man):
+    """A version's base rate: the runner share among its group's rows in its training data (its first try's)."""
+    for e in (man or {}).get("tries") or []:
+        b = ((e.get("learn") or {}) if isinstance(e, dict) else {}).get("base")
+        if isinstance(b, (int, float)) and not isinstance(b, bool):
+            return b
+    return None
+
+
+def _summary(man, current):
+    out = {k: v for k, v in man.items() if k != "tries"}
+    out["try_ids"] = [e["try"] for e in man["tries"] if isinstance(e, dict) and "try" in e]
+    out["is_current"] = current
+    return out
+
+
+def read_picks(data_dir):
+    """Every practice pick (the scorecard's columns, oldest first), read-only; [] before the first one."""
+    from tracker.scorecard import CARD_COLS, _ro
+    path = Path(data_dir) / BOOK_FILE
+    if not path.exists():
+        return []
+    db = _ro(path)
+    try:
+        return [dict(r) for r in db.execute(f"SELECT {', '.join(CARD_COLS)} FROM alerts ORDER BY alert_ts, id")]
+    finally:
+        db.close()
+
+
+def card(data_dir, lab_dir, now=None):
+    """Everything /api/practice shows except the list of latest picks (the API adds it): the current version's
+    manifest, every version (newest first), each version's results so far, and the scorecard of the practice tries --
+    the same bar as the real alerts, judged on practice picks. Read-only."""
+    from tracker import scorecard
+    now = now or time.time()
+    mans = read_manifests(lab_dir)
+    picks = read_picks(data_dir)
+    if not mans and not picks:
+        return empty()
+    cur = read_current(lab_dir)
+    current = mans.get(cur)
+    order = _newest_first(set(mans) | {a["freeze_id"] for a in picks}, mans)
+    migrated = scorecard.migrated_of(data_dir, {a["mint"] for a in picks})
+    sol = sorted(a["sol_usd"] for a in picks if a.get("sol_usd"))
+    fallback = sol[len(sol) // 2] if sol else None
+    freezes = {vid: {e["try"]: e for e in man["tries"] if isinstance(e, dict) and "try" in e}
+               for vid, man in mans.items()}
+    by_version = []
+    for vid in order:
+        mine = [a for a in picks if a["freeze_id"] == vid]
+        base = _base(mans.get(vid))
+        j = scorecard.judge(mine, base, migrated, fallback)
+        by_version.append({"version": vid, "trained_through": (mans.get(vid) or {}).get("trained_through"),
+                           "picks": len(mine), "graded": j["graded"], "runners": j["runners"], "hit": j["hit"],
+                           "base": base, "paper_usd": j["paper_usd"], "no_price_data": j["no_price_data"]})
+    live = {"freeze": cur, "tries": list(freezes[cur])} if current else None
+    return {"current": current, "versions": [_summary(mans[v], v == cur) for v in order if v in mans],
+            "alerts": [], "by_version": by_version,
+            "scorecard": scorecard.build(picks, live, freezes, migrated, now, fallback)}
+
+
+# ---------------------------------------------------------------- loading the current version (live part only)
+def load(lab_dir, trade_feed=False, models=None):
+    """The current practice version as LiveTries (freeze_id = the version id), so LiveTries.evaluate runs it exactly
+    as it runs the real ideas. Never raises: status "none" (no version yet), "live", "not_live" (none of its tries can
+    run on time) or "refused" with a plain reason -- and then no practice picks. models: {(file, mtime, size): model},
+    kept between loads so unchanged model files aren't unpickled again."""
+    from tracker.live_tries import LiveTries
+    try:
+        return _load(Path(lab_dir), trade_feed, models if models is not None else {})
+    except Exception as e:  # noqa: BLE001 -- no practice picks is always the safe answer
+        return LiveTries("refused", f"the practice version couldn't be loaded ({type(e).__name__}: {str(e)[:200]})")
+
+
+def _model(path, cache):
+    import joblib
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in cache:
+        cache[key] = joblib.load(path)
+    return cache[key]
+
+
+def _probe():
+    """One made-up row with every clue missing (busy, trades complete): a model that can't score it can't run live."""
+    import pandas as pd
+    from tracker.dataset import CLUE_COLUMNS
+    row = {c: float("nan") for c in CLUE_COLUMNS}
+    row.update(busy_by_t=1.0, meta_trades_ok=1.0)
+    return pd.DataFrame([row])
+
+
+def _load(lab_dir, trade_feed, models):
+    from tracker import lab
+    from tracker.live_tries import FREE_MODE_TRADE_MOMENT, REASONS, LiveTries, LiveTry
+    pdir = practice_dir(lab_dir)
+    if not (pdir / CURRENT_FILE).exists():
+        return LiveTries("none", "no practice version yet")
+    vid = read_current(lab_dir)
+    if vid is None:
+        return LiveTries("refused", f"{CURRENT_FILE} can't be read or names no proper version")
+    if not (pdir / vid / MANIFEST_FILE).exists():
+        return LiveTries("refused", f"version {vid} has no {MANIFEST_FILE}", vid)
+    man = read_manifest(lab_dir, vid)
+    if man is None:
+        return LiveTries("refused", f"version {vid}'s {MANIFEST_FILE} can't be read", vid)
+    have = lab.library_versions()
+    if man.get("versions") != have:
+        return LiveTries("refused", f"version {vid} was trained with other Python/library versions "
+                                    f"({man.get('versions')} -> {have}): a saved model may not load right -- "
+                                    f"train a new version on this machine", vid)
+
+    def refuse(why):
+        return LiveTries("refused", f"version {vid}: {why}", vid)
+    tries, not_live, seen = [], [], set()
+    for e in man["tries"]:
+        try:
+            t = LiveTry(e)
+        except (KeyError, TypeError, AttributeError) as ex:
+            return refuse(f"a damaged try in {MANIFEST_FILE} ({type(ex).__name__}: {str(ex)[:100]})")
+        if not isinstance(t.try_id, str) or t.try_id in seen:
+            return refuse(f"try {t.try_id!r} is listed twice or has no proper name")
+        seen.add(t.try_id)
+        thr = t.threshold
+        if isinstance(thr, bool) or not isinstance(thr, (int, float)) or not math.isfinite(thr):
+            return refuse(f"{t.try_id} has no usable cut-off")
+        if t.idea.group not in ("trade", "all") or t.idea.kind not in KINDS:
+            return refuse(f"{t.try_id} has an unknown group or kind")
+        if t.model_name is None and t.idea.id not in REASONS:
+            return refuse(f"{t.try_id}: unknown idea {t.idea.id}")
+        if t.model_name is not None and (t.model_name not in lab.MODEL_NAMES or t.idea.kind != "high"
+                                         or t.idea.clue != f"score_{t.model_name}"):
+            return refuse(f"{t.try_id}: not one of the lab's models")
+        if t.moment not in LIVE_MOMENTS:
+            not_live.append((t.try_id, f"not live: coins are scored live only at {LIVE_MOMENTS} minutes"))
+            continue
+        if t.needs_trades() and not trade_feed and t.moment < FREE_MODE_TRADE_MOMENT:
+            not_live.append((t.try_id, f"not live: needs the {t.moment}-minute trade feed (free mode has trades "
+                                       f"only after the 10-minute download)"))
+            continue
+        if t.model_name:
+            f = pdir / vid / f"model_T{t.moment}_{t.model_name}.joblib"
+            if not f.exists():
+                return refuse(f"the model file {f.name} is missing")
+            t.model = _model(f, models)
+            try:
+                lab.model_scores(t.model, _probe())
+            except Exception as ex:  # noqa: BLE001
+                return refuse(f"the model file {f.name} doesn't run on the clue columns ({type(ex).__name__})")
+        tries.append(t)
+    if not tries:
+        return LiveTries("not_live", f"version {vid}: none of its tries can run on time", vid, (), not_live)
+    return LiveTries("live", f"version {vid}: {len(tries)} practice tries running", vid, tries, not_live)
+
+
+class PracticeWatch:
+    """Keeps the current practice version loaded for the live part: re-read when current.json changes, and every
+    RECHECK_S anyway (model files that didn't change aren't unpickled again). check(now) -> LiveTries."""
+
+    def __init__(self, lab_dir, trade_feed=False, log=print, loader=None):
+        self.lab_dir, self.trade_feed, self.log = Path(lab_dir), trade_feed, log
+        self.loader = loader or load
+        self.tries = None
+        self._stamp, self._at = None, None
+        self._models = {}
+
+    def check(self, now):
+        p = practice_dir(self.lab_dir) / CURRENT_FILE
+        try:
+            st = p.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if self.tries is not None and stamp == self._stamp and 0 <= now - self._at < RECHECK_S:
+            return self.tries
+        before = (self.tries.status, self.tries.message) if self.tries else None
+        self.tries = self.loader(self.lab_dir, trade_feed=self.trade_feed, models=self._models)
+        in_use = {id(t.model) for t in self.tries.tries if t.model is not None}
+        self._models = {k: m for k, m in self._models.items() if id(m) in in_use}    # only the version in use
+        self._stamp, self._at = stamp, now
+        if (self.tries.status, self.tries.message) != before:
+            self.log(f"practice: {self.tries.status} -- {self.tries.message} (learning only, not a buy signal)")
+        return self.tries

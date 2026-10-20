@@ -2,11 +2,15 @@
 
 GET /api/status            -> is the tracker recording, coins in the last hour / 24 h, last launch seen, and
                               whether its live alerts part is on and how many ideas can alert
-                              ("live": {"on", "text", "ideas"})
+                              ("live": {"on", "text", "ideas", "practice": {"version"}}; the practice version
+                              making practice picks, or null)
 GET /api/coin/<mint>       -> what the tracker knows about one coin (or {"known": false})
 GET /api/alerts            -> the live alerts (newest first, ?limit=), with their reasons and 24 h grades
 GET /api/scorecard         -> the honest scorecard of the live ideas (?format=text: one line for reports); kept
                               for CARD_TTL_S, so a page polling every few seconds costs one build a half-minute
+GET /api/practice          -> practice picks (learning only, never a buy signal): the current practice version,
+                              every version's results, the latest picks and their scorecard (tracker/practice.py);
+                              kept for CARD_TTL_S like the scorecard
 The database is opened read-only per request; with WAL, the tracker's writes never block these reads.
 """
 import json
@@ -34,7 +38,9 @@ RUN_HEADER = "X-Runner-Tracker"               # only the extension sends it; a w
 
 CARD_TTL_S = 30
 _card_cache = {}
+_practice_cache = {}
 _card_lock = threading.Lock()
+PRACTICE_ALERTS = 60          # the latest practice picks /api/practice lists
 
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
@@ -71,12 +77,13 @@ ALERTS_MAX = 500
 ALERT_LIST_COLS = ", ".join(("id",) + tuple(c for c in ALERT_COLS if c != "row") + GRADE_COLS)
 
 
-def alerts_info(db_path, limit=100):
-    """The newest live alerts with their coin's name and ticker; grade fields are empty until 24 h have passed."""
+def alerts_info(db_path, limit=100, book="alerts.db"):
+    """The newest live alerts (book="practice.db": practice picks) with their coin's name and ticker; grade fields
+    are empty until 24 h have passed."""
     data_dir = Path(db_path).parent
-    if not (data_dir / "alerts.db").exists():
+    if not (data_dir / book).exists():
         return {"alerts": []}
-    db = _ro(data_dir / "alerts.db")
+    db = _ro(data_dir / book)
     try:
         rows = [dict(r) for r in db.execute(f"SELECT {ALERT_LIST_COLS} FROM alerts ORDER BY alert_ts DESC, id DESC LIMIT ?",
                                             (max(1, min(int(limit), ALERTS_MAX)),))]
@@ -111,6 +118,23 @@ def scorecard_info(db_path, now, as_text=False):
         with _card_lock:
             _card_cache[key] = (now, card)
     return {"text": text(card)} if as_text else card
+
+
+def practice_info(db_path, now):
+    """Practice picks (learning only, never a buy signal) -- tracker/practice.py card() plus the latest picks."""
+    from tracker.practice import BOOK_FILE, card
+    data_dir = Path(db_path).parent
+    key = str(data_dir.resolve())
+    with _card_lock:
+        hit = _practice_cache.get(key)
+    if hit and 0 <= now - hit[0] < CARD_TTL_S:
+        return hit[1]
+    out = card(data_dir, data_dir.parent / "lab", now)
+    if out["by_version"]:
+        out["alerts"] = alerts_info(db_path, PRACTICE_ALERTS, book=BOOK_FILE)["alerts"]
+    with _card_lock:
+        _practice_cache[key] = (now, out)
+    return out
 
 
 def status_info(db_path, now):
@@ -285,9 +309,9 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
                     out = status_info(db_path, clock())
                     if live_status is not None:
                         try:
-                            out["live"] = live_status()
+                            out["live"] = {"practice": {"version": None}, **live_status()}
                         except Exception:  # noqa: BLE001 -- the status page must answer anyway
-                            out["live"] = {"on": False, "text": "unknown", "ideas": 0}
+                            out["live"] = {"on": False, "text": "unknown", "ideas": 0, "practice": {"version": None}}
                     return self._send(200, out)
                 if path == "/api/alerts":
                     limit = query.get("limit", "100")
@@ -295,6 +319,8 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
                                                        else 100))
                 if path == "/api/scorecard":
                     return self._send(200, scorecard_info(db_path, clock(), query.get("format") == "text"))
+                if path == "/api/practice":
+                    return self._send(200, practice_info(db_path, clock()))
                 if path == "/api/running":
                     if self.headers.get(RUN_HEADER) != "1":
                         return self._send(403, {"error": "forbidden"})

@@ -195,7 +195,8 @@ def text(card):
 
 
 def load(data_dir, lab_dir, now=None):
-    """Read everything the scorecard needs, read-only: alerts.db, live.json, the freezes, the coins' graduation times."""
+    """Read everything the scorecard needs, read-only: alerts.db, live.json, the freezes, the coins' graduation times.
+    (Practice picks have their own card: tracker/practice.py card().)"""
     data_dir, lab_dir = Path(data_dir), Path(lab_dir)
     alerts = []
     if (data_dir / "alerts.db").exists():
@@ -219,8 +220,15 @@ def load(data_dir, lab_dir, now=None):
             freezes[fid] = {t["try"]: t for t in fr.get("tries", []) if isinstance(t, dict) and "try" in t}
         except (OSError, ValueError, TypeError, AttributeError):
             pass
+    migrated = migrated_of(data_dir, {a["mint"] for a in alerts})
+    sol = sorted(a["sol_usd"] for a in alerts if a.get("sol_usd"))
+    return build(alerts, live, freezes, migrated, now, sol[len(sol) // 2] if sol else None)
+
+
+def migrated_of(data_dir, mints):
+    """{mint: seconds from launch to graduation} for these coins that graduated, read-only from tracker.db."""
+    data_dir, mints = Path(data_dir), sorted(mints)
     migrated = {}
-    mints = sorted({a["mint"] for a in alerts})
     if mints and (data_dir / "tracker.db").exists():
         db = _ro(data_dir / "tracker.db")
         try:
@@ -232,5 +240,4 @@ def load(data_dir, lab_dir, now=None):
                         migrated[m] = mig - created
         finally:
             db.close()
-    sol = sorted(a["sol_usd"] for a in alerts if a.get("sol_usd"))
-    return build(alerts, live, freezes, migrated, now, sol[len(sol) // 2] if sol else None)
+    return migrated

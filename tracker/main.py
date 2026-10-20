@@ -82,13 +82,23 @@ class Tracker:
                 self._drop_live(f"not started ({type(e).__name__}: {str(e)[:200]})")
 
     def live_status(self):
-        """For /api/status (the Radar tab): is the live alerts part on, its status words, and how many ideas can
-        actually alert right now ("ideas"; 0 while it starts, when nothing is live, or when it is off)."""
+        """For /api/status (the Radar tab): is the live alerts part on, its status words, how many ideas can
+        actually alert right now ("ideas"; 0 while it starts, when nothing is live, or when it is off), and which
+        practice version is making practice picks (learning only, never alerts; None when none is)."""
         live = self.live
         if live is not None:
             on = live.state == "on"
-            return {"on": on, "text": live.status_text(self.clock()), "ideas": self._live_ideas(live) if on else 0}
-        return {"on": False, "text": f"off: {self.live_off}" if self.live_off else "off", "ideas": 0}
+            return {"on": on, "text": live.status_text(self.clock()), "ideas": self._live_ideas(live) if on else 0,
+                    "practice": {"version": self._practice_version(live) if on else None}}
+        return {"on": False, "text": f"off: {self.live_off}" if self.live_off else "off", "ideas": 0,
+                "practice": {"version": None}}
+
+    @staticmethod
+    def _practice_version(live):
+        try:
+            return live.practice_version()
+        except Exception:  # noqa: BLE001 -- the status page must answer anyway
+            return None
 
     @staticmethod
     def _live_ideas(live):
