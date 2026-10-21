@@ -259,9 +259,10 @@ def test_grades_not_starved_by_trades():
     t.store.add_coin({"mint": "g", "created": now - 26 * 3600, "trades_saved": 3})
     t.store.schedule("g", "grade5m", 25.5 * 60, now - 1800)
     for i in range(50):
-        t.store.add_coin({"mint": f"t{i}", "created": now - 120})
+        t.store.add_coin({"mint": f"t{i}", "created": now - 120, "last_m5": 40})   # busy: a download is due
         t.store.schedule(f"t{i}", "trades", 2, now - 10, deadline=now + 300)
     t.schedule_pump(now)
+    assert t.queue.qsize() == 51                             # the trade jobs really compete
     assert t.queue.get(0).kind == "grade5m"
     t.store.close()
 

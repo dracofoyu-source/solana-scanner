@@ -27,9 +27,10 @@ TRADE_AGES_MIN = [10, 60]          # owner 15 Oct: one full grab at 10 min (6% o
 TRADE_DELAY_S = 40                # trade fetch runs after that age's snapshot has had time to land
 TRADE_GATE_M5_TXNS = 30           # 15 Oct data: all 11 runners had >= 35 trades/5 min at age 3 min
 TRADE_MAX_PAGES = 40              # 100 trades a page, newest first (the 60-minute top-up)
-# Owner 20 Oct: the 10-minute download may take up to 100 pages (10,000 trades, ~5 min of the worker): at 40, ~43 of the
-# busiest coins a day (~4.5% of runners) stopped short of their launch and got no trade clues in the lab.
-TRADE_MAX_PAGES_FIRST = 100
+# Owner 20 Oct: the 10-minute download may go deeper: at 40 pages, ~43 of the busiest coins a day (~4.5% of runners)
+# stopped short of their launch and got no trade clues in the lab. 80 (8,000 trades, ~4 min at 3 s a page) still lands
+# inside the live 10-minute window (scanner.LIVE_MAX_LATE_S[10] = 300 s) when the job starts on time; 100 never could.
+TRADE_MAX_PAGES_FIRST = 80
 TRADE_DEADLINE_S = {10: 900, 60: 1800}
 EARLY_FAKE_SAMPLE_PCT = 10        # also grab 1 in 10 coins that were busy earlier but are quiet at 10 min
 TRADE_RETRY_S = 60                # a failed grab is retried a minute later (its deadline still applies)

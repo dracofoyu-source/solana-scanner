@@ -327,4 +327,37 @@ def test_ten_minute_fallback_waits_for_a_full_first_grab():
     assert TEN_FALLBACK_S == 600 + TRADE_DELAY_S + TRADE_DEADLINE_S[10] + TRADE_MAX_PAGES_FIRST * 60 / PUMP_PER_MIN + 60
 
 
+def test_first_download_failure_past_the_top_up_cap_is_retried():
+    """A failed page between the top-up cap and the first-grab cap is a failure (retried, nothing saved), not a cap."""
+    from tracker.config import TRADE_MAX_PAGES, TRADE_MAX_PAGES_FIRST, TRADE_RETRY_S
+
+    class FailAt:
+        def __init__(self, n): self.fail, self.calls = n, 0
+        def get_json(self, url, params=None, timeout=20):
+            self.calls += 1
+            if self.calls == self.fail:
+                return 429, None
+            i = self.calls - 1
+            return 200, {"trades": [tr(10**6 - 2 * i), tr(10**6 - 2 * i - 1)],
+                         "pagination": {"nextCursor": f"c{i + 1}", "hasMore": True}}
+    bad = (TRADE_MAX_PAGES + TRADE_MAX_PAGES_FIRST) // 2
+    d, s = mk(clock=lambda: 5000.0)
+    s.update_coin("m", last_m5=500, m5_at10=500, peak_at10=500)
+    s.schedule("m", "trades", 10, 1.0, deadline=9000.0)
+    h = FailAt(bad)
+    trade_job(s, h, "m", 10)
+    c = s.coin("m")
+    assert h.calls == bad and c["last_slot"] is None and (c["trades_saved"] or 0) == 0
+    assert tuple(s.db.execute("SELECT state, due FROM checkpoints").fetchone()) == (0, 5000.0 + TRADE_RETRY_S)
+    s.close()
+
+
+def test_an_on_time_first_grab_fits_the_live_ten_minute_window():
+    """Owner 20 Oct review: a busy coin's live 10-minute row waits for its download; past 300 s it is 'late' for every
+    idea. A full first grab that starts on time must land inside that window (3 s a page + a margin for answers)."""
+    from tracker.config import PUMP_PER_MIN, TRADE_DELAY_S, TRADE_MAX_PAGES_FIRST
+    from tracker.scanner import LIVE_MAX_LATE_S
+    assert TRADE_DELAY_S + (TRADE_MAX_PAGES_FIRST - 1) * 60 / PUMP_PER_MIN + 20 <= LIVE_MAX_LATE_S[10]
+
+
 if __name__ == "__main__": run(globals())
