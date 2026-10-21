@@ -1,7 +1,8 @@
 # Daily PRACTICE model for the Solana runner tracker -- learning only: it never trades, its picks are never a buy
 # signal, and they are never shown to Discord customers.
-# Runs `python tools\server_lab.py practice-train --go`: copies the server's data, builds the dataset on this laptop,
-# retrains the lab's own models on every counted coin so far, and makes that new version current on the server.
+# Runs `python tools\server_lab.py clean-up` (temp folders a day old) and then `practice-train --go`: copies the
+# server's data, builds the dataset on this laptop, retrains the lab's own models on every counted coin so far, and
+# makes that new version current on the server.
 # Meant for Windows Task Scheduler -- this script does NOT register itself. Everything it prints is appended to
 # data\practice_daily.log in this repo. Exit code: 0 done, 1 failed, 2 stopped by a safety check (nothing changed).
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -17,6 +18,9 @@ $env:PYTHONIOENCODING = "utf-8"
 Set-Location $root
 try {
     # the tool writes its own log lines (UTF-8, with a header and the exit code); the console copy is not needed
+    # first: temp folders of earlier runs that are a day old and no longer running go (here and on the server);
+    # if that fails the training still runs, and its exit code is the one this script returns
+    & $py -u (Join-Path $root "tools\server_lab.py") --log $log clean-up | Out-Null
     & $py -u (Join-Path $root "tools\server_lab.py") --log $log practice-train --go | Out-Null
     $code = $LASTEXITCODE
 } catch {

@@ -60,6 +60,7 @@ class FakeServer:
         self.calls, self.actions, self.units, self.chosen, self.overrides = [], [], [], [], {}
         self.status = [{"live": {"on": True, "text": "1 idea live", "ideas": 1}}]
         self.unit_state, self.kill_units = "ActiveState=inactive\nResult=success\n", False
+        self.unit_list, self.choose_rc, self.fail_get = "", 0, set()
 
     def path(self, s):
         return s.replace(sl.HOME, self.home.as_posix())
@@ -89,6 +90,9 @@ class FakeServer:
             return self._remote(action, self.path(raw))
         if words[:2] == ["systemctl", "show"]:
             return 0, self.unit_state, ""
+        if words[:2] == ["systemctl", "list-units"]:
+            assert words[-1] == "serverlab-*" and "'serverlab-*'" in argv[-1]     # quoted: the shell never globs it
+            return 0, self.unit_list, ""
         if "reset-failed" in words:
             self.actions.append("reset-failed")
             return 0, "", ""
@@ -97,6 +101,8 @@ class FakeServer:
             return 0, json.dumps(st), ""
         if "tracker.live_tries" in words:
             self.chosen.append(words)
+            if self.choose_rc:
+                return self.choose_rc, "", "lab.FreezeMismatch: the code on disk changed since the tracker started"
             return 0, "live: H13gb@T10/1%\nstatus: live -- 1 idea(s) live", ""
         raise AssertionError(f"unexpected server command: {argv[-1]}")
 
@@ -115,6 +121,9 @@ class FakeServer:
         else:
             s, d = cwd / src, Path(self.path(dst[len(pre):]))
         assert "/" not in (dst if src.startswith(pre) else src)    # the laptop side is a bare name in its folder
+        if src.startswith(pre) and s.name in self.fail_get:          # a Wi-Fi drop: half a file arrives
+            d.write_bytes(b"half")
+            return 1, "", "client_loop: send disconnect: Broken pipe"
         if not s.exists():
             return 1, "", f"scp: {s}: No such file or directory"
         if rec:
@@ -245,6 +254,7 @@ def test_manifest_shape():
                              "note", "tries"]
         assert man["version"] == "P3-20261020" and man["n"] == 3 and man["trained_at"] == NOW
         assert man["versions"] == versions and "PRACTICE" in man["note"] and "not a buy signal" in man["note"]
+        assert "same coins it learned from" in man["note"] and "not a hit rate" in man["note"]   # in-sample numbers
         c = lab.counted(lab.read_dataset(ds))
         g = lab.group(c[c["moment"] == 10], "trade")
         seen = lab._model_rows(g)
@@ -258,7 +268,8 @@ def test_manifest_shape():
         assert [t["try"] for t in man["tries"]] == ["P3-20261020:H13gb@T10/1%", "P3-20261020:H13lr@T10/1%"]
         for t in man["tries"]:
             name = t["idea"]["id"][3:]
-            assert list(t) == ["try", "idea", "moment", "cutoff", "threshold", "learn"]
+            assert list(t) == ["try", "idea", "moment", "cutoff", "threshold", "learn_rows", "learn"]
+            assert t["learn_rows"] == "training (in-sample)"         # like the lab's own "held-out" / "all"
             assert t["idea"] == {"id": f"H13{name}", "clue": f"score_{name}", "kind": "high", "group": "trade"}
             assert t["moment"] == 10 and t["cutoff"] == 1 and isinstance(t["threshold"], float)
             assert list(t["learn"]) == ["base", "alerts", "runners"] and math.isclose(t["learn"]["base"],
@@ -413,6 +424,7 @@ def test_test_run_go_learns_and_checks_on_the_server():
         assert len(fids) == 1
         events = [json.loads(x) for x in (fake.lab / "lab_log.jsonl").read_text(encoding="utf-8").splitlines()]
         assert [e["event"] for e in events] == ["note", "learn", "check"] and "owner test note" in events[0]["text"]
+        assert events[0]["text"].startswith("owner test note: this learn runs with the days so far")
         assert "minimum lifted from 7 to" in events[0]["text"] and lab.MIN_LEARN_DAYS == 7      # back to normal
         fr = json.loads((fake.lab / fids[0] / "freeze.json").read_text(encoding="utf-8"))
         assert Path(fr["dataset_path"]).parent == fake.lab and fr["synthetic"] is False
@@ -424,8 +436,26 @@ def test_test_run_go_learns_and_checks_on_the_server():
         assert bool(fake.chosen) == passed
         text = "\n".join(out)
         assert f"Lab test {fids[0]}" in text and "Reports saved here (not committed)" in text
-        assert passed or "Nothing passed, so there are no alerts" in text
+        assert passed or "Nothing passed in this test; the live ideas (if any) are unchanged" in text
         assert list(fake.tmp.iterdir()) == [] and list((Path(d) / "laptop").iterdir()) == []
+
+
+def passing_lab(fake, check_report=True):
+    """learn + check on the fake server: freeze F1, where H13gb passes (two near misses)."""
+    def learn(a):
+        (fake.lab / "F1").mkdir(parents=True)
+        (fake.lab / "F1" / "learn_report.md").write_text("learn", encoding="utf-8")
+        return {"freeze": "F1", "cuts": {"learn": [0, 1]}, "counted_days": 3.0}
+
+    def check(a):
+        if check_report:
+            (fake.lab / "F1" / "report.md").write_text("report", encoding="utf-8")
+        summary = [{"try": "H13gb@T10/1%", "verdict": "pass", "checkA": mm(), "checkB": mm()},
+                   {"try": "H3@T10/1%", "verdict": "too few alerts", "checkA": mm(alerts=3),
+                    "checkB": mm(alerts=2, pnl=-50)},
+                   {"try": "H5@T10/1%", "verdict": "fail", "checkA": mm(pnl=-5), "checkB": mm()}]
+        return {"freeze": "F1", "passed": ["H13gb@T10/1%"], "report": "", "checked_before": 1, "summary": summary}
+    fake.overrides.update(learn=learn, check=check)
 
 
 def test_passed_tries_become_live():
@@ -434,20 +464,7 @@ def test_passed_tries_become_live():
         (Path(d) / "research").mkdir()
         day = time.strftime("%Y-%m-%d", time.localtime(clock()))
         (Path(d) / "research" / f"lab-run-{day}-report.md").write_text("an earlier run today", encoding="utf-8")
-
-        def learn(a):
-            (fake.lab / "F1").mkdir(parents=True)
-            (fake.lab / "F1" / "learn_report.md").write_text("learn", encoding="utf-8")
-            return {"freeze": "F1", "cuts": {"learn": [0, 1]}, "counted_days": 3.0}
-
-        def check(a):
-            (fake.lab / "F1" / "report.md").write_text("report", encoding="utf-8")
-            summary = [{"try": "H13gb@T10/1%", "verdict": "pass", "checkA": mm(), "checkB": mm()},
-                       {"try": "H3@T10/1%", "verdict": "too few alerts", "checkA": mm(alerts=3),
-                        "checkB": mm(alerts=2, pnl=-50)},
-                       {"try": "H5@T10/1%", "verdict": "fail", "checkA": mm(pnl=-5), "checkB": mm()}]
-            return {"freeze": "F1", "passed": ["H13gb@T10/1%"], "report": "", "checked_before": 1, "summary": summary}
-        fake.overrides.update(learn=learn, check=check)
+        passing_lab(fake)
         fake.status = [{}, {"live": {"on": True, "text": "starting", "ideas": 0}},
                        {"live": {"on": True, "text": "1 idea live", "ideas": 1}}]
         note = "owner: 'Yes, make it live' ($50 test)"
@@ -462,6 +479,208 @@ def test_passed_tries_become_live():
         assert text.index("H5@T10/1%") < text.index("H3@T10/1%")              # the nearest miss first
         assert (Path(d) / "research" / f"lab-run-{day}-report-2.md").read_text(encoding="utf-8") == "report"
         assert (Path(d) / "research" / f"lab-run-{day}-report.md").read_text(encoding="utf-8") == "an earlier run today"
+
+
+def test_a_failed_report_download_never_stops_choose():
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, clock = make(d)
+        passing_lab(fake, check_report=False)            # report.md can't be downloaded (as after a Wi-Fi drop)
+        assert tool.test_run(go=True, note="owner: 'Yes'") == 0
+        assert len(fake.chosen) == 1                     # the passing try was still made live
+        text = "\n".join(out)
+        assert text.index("Lab test F1: 1 of 3 tries passed") < text.index("live: H13gb@T10/1%")   # result first
+        assert "Nearest misses:" in text and "Passed (now chosen as live ideas): H13gb@T10/1%" in text
+        assert "WARNING: couldn't download report.md" in text
+        assert f"These reports stay on the server (copy them later): {sl.LAB}/F1/report.md" in text
+        day = time.strftime("%Y-%m-%d", time.localtime(clock()))
+        assert sorted(p.name for p in (Path(d) / "research").iterdir()) == [f"lab-run-{day}-learn.md"]  # no half file
+        assert list(fake.tmp.iterdir()) == [] and list((Path(d) / "laptop").iterdir()) == []
+
+
+def test_a_failed_choose_still_shows_the_result_and_the_command():
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, clock = make(d)
+        clock.t = time.mktime((2026, 10, 22, 12, 0, 0, 0, 0, -1))
+        passing_lab(fake)
+        fake.choose_rc = 1
+        e = raises(lambda: tool.test_run(go=True), sl.ToolError, "they were NOT made live")
+        note = "no note given (tools/server_lab.py test-run --go, Thu 22 Oct 2026)"
+        assert sl.choose_command("F1", note) in str(e)
+        w = fake.chosen[0]
+        assert w[w.index("--note") + 1] == note == sl.default_note(clock()) and "owner" not in note
+        text = "\n".join(out)
+        assert "Lab test F1: 1 of 3 tries passed" in text and "Nearest misses:" in text
+        assert "Making them live ideas FAILED" in text and "Run this on the server by hand" in text
+        assert "Passed (now chosen" not in text and "Reports saved here" in text
+        assert len(list((Path(d) / "research").iterdir())) == 2
+        kept = next(fake.tmp.iterdir())                  # the failed run's small files stay for a look
+        assert json.loads((kept / "learn.args.json").read_text(encoding="utf-8"))["note"] == note   # learn's note too
+
+
+def test_a_failure_removes_the_big_copies():
+    def leftovers(root):
+        return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*"))
+    # the download breaks off twice: the server's tar and the laptop's half file both go; the small files stay
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, _ = make(d)
+        fake.fail_get = {"snap.tar"}
+        raises(lambda: tool.test_run(go=False), sl.ToolError, "downloading")
+        work = next(fake.tmp.iterdir()).name
+        assert "tidy" in fake.actions and leftovers(fake.tmp) == [work, f"{work}/SNAPSHOT_TS"]
+        assert leftovers(Path(d) / "laptop") == [work]
+        assert "Kept the small temp files" in out[-1]
+    # the copy arrives changed: the same
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, _ = make(d)
+        fake.overrides["snapshot"] = lambda a: {**sl.r_snapshot(a), "sha256": "0" * 64}
+        raises(lambda: tool.practice_train(go=True), sl.ToolError, "sha256 differs")
+        work = next(fake.tmp.iterdir()).name
+        assert leftovers(fake.tmp) == [work, f"{work}/SNAPSHOT_TS"] and leftovers(Path(d) / "laptop") == [work]
+    # the dataset build crashes: the unpacked copy (the whole database) goes
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, _ = make(d)
+
+        def crash(*a, **kw):
+            raise MemoryError("build ran out of memory")
+        tool.builder = crash
+        raises(lambda: tool.practice_train(go=True), MemoryError)
+        work = next(fake.tmp.iterdir()).name
+        assert leftovers(fake.tmp) == [work, f"{work}/SNAPSHOT_TS"] and leftovers(Path(d) / "laptop") == [work]
+    # on the server only the big copies go, and only in this tool's own folders
+    with tempfile.TemporaryDirectory() as d:
+        w = Path(d) / "server-lab-20261020-101010-test"
+        w.mkdir()
+        for n in ("snap.tar", "snap.tar.part", "tracker.db", "tracker.db-journal", "dataset_all_2026-10-20_1010.csv.gz",
+                  "learn.log", "learn.args.json", "learn.result.json", "server_lab.py"):
+            (w / n).write_text("x", encoding="utf-8")
+        assert sorted(sl.r_tidy({"work": str(w)})["removed"]) == ["dataset_all_2026-10-20_1010.csv.gz", "snap.tar",
+                                                                  "snap.tar.part", "tracker.db", "tracker.db-journal"]
+        assert sorted(p.name for p in w.iterdir()) == ["learn.args.json", "learn.log", "learn.result.json",
+                                                       "server_lab.py"]
+        raises(lambda: sl.r_tidy({"work": d}), words="work folders")
+
+
+def test_reading_a_unit_result_twice_changes_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        w = Path(d) / "server-lab-20261020-101010-test"
+        w.mkdir()
+        (w / "check.result.json").write_text(json.dumps({"freeze": "F1"}), encoding="utf-8")
+        (w / "check.log").write_text("checking\n", encoding="utf-8")
+        args = json.dumps({"path": str(w / "check.result.json"), "log": str(w / "check.log")})
+        answers = []
+        for _ in range(2):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                assert sl.remote_main(["result", args]) == 0
+            answers.append(sl._marked(buf.getvalue()))
+        assert answers[0] == answers[1] == {"result": {"freeze": "F1"}, "log_tail": ["checking"]}
+        assert json.loads((w / "check.result.json").read_text(encoding="utf-8")) == {"freeze": "F1"}
+
+
+def log_events(fake, *events):
+    fake.lab.mkdir(parents=True, exist_ok=True)
+    with open(fake.lab / "lab_log.jsonl", "a", encoding="utf-8") as f:
+        for event, fid in events:
+            f.write(json.dumps({"time": 1.0, "event": event, "freeze": fid}) + "\n")
+
+
+def test_a_failed_check_can_be_finished_with_resume():
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, clock = make(d)
+        clock.t = time.mktime((2026, 10, 22, 12, 0, 0, 0, 0, -1))
+
+        def check_oom(a):
+            raise MemoryError("check ran out of memory")
+        fake.overrides["check"] = check_oom
+        e = raises(lambda: tool.test_run(go=True, note="owner: 'run it'"), sl.ToolError, "'check' failed on the server")
+        fid = next(p.name for p in fake.lab.iterdir() if (p / "freeze.json").exists())
+        assert sl.FREEZE_RE.match(fid) and sl.resume_command(fid) in str(e) and "only its check failed" in str(e)
+        events = [json.loads(x) for x in (fake.lab / "lab_log.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert [x["event"] for x in events] == ["note", "learn"]               # no check was logged
+        failed_work = sorted(p.name for p in fake.tmp.iterdir())
+        assert len(failed_work) == 1
+        raises(lambda: tool.test_run(go=False), words="not clean yet")       # the reviewer's case: a new run waits
+        del fake.overrides["check"]
+        out.clear()
+        units = len(fake.units)
+        assert tool.test_run(resume=fid) == 0                                 # dry run: looks, runs nothing
+        assert len(fake.units) == units and "new-work" not in fake.actions
+        text = "\n".join(out)
+        assert f"Lab freeze {fid}: its learn ended, its check never did." in text and "check B:" in text
+        assert "Dry run: nothing was checked" in text
+        out.clear()
+        assert tool.test_run(go=True, resume=fid) == 0                       # the real check on the same freeze
+        assert [u[u.index("remote") + 1] for u in fake.units[units:]] == ["check"]
+        assert "MemoryMax=1400M" in fake.units[-1] and "snapshot" not in fake.actions[fake.actions.index("new-work"):]
+        events = [json.loads(x) for x in (fake.lab / "lab_log.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert [x["event"] for x in events] == ["note", "learn", "check"] and events[-1]["freeze"] == fid
+        assert len([p for p in fake.lab.iterdir() if (p / "freeze.json").exists()]) == 1       # nothing learned again
+        text = "\n".join(out)
+        assert f"Lab test {fid}:" in text and "Reports saved here (not committed)" in text
+        passed = bool(events[-1]["passed"])
+        assert bool(fake.chosen) == passed
+        if passed:
+            w = fake.chosen[0]
+            assert w[w.index("--note") + 1] == sl.default_note(clock(), "test-run --resume")
+        assert sorted(p.name for p in fake.tmp.iterdir()) == failed_work      # the resume's own folder is gone
+        assert sorted(p.name for p in (Path(d) / "laptop").iterdir()) == failed_work
+        raises(lambda: tool.test_run(go=True, resume=fid), words="already checked")    # never twice
+
+
+def test_resume_refuses_what_it_must_not_finish():
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, clock = make(d)
+        for bad in ("../x", "F1", "20261020-101010-ABCD", "20261020-101010-abcd/.."):
+            raises(lambda: tool.test_run(go=True, resume=bad), words="not a lab freeze name")
+        assert fake.actions == []                                             # refused before any server call
+        quiet = io.StringIO()
+        with contextlib.redirect_stdout(quiet):
+            assert sl.main(["test-run", "--resume", "../x", "--go"], tool=tool) == 2
+        assert "STOPPED: '../x' is not a lab freeze name" in quiet.getvalue()
+        raises(lambda: tool.test_run(go=True, resume="20261020-101010-abcd"), words="there is no lab freeze")
+        raises(lambda: sl.r_freeze_state({"lab": str(fake.lab), "freeze": "../../etc"}), words="not a lab freeze")
+        a, b, c, made_up = "20261020-101010-aaaa", "20261021-101010-bbbb", "20261022-101010-cccc", "20261023-0000-x"
+        add_freeze(fake, a, 10.0)
+        raises(lambda: tool.test_run(go=True, resume=a), words="its learn never ended")
+        log_events(fake, ("learn", a), ("check", a))
+        raises(lambda: tool.test_run(go=True, resume=a), words="already checked")
+        add_freeze(fake, "20261020-111111-dddd", 10.0, synthetic=True)
+        log_events(fake, ("learn", "20261020-111111-dddd"))
+        raises(lambda: tool.test_run(go=True, resume="20261020-111111-dddd"), words="made-up coins")
+        for f in (b, c):
+            add_freeze(fake, f, 10.0)
+            log_events(fake, ("learn", f))
+        add_freeze(fake, made_up, 10.0, synthetic=True)                     # made-up freezes never count as newer
+        raises(lambda: tool.test_run(go=True, resume=b), words=f"newer lab freezes are on the server ({c})")
+        fake.unit_list = "serverlab-server-lab-20261022-090000-test-check.service loaded active running python\n"
+        raises(lambda: tool.test_run(go=True, resume=c), words="still runs on the server")
+        assert not fake.units and "new-work" not in fake.actions and list(fake.tmp.iterdir()) == []
+        fake.unit_list = ""
+        assert tool.test_run(go=False, resume=c) == 0 and not fake.units      # the newest, learned, unchecked: ok
+
+
+def test_lost_server_messages_say_what_to_do():
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, _ = make(d)
+        passing_lab(fake)
+        real = tool.server.run_unit
+
+        def lost(step, *a, **kw):
+            if step == "check":
+                raise sl.StillRunning("lost the server while 'check' runs there (it keeps going; log x)")
+            return real(step, *a, **kw)
+        tool.server.run_unit = lost
+        e = raises(lambda: tool.test_run(go=True, note="owner: 'go'"), sl.StillRunning, "keeps going on the server")
+        assert sl.choose_command("F1", "owner: 'go'") in str(e) and sl.resume_command("F1") in str(e)
+        assert "NOT live yet" in str(e) and not fake.chosen
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, _ = make(d)
+
+        def lost_learn(step, *a, **kw):
+            raise sl.StillRunning("lost the server while 'learn' runs there (it keeps going; log x)")
+        tool.server.run_unit = lost_learn
+        e = raises(lambda: tool.test_run(go=True), sl.StillRunning, "learn.result.json")
+        assert "--resume <that freeze id> --go" in str(e)
 
 
 def test_live_wait_gives_up_after_8_minutes():
@@ -484,7 +703,9 @@ def test_a_failed_server_step_reports_its_log():
         fake.overrides["learn"] = learn
         e = raises(lambda: tool.test_run(go=True), sl.ToolError, "'learn' failed on the server: MemoryError: out of")
         assert not isinstance(e, sl.Refused) and "loading 57,945 coins" in str(e)
-        assert [p.name[-4:] for p in fake.tmp.iterdir()] == ["test"] and "Kept the temp folders" in out[-1]
+        assert [p.name[-4:] for p in fake.tmp.iterdir()] == ["test"] and "Kept the small temp files" in out[-1]
+        kept = next(fake.tmp.iterdir())
+        assert {"learn.log", "learn.args.json", "learn.result.json"} <= {p.name for p in kept.iterdir()}
     with tempfile.TemporaryDirectory() as d:
         tool, fake, out, _ = make(d)
         fake.kill_units, fake.unit_state = True, "ActiveState=failed\nResult=oom-kill\n"
@@ -528,7 +749,8 @@ def test_practice_go_installs_the_next_version():
 
 def test_clean_up_removes_only_its_own_folders():
     with tempfile.TemporaryDirectory() as d:
-        tool, fake, out, _ = make(d)
+        tool, fake, out, clock = make(d)
+        clock.t = time.mktime((2026, 10, 25, 12, 0, 0, 0, 0, -1))           # both of "mine" are days old
         mine = ["server-lab-20261020-101010-test", "server-lab-20261021-090000-practice"]
         others = ["candle-backup", "server-lab-20261020-101010-other", "server-lab-20261020-101010-test.old",
                   "server-lab-x"]
@@ -545,7 +767,37 @@ def test_clean_up_removes_only_its_own_folders():
         assert sorted(p.name for p in fake.tmp.iterdir()) == others
         assert sorted(p.name for p in laptop.iterdir()) == [others[0]]
         raises(lambda: sl.r_clean({"tmp": str(fake.tmp), "names": ["candle-backup"]}), words="not one of")
+        raises(lambda: sl.r_clean({"tmp": str(fake.tmp), "names": None}), words="exact folder names")
         assert (fake.tmp / "candle-backup" / "f").exists()
+
+
+def test_clean_up_skips_young_and_running_folders():
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, clock = make(d)
+        clock.t = time.mktime((2026, 10, 21, 12, 0, 0, 0, 0, -1))
+        done = "server-lab-20261019-090000-test"            # 2 days old, its units ended: goes
+        running = "server-lab-20261019-100000-test"         # 2 days old, but its learn still runs there: stays
+        young = "server-lab-20261021-090000-practice"       # 3 hours old: the daily practice may still use it
+        odd = "server-lab-20261399-000000-test"             # a date that can't be read counts as old
+        for n in (done, running, young, odd):
+            (fake.tmp / n).mkdir()
+            (fake.tmp / n / "learn.log").write_text("x", encoding="utf-8")
+        laptop = Path(d) / "laptop"
+        for n in (done, running, young):
+            (laptop / n).mkdir(parents=True)
+        fake.unit_list = (f"serverlab-{running}-learn.service loaded active running /home/ubuntu/venv/bin/python -u\n"
+                          f"● serverlab-{done}-check.service loaded failed failed /home/ubuntu/venv/bin/python\n"
+                          "candle-tracker.service loaded active running Candle tracker\n")
+        assert tool.server.busy_works() == {running}
+        assert tool.clean_up() == 0
+        assert sorted(p.name for p in fake.tmp.iterdir()) == sorted([running, young])
+        assert sorted(p.name for p in laptop.iterdir()) == sorted([running, young])
+        assert "kept 2 folder(s) less than a day old or still running" in out[-1]
+        raises(lambda: tool.clean_up(running), words="still runs")           # not even by name while it runs
+        assert (fake.tmp / running / "learn.log").exists()
+        assert tool.clean_up(young) == 0                                     # by name: whatever its age
+        assert sorted(p.name for p in fake.tmp.iterdir()) == [running] and not (laptop / young).exists()
+        assert sl.work_age_s(young, clock()) == 3 * 3600 and sl.work_age_s(odd, clock()) == math.inf
 
 
 def test_main_logs_and_exit_codes():

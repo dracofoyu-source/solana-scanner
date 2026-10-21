@@ -8,8 +8,9 @@ the frozen models later). The proven 19 Oct procedure, as commands:
 
     python tools/server_lab.py check-code             # clue code + test rules: laptop == server? (every run checks it)
     python tools/server_lab.py test-run [--go]        # the owner's clean lab test: the plan; --go runs it on the server
+    python tools/server_lab.py test-run --resume FREEZE [--go]   # finishes a lab test whose check never ended
     python tools/server_lab.py practice-train [--go]  # PRACTICE model (learning only, not a buy signal); --go installs
-    python tools/server_lab.py clean-up [--work NAME] # removes this tool's temp folders here and on the server
+    python tools/server_lab.py clean-up [--work NAME] # removes this tool's temp folders (a day old, not running)
 
 The steps: the server copies its data (sqlite backup of tracker.db + the trades/snapshots/candles day files, one tar in
 ~/tmp/<work>) -> download + sha256 check -> the dataset is built here (~5 min) -> test-run: upload it, then the lab's
@@ -63,8 +64,12 @@ UNIT_BUSY = ("active", "activating", "deactivating", "reloading")
 UNIT_POLL_S, UNIT_MAX_S = 15, 4 * 3600
 LIVE_WAIT_S, LIVE_POLL_S = 480, 20                  # after `choose`: the tracker should show the ideas within 8 min
 DAY_KINDS = ("trades", "snapshots", "candles")
-WORK_RE = re.compile(r"^server-lab-\d{8}-\d{6}-(test|practice)$")
+WORK_RE = re.compile(r"^server-lab-(\d{8}-\d{6})-(test|practice)$")
+UNIT_RE = re.compile(r"^serverlab-(server-lab-\d{8}-\d{6}-(?:test|practice))-[a-z]+\.service$")
+CLEAN_MIN_AGE_S = 24 * 3600                         # clean-up leaves younger folders alone: a run may still use them
+BIG_COPIES = ("snap.tar", "tracker.db")             # after a failure these go (names starting so); the logs stay
 VERSION_RE = re.compile(r"^P([1-9]\d*)-(\d{8})$")
+FREEZE_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")   # a lab freeze, as lab.learn names it (date-time-4 hex)
 DATASET_RE = re.compile(r"^dataset_all_[0-9A-Za-z_-]+\.csv\.gz$")
 MARK = "SERVER_LAB_JSON "                           # the server's answer is the one stdout line starting with this
 PRACTICE_MOMENT, PRACTICE_PCT = 10, 0.01            # practice: the 10-minute row, the top 1% of scores
@@ -72,8 +77,11 @@ MODEL_ORDER = ("gb", "lr")
 SAME_LIBS = ("numpy", "pandas", "scikit-learn", "scipy", "joblib")   # Python's own patch version may differ
 PROBE_ROWS, PROBE_TOL = 20, 1e-9
 CHECK_KEYS = ("alerts_raw", "runners_raw", "hit", "base", "pnl_usd", "luck_p")
-DEFAULT_NOTE = "owner's clean lab test (Thu 22 Oct 2026; tools/server_lab.py test-run --go)"
 PRACTICE_WORDS = "PRACTICE / LEARNING ONLY -- not a buy signal, never shown to Discord customers"
+TRAINING_ROWS = "training (in-sample)"
+TRAINING_WORDS = ("The 'learn' numbers of each try are counted on the same coins it learned from, so they look better "
+                  "than its picks after training will: they are not a hit rate. Its picks may also come more often "
+                  "than 1 in 100 coins.")
 
 
 class ToolError(Exception):
@@ -82,6 +90,10 @@ class ToolError(Exception):
 
 class Refused(ToolError):
     """A safety check said no: nothing (more) was done."""
+
+
+class StillRunning(ToolError):
+    """The laptop stopped waiting for a server step, but that step keeps going on the server."""
 
 
 def _sha256(path):
@@ -94,6 +106,25 @@ def _sha256(path):
 
 def _when(ts):
     return time.strftime("%a %d %b %H:%M", time.localtime(ts))
+
+
+def default_note(now, how="test-run --go"):
+    """The lab log / live.json note when --note isn't given: plain facts only, never words for the owner."""
+    return f"no note given (tools/server_lab.py {how}, {time.strftime('%a %d %b %Y', time.localtime(now))})"
+
+
+def resume_command(fid):
+    return f"python tools/server_lab.py test-run --resume {fid} --go"
+
+
+def work_age_s(name, now):
+    """How long ago a work folder's run started, read from its name (the laptop's local time, as new_work names it).
+    A name whose date can't be read counts as old."""
+    m = WORK_RE.match(name)
+    try:
+        return now - time.mktime(time.strptime(m.group(1), "%Y%m%d-%H%M%S"))
+    except (AttributeError, ValueError, OverflowError):
+        return math.inf
 
 
 # ================================================================ the server's part (run there over ssh)
@@ -175,6 +206,32 @@ def r_freezes(a):
     return {"freezes": out}
 
 
+def r_freeze_state(a):
+    """One lab freeze, read-only: its cut times, whether lab_log.jsonl shows its learn and its check, and the real
+    freezes made after it (test-run --resume finishes only the newest lab test)."""
+    from tracker import lab
+    fid = a["freeze"]
+    if not FREEZE_RE.match(fid):
+        raise Refused(f"{fid!r} is not a lab freeze name (like 20261022-213000-1a2b)")
+    every = r_freezes(a)["freezes"]
+    me = next((f for f in every if f["id"] == fid), None)
+    if me is None:
+        raise Refused(f"there is no lab freeze {fid} on the server")
+    if "error" in me:
+        raise Refused(f"can't read the freeze {fid} ({me['error']}): look at it first")
+    events = [e.get("event") for e in lab._events(a["lab"]) if e.get("freeze") == fid]
+    newer = sorted(f["id"] for f in every if f["id"] > fid and not f.get("synthetic"))
+    return {**me, "learned": "learn" in events, "checked": "check" in events, "newer": newer}
+
+
+def r_new_work(a):
+    """A new, empty work folder, for a run that copies no data (test-run --resume)."""
+    work = _work_dir(a["work"])
+    work.parent.mkdir(parents=True, exist_ok=True)
+    work.mkdir()
+    return {"work": str(work)}
+
+
 def r_accept_dataset(a):
     """The uploaded dataset -> data/lab/<name>, only if it arrived intact (sha256)."""
     src, dest = _in_work(a["src"]), Path(a["dest"])
@@ -201,7 +258,7 @@ def r_learn(a):
     before = lab.MIN_LEARN_DAYS
     try:
         if a.get("min_days") is not None:
-            lab._log(lab_dir, event="note", text=f"{a.get('note') or 'owner'}: this learn runs with the days so far "
+            lab._log(lab_dir, event="note", text=f"{a.get('note') or 'no note'}: this learn runs with the days so far "
                                                  f"(minimum lifted from {before} to {a['min_days']} days for this run "
                                                  f"only)")
             lab.MIN_LEARN_DAYS = float(a["min_days"])
@@ -224,8 +281,9 @@ def r_check(a):
 
 
 def r_result(a):
-    """What a one-off unit left: its result file (None if it never wrote one) and the end of its log."""
-    p, log = _in_work(a["result"]), _in_work(a["log"])
+    """What a one-off unit left: its result file (None if it never wrote one) and the end of its log. The file is
+    named "path", not "result": a "result" argument would make remote_main write this answer over that file."""
+    p, log = _in_work(a["path"]), _in_work(a["log"])
     res = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
     tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-40:] if log.is_file() else []
     return {"result": res, "log_tail": tail}
@@ -302,12 +360,29 @@ def r_install_practice(a):
     return {"installed": str(practice / vid), "current": current, "probe_rows": len(rows)}
 
 
+def r_tidy(a):
+    """After a failed run: removes the big copies in its work folder (the data tar, the database copy, an uploaded
+    dataset); the small logs, arguments and result files stay for a look."""
+    work, removed = _work_dir(a["work"]), []
+    if work.is_dir() and not work.is_symlink():
+        for p in sorted(work.iterdir()):
+            if p.is_file() and not p.is_symlink() and (p.name.startswith(BIG_COPIES) or DATASET_RE.match(p.name)):
+                p.unlink()
+                removed.append(p.name)
+    return {"removed": removed}
+
+
+def r_work_folders(a):
+    root = Path(a["tmp"])
+    return {"names": sorted(p.name for p in root.iterdir() if WORK_RE.match(p.name)) if root.is_dir() else []}
+
+
 def r_clean(a):
-    """Removes this tool's work folders in <tmp>, each by its exact name (all of them when names is None)."""
+    """Removes this tool's work folders in <tmp>, each by its exact name (the laptop picks which: see clean_up)."""
     root = Path(a["tmp"])
     names = a.get("names")
-    if names is None:
-        names = sorted(p.name for p in root.iterdir() if WORK_RE.match(p.name)) if root.is_dir() else []
+    if not isinstance(names, list):
+        raise Refused("clean needs the exact folder names")
     removed = []
     for n in names:
         if not WORK_RE.match(n):
@@ -320,9 +395,11 @@ def r_clean(a):
 
 
 REMOTE_ACTIONS = {"fingerprints": r_fingerprints, "snapshot": r_snapshot, "remove-file": r_remove_file,
-                  "freezes": r_freezes, "accept-dataset": r_accept_dataset, "learn": r_learn, "check": r_check,
+                  "freezes": r_freezes, "freeze-state": r_freeze_state, "new-work": r_new_work,
+                  "accept-dataset": r_accept_dataset, "learn": r_learn, "check": r_check,
                   "result": r_result, "practice-versions": r_practice_versions,
-                  "install-practice": r_install_practice, "clean": r_clean}
+                  "install-practice": r_install_practice, "tidy": r_tidy, "work-folders": r_work_folders,
+                  "clean": r_clean}
 
 
 def remote_main(argv, actions=None):
@@ -451,15 +528,15 @@ class Server:
             except ToolError as e:
                 misses += 1
                 if misses >= 10:
-                    raise ToolError(f"lost the server while '{step}' runs there (it keeps going; log {log}): {e}")
+                    raise StillRunning(f"lost the server while '{step}' runs there (it keeps going; log {log}): {e}")
                 continue
             props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
             if props.get("ActiveState") not in UNIT_BUSY:
                 break
             if self.clock() > deadline:
-                raise ToolError(f"'{step}' still runs after {max_s / 3600:.0f} h; it keeps going on the server "
-                                f"(unit {unit}, log {log})")
-        res = self.remote("result", {"result": result, "log": log})
+                raise StillRunning(f"'{step}' still runs after {max_s / 3600:.0f} h; it keeps going on the server "
+                                   f"(unit {unit}, log {log})")
+        res = self.remote("result", {"path": result, "log": log})
         if props.get("Result", "success") != "success" or props.get("ActiveState") == "failed":
             with contextlib.suppress(ToolError):          # tidy: a failed one-off unit would stay listed
                 self.ssh(f"sudo -n systemctl reset-failed {unit}", timeout=60)
@@ -470,6 +547,20 @@ class Server:
             raise ToolError(f"'{step}' failed on the server: {why}\nlast lines of {log}:\n" +
                             "\n".join(res["log_tail"]))
         return got
+
+    def busy_works(self):
+        """The work folders whose one-off server step (systemd unit serverlab-<work>-<step>) still runs."""
+        out = self.ssh("systemctl list-units --all --plain --no-legend --type=service " + shlex.quote("serverlab-*"),
+                       timeout=60)
+        busy = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if parts[:1] == ["●"]:                    # a failed unit's dot, on older systemd versions
+                parts = parts[1:]
+            m = UNIT_RE.match(parts[0]) if len(parts) >= 3 else None
+            if m and parts[2] in UNIT_BUSY:
+                busy.add(m.group(1))
+        return busy
 
 
 # ---------------------------------------------------------------- plain helpers (tested on their own)
@@ -569,6 +660,12 @@ def _mm_text(mm):
     return f"{mm['alerts_raw']} alerts, {mm['runners_raw']} winning coins, hit {hit}, paper ${mm['pnl_usd']:+,.0f}"
 
 
+def choose_command(fid, note):
+    """The server command that makes a checked freeze's passing tries live (the tracker's own `choose`)."""
+    return (f"cd {REPO} && {PY} -m tracker.live_tries choose --freeze {shlex.quote(fid)} --tries all "
+            f"--note {shlex.quote(note)}")
+
+
 def next_version(names, now):
     """(n, vid): one more than the highest P<n>-<date> folder already there; the date is the training day."""
     nums = [int(m.group(1)) for m in (VERSION_RE.match(x) for x in names) if m]
@@ -630,7 +727,7 @@ def train_practice(dataset_path, out_dir, vid, n, versions, now):
         mask = lab.alert_mask(g, idea, thr)
         tries.append({"try": f"{vid}:H13{name}@T{PRACTICE_MOMENT}/{lab._pct_label(PRACTICE_PCT)}",
                       "idea": idea._asdict(), "moment": PRACTICE_MOMENT, "cutoff": round(PRACTICE_PCT * 100),
-                      "threshold": float(thr),
+                      "threshold": float(thr), "learn_rows": TRAINING_ROWS,      # as the lab's own "learn_rows"
                       "learn": {"base": lab.base_rate(g), "alerts": int(mask.sum()),
                                 "runners": int((g.loc[mask.astype(bool), "runner"] == 1).sum())}})
         probe["scores"][name] = [float(x) for x in model.predict_proba(probe_rows)[:, 1]]
@@ -641,7 +738,7 @@ def train_practice(dataset_path, out_dir, vid, n, versions, now):
     first, last = float(seen["created"].min()), float(seen["created"].max())
     note = (f"{PRACTICE_WORDS}. Learned from all {seen['mint'].nunique():,} counted coins busy at {PRACTICE_MOMENT} "
             f"minutes, launched {_when(first)} to {_when(last)} ({runners} ran 10x). No hold-out: only picks made "
-            f"after training test it." + (f" Not trained: {'; '.join(skipped)}." if skipped else ""))
+            f"after training test it. {TRAINING_WORDS}" + (f" Not trained: {'; '.join(skipped)}." if skipped else ""))
     manifest = {"version": vid, "n": int(n), "trained_at": float(now), "trained_through": last, "rows": int(len(seen)),
                 "coins": int(seen["mint"].nunique()), "runners": runners, "versions": dict(versions), "note": note,
                 "tries": tries}
@@ -735,6 +832,23 @@ class Tool:
         if not keep_local and p.is_dir() and not p.is_symlink():
             shutil.rmtree(p)
 
+    def tidy_work(self, work):
+        """After a failure: the big copies go (the server's data tar, database copy and uploaded dataset; this laptop's
+        tar and unpacked copy), so failed daily runs never pile up gigabytes. The small logs and results stay."""
+        try:
+            self.server.remote("tidy", {"work": f"{TMP}/{work}"})
+        except Exception as e:  # noqa: BLE001 -- the run's own error is the one to show; this only tidies
+            self.say(f"(couldn't remove the big copies in the server's temp folder {work}: {e}; `clean-up` removes "
+                     "the folder later)")
+        local = self.work_root / work
+        if local.is_dir() and not local.is_symlink():
+            for p in local.iterdir():
+                with contextlib.suppress(OSError):
+                    if p.name == "copy" and p.is_dir() and not p.is_symlink():
+                        shutil.rmtree(p)
+                    elif p.name.startswith(BIG_COPIES) and p.is_file():
+                        p.unlink()
+
     def _run(self, kind, body):
         work = self.new_work(kind)
         try:
@@ -743,15 +857,60 @@ class Tool:
             self.drop_work(work)
             raise
         except BaseException:
-            self.say(f"Kept the temp folders for a look ({work}); `python tools/server_lab.py clean-up` removes them.")
+            self.tidy_work(work)
+            self.say(f"Kept the small temp files for a look ({work}; the big data copies were removed). "
+                     "`python tools/server_lab.py clean-up` removes them once they are a day old.")
             raise
         self.drop_work(work, keep_local=keep_local)
         return rc
 
     # ---- test-run
-    def test_run(self, go=False, note=DEFAULT_NOTE):
+    def test_run(self, go=False, note=None, resume=None):
+        note = note or default_note(self.clock(), "test-run --resume" if resume else "test-run --go")
+        if resume is not None and not FREEZE_RE.match(resume):
+            raise Refused(f"{resume!r} is not a lab freeze name (like 20261022-213000-1a2b)")
         self.check_code()
+        if resume is not None:
+            return self.resume_test(resume, go, note)
         return self._run("test", lambda work: self._test_run(work, go, note))
+
+    def resume_test(self, fid, go, note):
+        """A lab test whose learn ended but whose check never did (out of memory, or the laptop lost the server):
+        check A and B on that same freeze, then the result, choose and the reports, exactly as test-run --go ends.
+        No new learn and no new freeze. Only for the newest real freeze, and never for a checked one."""
+        st = self.server.remote("freeze-state", {"lab": LAB, "freeze": fid})
+        if st.get("synthetic"):
+            raise Refused(f"freeze {fid} was made on made-up coins: it is not a lab test")
+        if not st["learned"]:
+            raise Refused(f"freeze {fid} has no 'learn' line in lab_log.jsonl (its learn never ended): run a new "
+                          "test-run instead")
+        if st["checked"]:
+            raise Refused(f"freeze {fid} was already checked (lab_log.jsonl); its result is {LAB}/{fid}/report.md. "
+                          "--resume only finishes a lab test whose check never ended; nothing was run")
+        if st["newer"]:
+            raise Refused(f"newer lab freezes are on the server ({', '.join(st['newer'])}): only the newest lab test "
+                          "can be finished; nothing was run")
+        busy = self.server.busy_works()
+        if busy:
+            raise Refused(f"a step of this tool still runs on the server ({', '.join(sorted(busy))}): wait until it "
+                          "ends, then run this again; nothing was run")
+        k = st["cuts"]
+        self.say(f"Lab freeze {fid}: its learn ended, its check never did.")
+        self.say(f"- learned on coins launched {_when(k['learn'][0])} to {_when(k['learn'][1])}")
+        self.say(f"- check A: {_when(k['checkA'][0])} to {_when(k['checkA'][1])}")
+        self.say(f"- check B: {_when(k['checkB'][0])} to {_when(k['checkB'][1])}")
+        if not go:
+            self.say("Dry run: nothing was checked. Add --go to run check A and check B on the server now (the "
+                     "passing tries are then made live, as test-run --go does).")
+            return 0
+        return self._run("test", lambda work: self._resume(work, fid, note))
+
+    def _resume(self, work, fid, note):
+        rwork, local = f"{TMP}/{work}", self.work_root / work
+        local.mkdir(parents=True)
+        self.server.remote("new-work", {"work": rwork})
+        self.server.put(Path(__file__), f"{rwork}/server_lab.py")
+        return self._check_and_finish(work, fid, note)
 
     def _test_run(self, work, go, note):
         dataset, snap_ts = self.snapshot_and_build(work)
@@ -775,47 +934,91 @@ class Tool:
                                                      "dest": f"{LAB}/{dataset.name}"})["path"]
         self.server.put(Path(__file__), f"{rwork}/server_lab.py")
         self.say("Learning on the server (low priority, memory-capped; can take a while) ...")
-        learned = self.server.run_unit("learn", "learn", {"dataset": dest, "lab": LAB, "min_days": plan["min_days"],
-                                                          "note": note}, work, local)
+        try:
+            learned = self.server.run_unit("learn", "learn", {"dataset": dest, "lab": LAB,
+                                                              "min_days": plan["min_days"], "note": note}, work, local)
+        except StillRunning as e:
+            raise StillRunning(f"{e}\nIf that learn ends on the server, its freeze id is in {rwork}/learn.result.json; "
+                               f"then `{resume_command('<that freeze id>')}` finishes this lab test (no new "
+                               "learn).") from e
         fid = learned["freeze"]
         self.say(f"  freeze {fid}")
         if [round(x) for x in learned["cuts"]["learn"]] != [round(x) for x in plan["cuts"]["learn"]]:
             self.say("  NOTE: the server's learn period differs from the plan's -- read the learn report")
+        return self._check_and_finish(work, fid, note)
+
+    def _check_and_finish(self, work, fid, note):
+        """check A + B on the server, then the result, choose (the passing tries go live) and the reports."""
         self.say("Checking on the server (check A, then check B) ...")
-        checked = self.server.run_unit("check", "check", {"lab": LAB, "freeze": fid}, work, local)
-        saved = self.copy_reports(fid)
-        passed = checked["passed"]
-        live = self.make_live(fid, note) if passed else None
-        summary = checked["summary"]
+        try:
+            checked = self.server.run_unit("check", "check", {"lab": LAB, "freeze": fid}, work, self.work_root / work)
+        except StillRunning as e:
+            raise StillRunning(f"{e}\nThe learn part is done (freeze {fid}) and its check keeps going on the server. "
+                               f"If the check ends with a result, read {LAB}/{fid}/report.md: tries that passed are "
+                               f"NOT live yet, and this server command makes them live: {choose_command(fid, note)}\n"
+                               f"If it stops without a result: `{resume_command(fid)}` finishes this lab test (no "
+                               "new learn).") from e
+        except ToolError as e:
+            raise type(e)(f"{e}\nThe learn part is done (freeze {fid}); only its check failed. To finish this lab "
+                          f"test without learning again: `{resume_command(fid)}`") from e
+        # the order matters: the result first (nothing after this may hide it), then choose, then the reports
+        passed, summary = checked["passed"], checked["summary"]
         self.say("")
         self.say(f"Lab test {fid}: {len(passed)} of {len(summary)} tries passed the bar on both checks.")
         if passed:
-            self.say("Passed (now chosen as live ideas): " + ", ".join(passed))
-            self.say("The tracker shows them live." if live else "The tracker does NOT show them live yet: look at "
-                     "/api/status and `python -m tracker.live_tries status` on the server.")
+            self.say("Passed the bar: " + ", ".join(passed))
         else:
-            self.say("Nothing passed, so there are no alerts; the tracker keeps running as before.")
+            self.say("Nothing passed in this test; the live ideas (if any) are unchanged.")
         misses = nearest_misses(summary)
         if misses:
             self.say("Nearest misses:")
             for s in misses:
                 self.say(f"  {s['try']} ({s['verdict']}): A {_mm_text(s['checkA'])}; B {_mm_text(s['checkB'])}")
-        self.say("Reports saved here (not committed): " + ", ".join(str(p) for p in saved))
+        not_chosen = None
+        if passed:
+            try:
+                live = self.make_live(fid, note)
+            except ToolError as e:
+                not_chosen = e
+                self.say(f"Making them live ideas FAILED ({e}).\nRun this on the server by hand to make them live:\n"
+                         f"  {choose_command(fid, note)}")
+            else:
+                self.say("Passed (now chosen as live ideas): " + ", ".join(passed))
+                self.say("The tracker shows them live." if live else "The tracker does NOT show them live yet: look "
+                         "at /api/status and `python -m tracker.live_tries status` on the server.")
+        self.copy_reports(fid)
+        if not_chosen is not None:
+            raise ToolError(f"the lab test ran ({len(passed)} passed), but they were NOT made live: {not_chosen}\n"
+                            f"Run this on the server by hand: {choose_command(fid, note)}")
         return 0, False
 
     def copy_reports(self, fid):
+        """The check and learn reports -> research/ here. A failed download is only a warning: they stay on the
+        server, and nothing else depends on them."""
         day = time.strftime("%Y-%m-%d", time.localtime(self.clock()))
-        self.research_dir.mkdir(parents=True, exist_ok=True)
-        saved = []
+        saved, missed = [], []
         for src, tag in (("report.md", "report"), ("learn_report.md", "learn")):
-            dest = _free_name(self.research_dir, f"lab-run-{day}-{tag}", ".md")
-            self.server.get(f"{LAB}/{fid}/{src}", dest, timeout=300)
-            saved.append(dest)
+            try:
+                self.research_dir.mkdir(parents=True, exist_ok=True)
+                dest = _free_name(self.research_dir, f"lab-run-{day}-{tag}", ".md")
+                try:
+                    self.server.get(f"{LAB}/{fid}/{src}", dest, timeout=300)
+                except ToolError:
+                    with contextlib.suppress(OSError):          # never leave a half-downloaded file
+                        dest.unlink(missing_ok=True)
+                    raise
+                saved.append(dest)
+            except (ToolError, OSError) as e:
+                missed.append(f"{LAB}/{fid}/{src}")
+                self.say(f"WARNING: couldn't download {src} ({str(e).splitlines()[0]})")
+        if saved:
+            self.say("Reports saved here (not committed): " + ", ".join(str(p) for p in saved))
+        if missed:
+            self.say("These reports stay on the server (copy them later): " + ", ".join(missed))
         return saved
 
     def make_live(self, fid, note):
-        out = self.server.ssh(f"cd {REPO} && {PY} -m tracker.live_tries choose --freeze {shlex.quote(fid)} --tries all "
-                              f"--note {shlex.quote(note)}", timeout=600)
+        out = self.server.ssh(choose_command(fid, note), timeout=600)
         self.say(out.strip())
         deadline = self.clock() + LIVE_WAIT_S
         while True:
@@ -865,11 +1068,26 @@ class Tool:
 
     # ---- clean-up
     def clean_up(self, work=None):
+        """--work NAME: that one folder. Without it: every folder of this tool that is at least a day old. Never one
+        whose server step still runs (its log and result are written there), and never a younger one: a run may
+        still be using it (the daily practice task, or a test run waiting hours for learn / check)."""
         if work is not None and not WORK_RE.match(work):
             raise Refused(f"{work!r} is not one of this tool's work folders (server-lab-<date>-<time>-<kind>)")
-        res = self.server.remote("clean", {"tmp": TMP, "names": [work] if work else None})
-        here = [work] if work else (sorted(p.name for p in self.work_root.iterdir() if WORK_RE.match(p.name))
-                                    if self.work_root.is_dir() else [])
+        busy = self.server.busy_works()
+        if work is not None:
+            if work in busy:
+                raise Refused(f"the server step of {work} still runs (unit serverlab-{work}-...): nothing was removed; "
+                              "run clean-up again after it ends")
+            there, here, kept = [work], [work], []
+        else:
+            names = self.server.remote("work-folders", {"tmp": TMP})["names"]
+            local = (sorted(p.name for p in self.work_root.iterdir() if WORK_RE.match(p.name))
+                     if self.work_root.is_dir() else [])
+            now = self.clock()
+            old = lambda n: n not in busy and work_age_s(n, now) >= CLEAN_MIN_AGE_S        # noqa: E731
+            there, here = [n for n in names if old(n)], [n for n in local if old(n)]
+            kept = sorted(set(names + local) - set(there + here))
+        res = self.server.remote("clean", {"tmp": TMP, "names": there})
         removed = []
         for name in here:
             p = self.work_root / name
@@ -878,6 +1096,9 @@ class Tool:
                 removed.append(name)
         self.say(f"server: removed {len(res['removed'])} temp folder(s) {res['removed']}; laptop: removed "
                  f"{len(removed)} {removed}")
+        if kept:
+            self.say(f"kept {len(kept)} folder(s) less than a day old or still running (a run may be using them): "
+                     f"{kept}")
         return 0
 
 
@@ -922,11 +1143,15 @@ def main(argv=None, tool=None):
     sub.add_parser("check-code", help="laptop vs server: clue code + test rules fingerprints")
     t = sub.add_parser("test-run", help="the owner's clean lab test: plan (dry run), --go runs it on the server")
     t.add_argument("--go", action="store_true")
-    t.add_argument("--note", default=DEFAULT_NOTE, help="the owner's decision, written in the lab log and live.json")
+    t.add_argument("--note", help="the owner's decision in their words, written in the lab log and live.json "
+                                  "(none given: a plain 'no note given' line with the date)")
+    t.add_argument("--resume", metavar="FREEZE", help="finish a lab test whose learn ended but whose check never did "
+                                                      "(no new learn): check, result, choose, reports")
     p = sub.add_parser("practice-train", help="PRACTICE model (learning only): build here, --go installs it there")
     p.add_argument("--go", action="store_true")
-    c = sub.add_parser("clean-up", help="remove this tool's temp folders here and on the server")
-    c.add_argument("--work", help="only this one (server-lab-<date>-<time>-<kind>)")
+    c = sub.add_parser("clean-up", help="remove this tool's temp folders here and on the server (those a day old "
+                                        "whose server step no longer runs)")
+    c.add_argument("--work", help="only this one, whatever its age (server-lab-<date>-<time>-<kind>)")
     a = ap.parse_args(argv)
     with _tee(a.log):
         tool = tool or Tool()
@@ -935,7 +1160,7 @@ def main(argv=None, tool=None):
                 tool.check_code()
                 rc = 0
             elif a.cmd == "test-run":
-                rc = tool.test_run(go=a.go, note=a.note)
+                rc = tool.test_run(go=a.go, note=a.note, resume=a.resume)
             elif a.cmd == "practice-train":
                 rc = tool.practice_train(go=a.go)
             else:
