@@ -46,7 +46,14 @@ def test_read_only():
     path = make_db(ROWS)
     before = path.read_bytes()
     TrackerDB(path).facts("ME", T)
+    TrackerDB(path).launch("ME")
     assert path.read_bytes() == before
+
+
+def test_launch_for_the_bundle_check():
+    db = TrackerDB(make_db(ROWS))
+    assert db.launch("ME") == (T - 900, "dev1") and db.launch("UNKNOWN") is False
+    assert TrackerDB(pathlib.Path(tempfile.mkdtemp()) / "nope.db").launch("ME") is None
 
 
 if __name__ == "__main__": run(globals())

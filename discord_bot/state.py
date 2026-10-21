@@ -1,5 +1,6 @@
 """The bot's memory across restarts: which coins Discord accepted, and when; plus small named values such as the
 verify message's id (SQLite)."""
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -69,6 +70,31 @@ class State:
         with self.lock:
             self.db.execute("INSERT OR REPLACE INTO posted(mint, ts) VALUES(?, ?)", (mint, ts))
             self.db.commit()
+
+    # Launch bundles live in the kv table ("bundle:<mint>", "bundle_skip:<mint>"): no new tables in the live file.
+    def get_bundle(self, mint):
+        """A coin's measured launch bundles (they never change), or None."""
+        raw = self.get(f"bundle:{mint}")
+        try:
+            facts = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        ok = isinstance(facts, dict) and all(isinstance(facts.get(k), (int, float)) and not isinstance(facts.get(k), bool)
+                                             for k in ("wallets", "sol", "sol_noncreator", "supply_pct"))
+        return facts if ok else None                    # a damaged row is measured again, never shown
+
+    def put_bundle(self, mint, facts, ts):
+        self.put(f"bundle:{mint}", json.dumps(dict(facts, measured=ts)))
+
+    def skip_bundled(self, mint, ts):
+        """A coin left out of Running now for heavy launch bundles (not a post: no spacing, not in /stats)."""
+        self.put(f"bundle_skip:{mint}", str(ts))
+
+    def skipped_since(self, mint, since_ts):
+        try:
+            return float(self.get(f"bundle_skip:{mint}") or "nan") >= since_ts
+        except ValueError:
+            return False
 
     def last_posted(self):
         with self.lock:

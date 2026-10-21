@@ -5,7 +5,10 @@ import re
 
 LABEL_RUNNING = "Already moving -- not a prediction. Not financial advice. No auto-trading."
 LABEL_SCAN = "Information, not a prediction. Not financial advice."
-DESC_SCORE = "Screen score of today's public numbers -- not a forecast, not proof of safety."
+DESC_SCORE = "Screen score of today's public numbers -- not a forecast, not proof of safety."   # before 20 Oct
+DESC_RATING = "Rating 1-10 from how past callouts like this one did -- not a forecast, not proof of safety."
+LABEL_POST = "Not financial advice."
+MAX_CARD_FLAGS = 4
 NO_FLAGS = "None found by this screen (that doesn't mean none exist)."
 NOTE_TRADES = "*Trade counts, not proof of separate people.*"
 NOTE_WALLETS = "*Wallet checks can't prove holders are separate people or rule out a rug.*"
@@ -128,8 +131,9 @@ def day_reply(last, best, fresh=True, late=False):
 
 STATS_DESC = ("Every post counts, losses included. Shares are of posts whose 24 h is over. Market caps are checked every "
               "5 minutes, so short spikes between checks are missed.")
-BAND_NAMES = {"STRONG": "STRONG (75+)", "MIXED": "MIXED (50-74)", "WEAK": "WEAK (under 50)",
-              "PARTIAL": "PARTIAL (no safety data)"}
+BAND_NAMES = {"Strong": "rating 10 Strong", "Good": "rating 8-9 Good", "OK": "rating 4-7 OK", "Weak": "rating 1-3 Weak",
+              "STRONG": "STRONG (75+, old score before 20 Oct)", "MIXED": "MIXED (50-74, old score)",
+              "WEAK": "WEAK (under 50, old score)", "PARTIAL": "PARTIAL (no safety data / no rating)"}
 
 
 def _stats_lines(b):
@@ -147,23 +151,87 @@ def _stats_lines(b):
 
 def stats_card(st):
     fields = [("Last 7 days", _stats_lines(st["week"])), ("All time", _stats_lines(st["all"]))]
-    fields += [(f"Score {BAND_NAMES[k]}", _stats_lines(b)) for k, b in st["bands"].items() if b["posts"]]
+    fields += [(f"Band: {BAND_NAMES[k]}", _stats_lines(b)) for k, b in st["bands"].items() if b["posts"]]
     return {"title": "Candle bot: the whole record", "description": STATS_DESC, "color": 0xF7931A, "fields": fields,
             "footer": "Running-now posts are already moving -- not predictions. Not financial advice."}
 
 
+def _sol(x):
+    x = _num(x) or 0
+    return f"{x:.1f}" if x < 10 else f"{x:,.0f}"
+
+
+def bundle_line(b, status):
+    """One short line about the buys in a coin's first 3 blocks (fits a phone)."""
+    if status == "ok" and b:
+        share = _num(b.get("supply_pct")) or 0
+        if not b.get("wallets"):
+            return "No buys in the first 3 blocks."
+        return (f"{plural(b['wallets'], 'wallet')} bought {share:.0f}% of supply in the first 3 blocks "
+                f"({_sol(b.get('sol'))} SOL, {_sol(b.get('sol_noncreator'))} SOL by non-creator wallets)")
+    if status == "unknown":
+        return "Couldn't check (the tracker didn't see this coin launch)."
+    return "Couldn't check right now."
+
+
+def _rating_title(c):
+    rt = c.get("rating")
+    return f" · {rt['emoji']} {rt['rating']}/10 {rt['word']}" if rt else ""
+
+
+def _safety_line(s):
+    """"Safety: ✅ mint off · freeze off · LP burned" -- a ⚠ in front of anything that fails."""
+    if not s:
+        return "Safety: couldn't check"
+    lp = _num(s.get("lp_locked_pct"))
+    parts = [("mint off", s.get("mint_off") is True, "mint ON" if s.get("mint_off") is False else "mint n/a"),
+             ("freeze off", s.get("freeze_off") is True,
+              "freeze ON" if s.get("freeze_off") is False else "freeze n/a"),
+             ("launch curve" if s.get("on_curve") else "LP burned", bool(s.get("on_curve") or (lp is not None and lp >= 95)),
+              f"LP {lp:.0f}% locked" if lp is not None else "LP n/a")]
+    good = all(ok for _, ok, _ in parts)
+    return "Safety: " + ("✅ " if good else "") + " · ".join(txt if ok else f"⚠ {bad}" for txt, ok, bad in parts)
+
+
+def short_card(mint, c):
+    """The Running-now post (owner, 20 Oct: "theres quite alot and most people dont read it"): the rating in the title
+    and 4-6 short lines. The address is the message text above the card (phones can't copy from a card)."""
+    d, n, s, tr = c["d"], c["n"], c["safety"] or {}, c.get("tracker") or {}
+    name = clean_name((d or {}).get("name") or tr.get("name"), fallback="Unknown coin")
+    sym = clean_name((d or {}).get("symbol") or tr.get("symbol"), cap=10, fallback="") or None
+    title = (f"{name} (${sym})" if sym else name) + _rating_title(c)
+    lines = [f"MC {money(n['mc'])} · Liq {money(n['liq'])} · Age {age(c['age_min'])}"]
+    if c.get("bundle_status") is not None:
+        b = c.get("bundle")
+        lines.append(f"Bundles: {_num(b.get('supply_pct')) or 0:.0f}% of supply in launch blocks "
+                     f"({plural(b.get('wallets') or 0, 'wallet')})" if c["bundle_status"] == "ok" and b
+                     else "Bundles: couldn't check")
+    if c["safety"]:
+        top10, creator = _num(s.get("top10")), _num(s.get("creator_pct"))
+        lines.append(" · ".join([f"Holders {s['holders']:,}" if isinstance(s.get("holders"), int) else "Holders n/a",
+                                 f"Top 10 hold {top10:.0f}%" if top10 is not None else "Top 10 n/a",
+                                 f"Dev holds {creator:.0f}%" if creator is not None else "Dev n/a"]))
+    chg, vol = _num(((d or {}).get("chg") or {}).get("h1")), ((d or {}).get("vol") or {}).get("h1")
+    lines.append(f"1h {pct(chg)} · 1h vol {money(vol)}")
+    lines.append(_safety_line(c["safety"]))
+    flags = [x for x in c["flags"] if not x.startswith(("Mint authority is ON", "Freeze authority is ON"))]   # on Safety
+    lines += [f"⚠️ {x}" for x in flags[:MAX_CARD_FLAGS]]
+    rt = c.get("rating")
+    return {"title": title[:256], "description": _cap("\n".join(lines), 4000), "color": rt["color"] if rt else None,
+            "fields": [], "footer": LABEL_POST}
+
+
 def coin_card(kind, mint, c):
-    """kind "post" (Running now) or "scan" (#coin-scan reply); c: the facts gathered by cards.build. Every part says
-    what it can't prove; nothing names another brand or carries a link."""
+    """kind "post" (Running now: the short card) or "scan" (#coin-scan reply, fuller); c: the facts gathered by
+    cards.build. Nothing names another brand or carries a link."""
+    if kind == "post" and c["d"]:
+        return short_card(mint, c)
     d, n, s, sc, facts, tr = c["d"], c["n"], c["safety"], c["score"], c["facts"], c.get("tracker") or {}
     name = clean_name((d or {}).get("name") or tr.get("name"), fallback="Unknown coin")
     sym = clean_name((d or {}).get("symbol") or tr.get("symbol"), cap=10, fallback="") or None
     title = f"{name} (${sym})" if sym else name
-    if kind == "post":
-        title = f"Running now: {title}"
     if d:
-        title += (f" | {sc['emoji']} ?/100 (partial: no safety data)" if sc["total"] is None
-                  else f" | {sc['emoji']} {sc['label']} {sc['total']}/100")
+        title += _rating_title(c)
     fields = [("Contract address", f"```\n{mint}\n```")]           # a box: easy to select and copy
     if d:
         liq = f"Liq {money(n['liq'])}" + (f" ({n['liq_share']:.1f}% of MC)" if n["liq_share"] is not None else "")
@@ -179,8 +247,6 @@ def coin_card(kind, mint, c):
         chg = d.get("chg") or {}
         lines.append(f"MC change: 5m {pct(chg.get('m5'))} | 1h {pct(chg.get('h1'))} | 24h {pct(chg.get('h24'))}")
         fields.append(("Buying pressure", "\n".join(lines + [NOTE_TRADES])))
-        fields.append(("Why it's here" if kind == "post" else "What stands out",
-                       _bullets(sc["reasons"], "Nothing on this screen earned points.")))
     if s:
         lp = _num(s.get("lp_locked_pct"))
         lock = ("On the launch curve (no pool to lock yet)" if s.get("on_curve")
@@ -195,8 +261,10 @@ def coin_card(kind, mint, c):
             f"Holders: {holders} | Linked-wallet flags: {s.get('linked') if s.get('linked') is not None else 'n/a'} | "
             f"Creator holds: {f'{creator:.1f}%' if creator is not None else 'n/a'}", NOTE_WALLETS])))
     elif d:
-        fields.append(("Safety check", "No safety report for this coin yet (score is partial)."
-                       if c["safety_status"] == "missing" else "Safety data unavailable right now (score is partial)."))
+        fields.append(("Safety check", "No safety report for this coin yet."
+                       if c["safety_status"] == "missing" else "Safety data unavailable right now."))
+    if d and c.get("bundle_status") is not None:
+        fields.append(("Launch bundles", bundle_line(c.get("bundle"), c["bundle_status"])))
     if d:
         fields.append(("Risk flags", _bullets(c["flags"], NO_FLAGS)))
     if facts is None:
@@ -217,8 +285,6 @@ def coin_card(kind, mint, c):
             parts.append(f"peak {int(_num(tr['peak_m5']) or 0)} trades / 5 min")
         fields.append(("Candle tracker", " | ".join(parts)))
     if d:
-        fields.append(("Score breakdown", f"Momentum {sc['momentum']}/40 | Market {sc['market']}/25 | "
-                       + (f"Safety {sc['safety']}/35" if sc["safety"] is not None else "Safety n/a")))
         if c["impact"] is not None:
             fields.append(("Buy size", "A $100 buy moves the market cap about "
                            + ("under 0.1%" if c["impact"] < 0.1 else f"{c['impact']:.1f}%")))
@@ -232,5 +298,6 @@ def coin_card(kind, mint, c):
                        f"{_yes((_num(d.get('web')) or 0) > 0)} (links not shown)"))
     if c.get("notes"):
         fields.append(("Notes", _cap("\n".join(c["notes"]))))
-    return {"title": title[:256], "description": DESC_SCORE if d else "", "color": sc["color"] if d else None,
+    rt = c.get("rating")
+    return {"title": title[:256], "description": DESC_RATING if d else "", "color": rt["color"] if rt else None,
             "fields": fields, "footer": LABEL_RUNNING if kind == "post" else LABEL_SCAN}

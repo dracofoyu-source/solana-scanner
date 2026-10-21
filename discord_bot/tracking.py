@@ -9,7 +9,7 @@ MILESTONES = (2, 3, 5, 10)
 DAY_S = 86400
 TRACK_S = 300
 GRACE_S = 900          # a check later than 24 h + 15 min (PC asleep, bot off) is not the 24 h result
-BANDS = ("STRONG", "MIXED", "WEAK", "PARTIAL")
+BANDS = ("Strong", "Good", "OK", "Weak", "STRONG", "MIXED", "WEAK", "PARTIAL")   # 1-10 rating from 20 Oct; old 0-100 bands before
 
 
 def check(row, px, now):

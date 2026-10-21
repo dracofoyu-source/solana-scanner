@@ -118,7 +118,7 @@ def is_known_coin(addr, tracker):
     return bool(info and info.get("known") is True)
 
 
-def scan_info(mint, tracker, dex, cache, now, safety=None, trackerdb=None):
+def scan_info(mint, tracker, dex, cache, now, safety=None, trackerdb=None, bundles=None):
     cached = cache.get(mint, now)
     if cached is not None:
         return cached
@@ -126,6 +126,9 @@ def scan_info(mint, tracker, dex, cache, now, safety=None, trackerdb=None):
     d, status = dex.lookup(mint)
     s, s_status = (safety.lookup(mint, now) if safety and d is not None   # no market at all: likely not a coin
                    else (None, "error"))
+    # launch bundles share the posts' small budget; busy -> "couldn't check right now", never a wait
+    b, b_status = (bundles.lookup(mint, now) if bundles is not None and d is not None
+                   else (None, None if bundles is None else "error"))
     facts = trackerdb.facts(mint, now) if trackerdb else None
     notes = []
     if t is None:
@@ -140,6 +143,7 @@ def scan_info(mint, tracker, dex, cache, now, safety=None, trackerdb=None):
         notes.append("old token, not a new launch")
     if not known and d is None and status == "missing" and t is not None:
         notes.append(texts.NOT_FOUND)
-    embed, _ = cards.build("scan", mint, d, s, s_status, facts, now, notes=notes, tracker=t if known else None)
+    embed, _ = cards.build("scan", mint, d, s, s_status, facts, now, notes=notes, tracker=t if known else None,
+                           bundle=b, bundle_status=b_status)
     cache.put(mint, embed, now)
     return embed

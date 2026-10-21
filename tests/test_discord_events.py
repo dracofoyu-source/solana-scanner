@@ -198,7 +198,7 @@ class FreshDex:
 
 
 def coin(i, mint=None):
-    return {"mint": mint or f"MINT{i:040d}"[:44], "symbol": f"C{i}", "name": f"Coin {i}", "age_min": 20, "mc": 20000,
+    return {"mint": mint or f"MINT{i:040d}"[:44], "symbol": f"C{i}", "name": f"Coin {i}", "age_min": 20, "mc": 30000,
             "change_h1": 150, "change_m5": 5, "vol_h1": 5000, "graduated": False}
 
 
@@ -402,9 +402,10 @@ def test_ca_only_inside_the_card():
         await b.on_message(scan)
         return posted[0], scan.replies[0]
     post, (reply_content, reply_embed) = arun(go())
-    assert post.content is None and reply_content is None
-    assert post.embed.fields[0].value == f"```\n{coin(1)['mint']}\n```" and PUMP in reply_embed.fields[0].value
-    assert not any(f.inline for f in post.embed.fields)                       # one per line, like the example card
+    assert post.content == coin(1)['mint'] and reply_content == PUMP            # exactly the bare address: phone copy
+    assert not post.embed.fields and coin(1)['mint'] not in (post.embed.description or "")   # short card: CA above it
+    assert PUMP in reply_embed.fields[0].value                                # the scan reply keeps its address box
+    assert not any(f.inline for f in reply_embed.fields)                      # one per line
 
 
 def test_start_errors_plain():
@@ -1142,8 +1143,8 @@ def test_role_memory_trouble_never_blocks_the_name_lookup():
 def test_post_uses_fresh_numbers():
     d, r = make_runner([coin(1)], dex=FreshDex(h1=300.0, mc=99000.0))
     post = r.tick(T)[0]
-    f = dict(post[2]["fields"])
-    assert "MC $99.0K" in f["Market"] and "1h +300%" in f["Buying pressure"]
+    lines = post[2]["description"].split("\n")
+    assert lines[0].startswith("MC $99.0K") and "1h +300%" in post[2]["description"]
     d2, r2 = make_runner([coin(1)], dex=FreshDex(h1=5.0))                    # no longer rising: dropped, not posted
     assert r2.tick(T) == [] and len(r2.queue) == 0
     d3, r3 = make_runner([coin(1)], dex=FreshDex(status="busy"))             # no budget: wait, keep it queued

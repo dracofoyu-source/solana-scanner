@@ -11,6 +11,25 @@ from discord_bot.sources import is_known_coin, scan_info
 from tracker.api import RUN_MIN_MC, RUN_MIN_RISE_PCT, RUN_MIN_VOL_H1
 
 SCANS_PER_MIN, SCAN_CACHE_S = 5, 60
+# Callouts are pickier than the extension's Running-now list (owner, 18 Oct: "it's giving coins which have already
+# surged then dropped"). Of 385 past posts with full price data, those under $25K went -50% before +50% about half the
+# time; from $25K it was about 1 in 3, in both halves of the record. Not posted while the price is falling hard right now.
+CALL_MIN_MC = 25_000
+CALL_MIN_CHG_M5 = -10
+# Launch bundles (owner, 19 Oct: "some coins have VERY high bundle rate"). The 19 Oct evidence for skipping them was
+# mostly a market-cap artifact (research/callouts/RESULTS.md, 20 Oct): measured fairly, >= 50%-bundled calls go +50%
+# before -50% MORE often, yet drop 50% within an hour and die by 24 h more often too (verify/VERIFY.md). Owner, 20 Oct:
+# "Warn only" -- they are posted with a red line on the card. BUNDLE_SKIP = True leaves them out again.
+BUNDLE_SKIP_PCT = 50
+BUNDLE_SKIP = False
+BUNDLE_TRIES = 3                 # rounds a coin waits for an unmeasurable launch before it is posted with "couldn't check"
+BUNDLE_BUSY_ROUNDS = 6           # same when the bundle budget stays busy (a 5-page launch needs 5; pump.fun throttling)
+# Crowded coins (research/callouts round 1, 20 Oct): calls on coins that already had >= 145 holders dumped first (-50%
+# before +50%) more often -- held out on the newest 289 posts at $25K+, the rest dumped 34% vs 43% overall, at a cost of
+# 45 of 120 2x runners. The bot's holder count comes from the safety report, which the research couldn't see in the past,
+# so for now this only logs "would skip" (CROWD_SKIP = False) to check the cut against live counts first.
+CROWD_HOLDERS = 145
+CROWD_SKIP = False
 
 
 def safe_str(e, limit=120):
@@ -29,11 +48,14 @@ def _f(x):
 
 
 class Runner:
-    def __init__(self, config, state, tracker, dex, test_mode=False, safety=None, trackerdb=None, prices=None):
+    def __init__(self, config, state, tracker, dex, test_mode=False, safety=None, trackerdb=None, prices=None,
+                 bundles=None):
         if test_mode and not (config.test_channel and config.test_guard_channel):
             raise ValueError("test mode needs test_channel and test_guard_channel in discord_bot/config.json")
         self.config, self.state, self.tracker, self.dex, self.test_mode = config, state, tracker, dex, test_mode
         self.safety, self.trackerdb, self.prices = safety, trackerdb, prices     # None in tests that don't need them
+        self.bundles = bundles                          # launch-bundle client; None: no bundle check or card line
+        self.bundle_tries = {}                          # mint -> rounds its launch couldn't be measured
         self.queue = RunningQueue(state)
         self.cache = TtlCache(SCAN_CACHE_S)
         self.user_limit = PerKeyLimit(SCANS_PER_MIN, 60)
@@ -59,14 +81,15 @@ class Runner:
         return self.ids.get("test") if self.test_mode else self.ids.get("basic")
 
     def tick(self, now):
-        """One Running-now round: [("post", channel_id, embed, mint, meta)] -- at most one post (2 minutes apart).
+        """One Running-now round: [("post", channel_id, embed, mint, meta)] -- at most one post (2 minutes apart) --
+        or [("skip", None, None, mint, {"log": line})] for a coin left out for heavy launch bundles.
         The tracker's list says which coins to consider; each coin's numbers are re-checked live right before it is
         posted, and a coin that no longer qualifies is dropped (never post stale numbers)."""
         coins = self.tracker.running()
         self.tracker_up = coins is not None
         if coins is None or not self.post_channel:
             return []
-        self.queue.offer(coins, now)
+        self.queue.offer([c for c in coins if (_f(c.get("mc")) or 0) >= CALL_MIN_MC], now)
         c = self.queue.next_due(now)
         if c is None:
             return []
@@ -79,14 +102,51 @@ class Runner:
         chg = _f((fresh.get("chg") or {}).get("h1"))
         mc = _f(fresh.get("mc")) or _f(fresh.get("fdv"))
         vol = _f((fresh.get("vol") or {}).get("h1"))
-        if chg is None or chg < RUN_MIN_RISE_PCT or (mc or 0) < RUN_MIN_MC or (vol or 0) < RUN_MIN_VOL_H1:
+        m5 = _f((fresh.get("chg") or {}).get("m5"))
+        if chg is None or chg < RUN_MIN_RISE_PCT or (mc or 0) < max(RUN_MIN_MC, CALL_MIN_MC) \
+                or (vol or 0) < RUN_MIN_VOL_H1 or (m5 is not None and m5 <= CALL_MIN_CHG_M5):
             self.queue.drop(c["mint"])                  # no longer running: not posted (it may come back later)
             return []
+        bundle, b_status = None, None
+        queued = {x["mint"] for _, x in self.queue.q}
+        self.bundle_tries = {m: n for m, n in self.bundle_tries.items() if m in queued}   # gone coins: forgotten
+        if self.bundles is not None:
+            bundle, b_status = self.bundles.lookup(c["mint"], now)
+            if b_status != "ok":
+                busy, err = self.bundle_tries.get(c["mint"], (0, 0))
+                busy, err = (busy + 1, err) if b_status == "busy" else (busy, err + 1)
+                self.bundle_tries[c["mint"]] = (busy, err)
+                if busy < BUNDLE_BUSY_ROUNDS and err < BUNDLE_TRIES:
+                    return []                           # no budget / a long launch still being read / an error: retry
+                # still unmeasurable after 3 rounds: post with "couldn't check" -- a broken source never stops the calls
+            elif BUNDLE_SKIP and (_f(bundle.get("supply_pct")) or 0) >= BUNDLE_SKIP_PCT:
+                self.queue.drop(c["mint"])
+                line = f"skipped {c['mint']}: launch bundles {bundle['supply_pct']:.0f}% of supply"
+                try:
+                    self.state.skip_bundled(c["mint"], now)   # not offered again for a day; not a post, not in /stats
+                except Exception:                    # still skipped (its bundles stay cached), just maybe offered again
+                    line += " (state.db write failed)"
+                self.bundle_tries.pop(c["mint"], None)
+                return [("skip", None, None, c["mint"], {"log": line})]
+        self.bundle_tries.pop(c["mint"], None)
         d = dict(fresh, name=fresh.get("name") or c.get("name"), symbol=fresh.get("symbol") or c.get("symbol"))
         safety, status = self.safety.lookup(c["mint"], now) if self.safety else (None, "error")
+        out = []
+        holders = (safety or {}).get("holders")
+        if isinstance(holders, int) and not isinstance(holders, bool) and holders >= CROWD_HOLDERS:
+            line = f"{c['mint']}: crowded ({holders:,} holders)"
+            if CROWD_SKIP:
+                self.queue.drop(c["mint"])
+                try:
+                    self.state.skip_bundled(c["mint"], now)   # the same "left out for a day" memory as bundles
+                except Exception:
+                    line += " (state.db write failed)"
+                return [("skip", None, None, c["mint"], {"log": "skipped " + line})]
+            out.append(("watch", None, None, c["mint"], {"log": "would skip " + line}))   # watch only: still posted
         facts = self.trackerdb.facts(c["mint"], now) if self.trackerdb else None
-        embed, meta = cards.build("post", c["mint"], d, safety, status, facts, now)
-        return [("post", self.post_channel, embed, c["mint"], meta)]
+        embed, meta = cards.build("post", c["mint"], d, safety, status, facts, now, bundle=bundle,
+                                  bundle_status=b_status)
+        return out + [("post", self.post_channel, embed, c["mint"], meta)]
 
     def accepted(self, mint, now, channel=None, message_id=None, meta=None):
         """Discord took the post: count it, and follow it for 24 h if it has a reference price."""
@@ -148,7 +208,8 @@ class Runner:
 
     def _scan(self, mint, now):
         self.counts["scans"] += 1
-        return scan_info(mint, self.tracker, self.dex, self.cache, now, safety=self.safety, trackerdb=self.trackerdb)
+        return scan_info(mint, self.tracker, self.dex, self.cache, now, safety=self.safety, trackerdb=self.trackerdb,
+                         bundles=self.bundles)
 
     def status_line(self, now):
         up = {None: "unknown", True: "up", False: "offline"}[self.tracker_up]

@@ -18,6 +18,25 @@ class TrackerDB:
         db.row_factory = sqlite3.Row
         return db
 
+    def launch(self, mint):
+        """(created, creator) of a coin the tracker saw launch; False if it never saw it; None if unreadable."""
+        if not self.path.exists():
+            return None
+        try:
+            db = self._ro()
+            try:
+                c = db.execute("SELECT created, creator FROM coins WHERE mint=?", (mint,)).fetchone()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return None
+        if c is None or c["created"] is None:
+            return False
+        try:
+            return float(c["created"]), c["creator"]
+        except (TypeError, ValueError):
+            return None                                 # an odd row: unreadable, not "never seen"
+
     def facts(self, mint, now):
         """{"seen": False} for a coin the tracker never saw; None when the database can't be read."""
         if not self.path.exists():

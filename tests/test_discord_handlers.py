@@ -24,7 +24,7 @@ def go(m, limit=None, known=lambda a: a.endswith("pump")):
 
 
 def test_scan_replies():
-    assert go(msg(f"{PUMP} and {WALLET}")) == [("reply", {"title": PUMP}), ("reply", {"title": WALLET})]
+    assert go(msg(f"{PUMP} and {WALLET}")) == [("reply", {"title": PUMP}, PUMP), ("reply", {"title": WALLET}, WALLET)]
     many = " ".join([PUMP, PUMP2] + WALLETS[:2])
     assert [a[0] for a in go(msg(many))] == ["reply"] * 3
     assert go(msg("gm frens")) == []

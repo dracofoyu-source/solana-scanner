@@ -47,7 +47,7 @@ def honeypot_hit(msg, honeypot_channel, exempt_roles):
 
 
 def decide(msg, rules, scan, known, user_limit, now, note_limit=None):
-    """Actions: ("reply", embed) / ("note", text) / ("delete",) / ("notice", text, ttl_s)."""
+    """Actions: ("reply", embed, address) / ("note", text) / ("delete",) / ("notice", text, ttl_s)."""
     if msg.is_dm or msg.is_webhook or msg.is_system or msg.author_is_bot:
         return []
     addrs = find_addresses(msg.text)
@@ -63,7 +63,7 @@ def decide(msg, rules, scan, known, user_limit, now, note_limit=None):
                 if note_limit is None or note_limit.allow(msg.author_id, now):   # one polite note per minute
                     out.append(("note", texts.NOTE_SCAN_LIMIT))
                 break
-            out.append(("reply", scan(a)))
+            out.append(("reply", scan(a), a))
         return out
     if msg.author_is_owner or msg.role_names & rules.exempt_roles:
         return []

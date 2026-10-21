@@ -16,7 +16,8 @@ class RunningQueue:
         queued = {c["mint"] for _, c in self.q}
         for c in coins or []:
             m = c.get("mint")
-            if m and m not in queued and not self.state.posted_since(m, now - self.once_s):
+            if m and m not in queued and not self.state.posted_since(m, now - self.once_s) \
+                    and not self.state.skipped_since(m, now - self.once_s):   # left out for launch bundles: a day too
                 self.q.append((now, c))
                 queued.add(m)
 

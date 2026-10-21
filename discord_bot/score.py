@@ -4,6 +4,7 @@ guess (spec 2026-10-16-discord-cards-design.md §2); /stats shows how each band 
 Also: plain risk flags and a buy-size estimate. Pure functions: no network, no Discord."""
 import math
 
+from discord_bot.bundles import HEAVY_PCT
 from discord_bot.texts import clean_name, money, plural
 
 STRONG, MIXED = 75, 50
@@ -90,9 +91,51 @@ def score(d, safety):
             "emoji": LOOK[label][0], "color": LOOK[label][1], "reasons": reasons}
 
 
-def risk_flags(d, safety, facts, age_min):
+# Honest 1-10 rating (owner, 20 Oct: "rate it what you think. almost all the coins have very high ratings and they dont
+# do good"). A small logistic model of "no dump" (a dump = -50% before +50%) fitted on the 607 oldest callouts with
+# their price history (research/callouts/rating_fit.py). Held out on the newest 289 posts at $25K+, dumps fell band by
+# band: Weak 51%, OK 34%, Good 31%, Strong 25% (2x: 38%, 42%, 59%, 50%); the old 0-100 score showed no order.
+# Bigger market cap, a younger coin, calmer 1 h volume (vs market cap) and fewer holders rate higher. Cut points: the
+# deciles of every $25K+ callout so far, so "Strong" (10) is about the best 10%.
+RATING_B = -5.139538012254321
+RATING_W = {"log_vol_mc": -0.33687225217218775, "log_age": -0.38723383444607073, "log_holders": -0.22572820422268028,
+            "log_mc": 1.3916067855484662}
+RATING_CUTS = (0.48420582814431606, 0.5215117408213032, 0.5484838029374417, 0.5716862222181321, 0.5993800668374442,
+               0.6273874783283508, 0.6511061216049264, 0.6875701818213356, 0.7300172067896551)
+RATING_LOOK = {"Strong": ("\U0001f7e2", 0x2ECC71), "Good": ("\U0001f7e2", 0x58D68D), "OK": ("\U0001f7e1", 0xF1C40F),
+               "Weak": ("\U0001f534", 0xE74C3C)}
+HOLDERS_UNKNOWN = 150                                       # the median callout, when the safety report has no count
+
+
+def rating_word(r):
+    return "Strong" if r >= 10 else "Good" if r >= 8 else "OK" if r >= 4 else "Weak"
+
+
+def rating(d, safety, age_min):
+    """-> {"rating": 1..10, "word", "emoji", "color", "p"} or None without a market cap. Missing volume, age or holders
+    fall back to a typical value (they then neither help nor hurt much)."""
+    n = market_numbers(d or {})
+    mc = n["mc"]
+    if not mc or mc <= 0:
+        return None
+    vol_mc = (n["turnover"] / 100) if n["turnover"] is not None else 1.0
+    age = age_min if age_min is not None and age_min > 0 else 6.0
+    holders = (safety or {}).get("holders")
+    holders = holders if isinstance(holders, int) and holders > 0 else HOLDERS_UNKNOWN
+    x = {"log_vol_mc": math.log10(min(max(vol_mc, 0.05), 50)), "log_age": math.log10(min(max(age, 1), 600)),
+         "log_holders": math.log10(min(max(holders, 10), 5000)), "log_mc": math.log10(min(max(mc, 5000), 2e6))}
+    p = 1 / (1 + math.exp(-(RATING_B + sum(RATING_W[k] * v for k, v in x.items()))))
+    r = 1 + sum(1 for c in RATING_CUTS if p >= c)
+    word = rating_word(r)
+    return {"rating": r, "word": word, "emoji": RATING_LOOK[word][0], "color": RATING_LOOK[word][1], "p": p}
+
+
+def risk_flags(d, safety, facts, age_min, bundle=None):
     """Plain warnings; an empty list means none found by this screen (the card says that doesn't mean none exist)."""
     n, s, t, out = market_numbers(d or {}), safety or {}, facts or {}, []
+    heavy = _f((bundle or {}).get("supply_pct"))
+    if heavy is not None and heavy >= HEAVY_PCT:            # first: it's the strongest warning on the card
+        out.append(f"Heavy launch bundles: {heavy:.0f}% of supply in the first 3 blocks")
     if age_min is not None and age_min < 10:
         out.append("Under 10 minutes old")
     if n["buys"] is not None and n["sells"] is not None and n["sells"] > n["buys"]:

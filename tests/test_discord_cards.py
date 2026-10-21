@@ -25,64 +25,81 @@ def size(e):
     return len(e["title"]) + len(e.get("description", "")) + len(e["footer"]) + sum(len(n) + len(v) for n, v in e["fields"])
 
 
-def test_post_card_like_the_example():
-    e, meta = build("post", PUMP, D, SAFE, "ok", FACTS, T)
-    f = dict(e["fields"])
-    assert e["title"] == "Running now: Playground ($PLAY) | \U0001f7e2 STRONG 95/100"
-    assert e["description"] == texts.DESC_SCORE and "not a forecast" in e["description"]
-    assert e["footer"] == texts.LABEL_RUNNING and "No auto-trading" in e["footer"] and e["color"] == 0x2ECC71
-    assert f["Contract address"] == f"```\n{PUMP}\n```"                       # easy to select and copy
-    assert "MC $47.2K" in f["Market"] and "37.7% of MC" in f["Market"] and "Age" in f["Market"]
-    assert "282 buys / 189 sells (60% buys)" in f["Buying pressure"] and "not proof" in f["Buying pressure"]
-    assert "Mint authority off" in f["Safety check"] and "3.2% / 21.0%" in f["Safety check"]
-    assert "Holders: 1,030" in f["Safety check"] and "can't" in f["Safety check"]
-    assert "creator launched 9 coins in 24 h" in f["Candle tracker"] and "3 other coins" in f["Candle tracker"]
-    assert f["Score breakdown"] == "Momentum 35/40 | Market 25/25 | Safety 35/35"
-    assert "A $100 buy moves the market cap about" in f["Buy size"] and "MC change: 5m" in f["Buying pressure"]
-    assert "Reference MC $47.2K" in f["Result tracking"] and "losses included" in f["Result tracking"]
+def test_post_card_is_short():
+    """Owner, 20 Oct: "most people dont read it. keep only necessary info": rating in the title, 4-6 short lines."""
+    e, meta = build("post", PUMP, D, SAFE, "ok", FACTS, T, bundle={"wallets": 11, "supply_pct": 23.4, "sol": 8.0,
+                                                                  "sol_noncreator": 7.0}, bundle_status="ok")
+    assert e["title"] == "Playground ($PLAY) · 🔴 3/10 Weak" and e["fields"] == []
+    assert e["footer"] == texts.LABEL_POST == "Not financial advice." and e["color"] == 0xE74C3C
+    lines = e["description"].split("\n")
+    assert lines[:5] == ["MC $47.2K · Liq $17.8K · Age 15 min",
+                         "Bundles: 23% of supply in launch blocks (11 wallets)",
+                         "Holders 1,030 · Top 10 hold 21% · Dev holds 0%",
+                         "1h +1% · 1h vol $106.2K",
+                         "Safety: ✅ mint off · freeze off · LP burned"]
+    assert lines[5:] == ["⚠️ Creator launched 9 coins in 24 h",
+                         "⚠️ 3 other coins used this name or ticker in the last hour (copycats)"]
+    body = text_of(e)
+    assert PUMP not in body                                   # the address is the message text, not in the card
+    for gone in ("Why it's here", "buys /", "not proof", "Score breakdown", "Result tracking", "No auto-trading"):
+        assert gone not in body, gone
     for kind in ("post", "scan"):                                              # owner: no prices anywhere, MC only
-        body = text_of(build(kind, PUMP, D, SAFE, "ok", FACTS, T)[0])
-        assert "price" not in body.lower() and "$0.0000" not in body, body
-    assert "Creator launched 9 coins in 24 h" in f["Risk flags"]
-    assert meta == {"ref_px": 0.00004724, "ref_mc": 47200.0, "score": 95, "band": "STRONG"}
+        txt = text_of(build(kind, PUMP, D, SAFE, "ok", FACTS, T)[0])
+        assert "price" not in txt.lower() and "$0.0000" not in txt, txt
+    assert meta == {"ref_px": 0.00004724, "ref_mc": 47200.0, "score": 3, "band": "Weak"}
 
 
-def test_partial_and_missing_parts():
+def test_short_card_missing_parts_and_warnings():
     e, meta = build("post", PUMP, D, None, "busy", None, T)
-    f = dict(e["fields"])
-    assert e["title"].endswith("⚪ ?/100 (partial: no safety data)") and meta["band"] == "PARTIAL"
-    na, _ = build("post", PUMP, D, dict(SAFE, mint_off=None), "ok", FACTS, T)
-    assert "Mint authority n/a" in dict(na["fields"])["Safety check"]
-    assert meta["score"] is None and "Safety n/a" in f["Score breakdown"]
-    assert "unavailable right now" in f["Safety check"] and "unavailable" in f["Candle tracker"]
-    clean, _ = build("post", PUMP, D, dict(SAFE, top10=10), "ok", dict(FACTS, creator_launches_24h=1, same_name_1h=0), T)
-    assert dict(clean["fields"])["Risk flags"] == texts.NO_FLAGS
-
-
-def test_real_world_gaps_filled():
+    assert e["description"].split("\n") == ["MC $47.2K · Liq $17.8K · Age 15 min", "1h +1% · 1h vol $106.2K",
+                                             "Safety: couldn't check"]
+    assert meta["band"] == "OK" and e["title"].endswith("5/10 OK")       # holders unknown: the typical value
+    bad, _ = build("post", PUMP, D, dict(SAFE, mint_off=False, lp_locked_pct=10, on_curve=False), "ok", FACTS, T,
+                   bundle=None, bundle_status="busy")
+    lines = bad["description"].split("\n")
+    assert "Bundles: couldn't check" in lines and "Safety: ⚠ mint ON · freeze off · ⚠ LP 10% locked" in lines
+    assert not any("Mint authority is ON" in x for x in lines)           # already on the Safety line
+    curve, _ = build("post", PUMP, D, dict(SAFE, lp_locked_pct=None, on_curve=True, freeze_off=None), "ok", FACTS, T)
+    assert "Safety: mint off · ⚠ freeze n/a · launch curve" in curve["description"]
+    many = dict(SAFE, top10=60, top1=30, creator_pct=20, linked=4, dangers=["a", "b", "c"])
+    m, _ = build("post", PUMP, D, many, "ok", FACTS, T)
+    assert sum(1 for x in m["description"].split("\n") if x.startswith("⚠️")) == texts.MAX_CARD_FLAGS
     no_liq = dict(D, liq=None)                                                # DexScreener often has no liquidity here
-    e, _ = build("post", PUMP, no_liq, dict(SAFE, liq_usd=17800, pool_quote_usd=10000), "ok", FACTS, T)
-    f = dict(e["fields"])
-    assert "Liq $17.8K (37.7% of MC)" in f["Market"] and "about 2.0%" in f["Buy size"]   # from the safety report
-    one = build("post", PUMP, D, dict(SAFE, linked=1), "ok", dict(FACTS, creator_launches_24h=1, same_name_1h=1), T)[0]
-    g = dict(one["fields"])
-    assert "creator launched 1 coin in 24 h" in g["Candle tracker"] and "1 other coin used" in g["Candle tracker"]
-    assert "1 linked-wallet flag" in g["Risk flags"] and "1 linked-wallet flags" not in g["Risk flags"]
-    why = g["Why it's here"].split("\n")
-    assert "Buy share" in why[0] or "Volume" in why[0] or "Active" in why[0]   # momentum first, like the example
+    gap, _ = build("post", PUMP, no_liq, dict(SAFE, liq_usd=17800), "ok", FACTS, T)
+    assert gap["description"].startswith("MC $47.2K · Liq $17.8K")             # from the safety report
+
+
+def test_rating_bands():
+    from discord_bot.score import RATING_CUTS, rating, rating_word
+    assert [rating_word(r) for r in range(1, 11)] == ["Weak"] * 3 + ["OK"] * 4 + ["Good"] * 2 + ["Strong"]
+    assert list(RATING_CUTS) == sorted(RATING_CUTS) and len(RATING_CUTS) == 9
+    big = dict(D, mc=400000, fdv=400000, vol={"h1": 80000})
+    small = dict(D, mc=26000, fdv=26000, vol={"h1": 200000})
+    hi, lo = rating(big, dict(SAFE, holders=60), 4), rating(small, dict(SAFE, holders=2000), 90)
+    assert hi["rating"] > lo["rating"] and hi["word"] in ("Good", "Strong") and lo["word"] == "Weak"
+    assert rating(dict(D, mc=None, fdv=None), SAFE, 5) is None
+    for mc in (5000, 25000, 60000, 2e6, 9e9):                          # every input in range gives 1..10
+        r = rating(dict(D, mc=mc, fdv=mc), SAFE, 3)["rating"]
+        assert 1 <= r <= 10
+    older = [rating(D, SAFE, a)["p"] for a in (2, 10, 60, 600)]
+    assert older == sorted(older, reverse=True)                       # older at the call -> lower
 
 
 def test_scan_card():
     e, meta = build("scan", PUMP, D, SAFE, "ok", {"seen": False}, T, notes=["graduated"],
                     tracker={"known": True, "peak_m5": 120, "last_h1": 300})
     f = dict(e["fields"])
-    assert e["title"].startswith("Playground ($PLAY) | ") and e["footer"] == texts.LABEL_SCAN
-    assert "Result tracking" not in f and f["Notes"] == "graduated" and "What stands out" in f
+    assert e["title"] == "Playground ($PLAY) · 🔴 3/10 Weak" and e["footer"] == texts.LABEL_SCAN
+    assert e["description"] == texts.DESC_RATING and "not a forecast" in e["description"]
+    assert "Result tracking" not in f and f["Notes"] == "graduated" and "What stands out" not in f
+    assert "Score breakdown" not in f and f["Contract address"] == f"```\n{PUMP}\n```"
+    assert "Holders: 1,030" in f["Safety check"] and "3.2% / 21.0%" in f["Safety check"]
     assert "not seen" in f["Candle tracker"].lower() and "links not shown" in f["Socials"]
     bare, _ = build("scan", PUMP, D, None, "error", None, T, tracker={"known": True, "mint": PUMP})   # no launch time
     assert dict(bare["fields"])["Candle tracker"].startswith("Saw it launch")
     nothing, _ = build("scan", PUMP, None, None, "missing", None, T, notes=[texts.NOT_FOUND])
     assert dict(nothing["fields"]).get("Notes") == texts.NOT_FOUND and "Market" not in dict(nothing["fields"])
+    assert nothing["title"] == "Unknown coin"
 
 
 def test_honest_and_clean():

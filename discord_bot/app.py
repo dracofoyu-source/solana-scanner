@@ -14,6 +14,7 @@ from discord import app_commands
 
 from discord_bot import texts, tracking, verify
 from discord_bot.addresses import find_addresses
+from discord_bot.bundles import BundleClient
 from discord_bot.config import ConfigError, load_config, load_token
 from discord_bot.core import Runner, safe_str
 from discord_bot.handlers import Msg
@@ -492,12 +493,15 @@ class Bot(discord.Client):
                 await self.close()
                 return
             try:
-                for _, channel, embed, mint, meta in await self.blocking(self.runner.tick, now):
+                for kind, channel, embed, mint, meta in await self.blocking(self.runner.tick, now):
+                    if kind in ("skip", "watch"):      # left out (bundles / crowded), or a watch-only note: one log line
+                        log(meta["log"])
+                        continue
                     ch = self.guild.get_channel(int(channel)) if channel else None
                     try:
                         if ch is None:
                             raise RuntimeError(f"no channel {channel}")
-                        sent = await ch.send(embed=to_embed(embed))   # the address is in the card (owner, 16 Oct)
+                        sent = await ch.send(mint, embed=to_embed(embed))   # bare address as text: phones can't copy from a card
                     except Exception as e:             # network trouble or a refusal: try the coin again later
                         await self.blocking(self.runner.rejected, mint, now, e)
                         self.problem("post", e)
@@ -531,7 +535,7 @@ class Bot(discord.Client):
         for a in actions:
             try:
                 if a[0] == "reply":
-                    await m.reply(embed=to_embed(a[1]), mention_author=False)
+                    await m.reply(a[2], embed=to_embed(a[1]), mention_author=False)   # bare address: Copy Text on a phone
                 elif a[0] == "note":
                     await m.reply(a[1], mention_author=False, delete_after=10)
                 elif a[0] == "delete":
@@ -560,8 +564,10 @@ def main(test_mode=False):
     config, token = load_config(), load_token()
     DATA.mkdir(parents=True, exist_ok=True)
     try:
-        runner = Runner(config, State(DATA / "state.db"), TrackerClient(), DexClient(), test_mode=test_mode,
-                        safety=SafetyClient(), trackerdb=TrackerDB(), prices=PriceClient())
+        state, trackerdb = State(DATA / "state.db"), TrackerDB()
+        runner = Runner(config, state, TrackerClient(), DexClient(), test_mode=test_mode,
+                        safety=SafetyClient(), trackerdb=trackerdb, prices=PriceClient(),
+                        bundles=BundleClient(trackerdb, state))
     except ValueError as e:
         raise ConfigError(str(e)) from None
     pid = DATA / "bot.pid"

@@ -46,7 +46,7 @@ class FakeDex:
 
 
 def coin(i):
-    return {"mint": f"MINT{i:040d}"[:44], "symbol": f"C{i}", "name": f"Coin {i}", "age_min": 20, "mc": 20000,
+    return {"mint": f"MINT{i:040d}"[:44], "symbol": f"C{i}", "name": f"Coin {i}", "age_min": 20, "mc": 30000,
             "change_h1": 150, "change_m5": 5, "vol_h1": 5000, "graduated": False}
 
 
@@ -96,11 +96,33 @@ def test_runner_tick_posts_and_spacing():
     d, r = runner([coin(1), coin(2)])
     first = r.tick(T)
     assert len(first) == 1 and first[0][:2] == ("post", "basic") and first[0][3] == coin(1)["mint"]
-    assert first[0][2]["footer"].startswith("Already moving")
+    assert first[0][2]["footer"] == "Not financial advice."                    # the short card (20 Oct)
     r.accepted(first[0][3], T)
     assert r.tick(T + 60) == []
     second = r.tick(T + 120)
     assert second[0][3] == coin(2)["mint"]
+
+
+class NumbersDex(FakeDex):
+    def __init__(self, **chg_mc):
+        self.mc, self.m5 = chg_mc.get("mc", 30000.0), chg_mc.get("m5", 4.0)
+
+    def lookup(self, mint):
+        d, status = super().lookup(mint)
+        return dict(d, mc=self.mc, chg={"m5": self.m5, "h1": 160.0}), status
+
+
+def test_runner_callouts_skip_small_and_falling_coins():
+    small = dict(coin(1), mc=24000)                                    # the list says under $25K: never queued
+    d, r = runner([small])
+    assert r.tick(T) == [] and len(r.queue) == 0
+    for dex in (NumbersDex(mc=24000.0), NumbersDex(m5=-10.0)):         # live check: shrank under $25K, or falling now
+        d2, r2 = runner([coin(1)])
+        r2.dex = dex
+        assert r2.tick(T) == [] and len(r2.queue) == 0
+    d3, r3 = runner([coin(1)])
+    r3.dex = NumbersDex(mc=25000.0, m5=-9.9)                           # right at the bar: posted
+    assert len(r3.tick(T)) == 1
 
 
 def test_runner_tracker_offline_posts_nothing():

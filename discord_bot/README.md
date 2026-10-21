@@ -51,10 +51,20 @@ at its next start to everyone who clicked meanwhile.
 - Safety: the gate refuses to give the Premium role, an exempt role, or any role with admin / moderator powers.
 
 ## 3c. The coin cards, result tracking and /stats
-- Every Running-now post and every #coin-scan reply is a full card: a screen score (STRONG / MIXED / WEAK, or
-  "?/100 (partial)" without safety data), market, buying pressure, why it's here, safety check, risk flags, Candle tracker
-  facts (creator's launches today, copycat names), score breakdown, and how much a $100 buy moves the price. The score
-  rules are in docs/superpowers/specs/2026-10-16-discord-cards-design.md -- a screen of today's numbers, not a forecast.
+- Running-now posts are a SHORT card (owner, 20 Oct): the coin's address as the message text, then the name, ticker and
+  a 1-10 rating (Weak 1-3 / OK 4-7 / Good 8-9 / Strong 10) and a few lines: MC · liquidity · age, launch bundles,
+  holders · top 10 · dev, 1 h change · 1 h volume, safety (✅, or ⚠ on what fails), and up to 4 risk flags.
+  #coin-scan replies stay fuller (market, buying pressure, safety, bundles, risk flags, Candle tracker facts, buy size).
+- The rating (score.py `rating`) is fitted on past callouts' real outcomes (research/callouts/rating_fit.py): bigger
+  market cap, a younger coin, calmer 1 h volume vs market cap and fewer holders rate higher. Held out on newer posts,
+  dumps (-50% before +50%) fell band by band (Weak 51% -> Strong 25%); the old 0-100 score showed no order.
+- Launch bundles: how much of the supply the coin's first 3 blocks bought (discord_bot/bundles.py, about one call per
+  coin, its own budget of 2 calls a minute). Since 20 Oct (owner: "Warn only") a coin at 50% or more is posted with a
+  red line; `BUNDLE_SKIP = True` in core.py leaves such coins out again (log "skipped MINT: launch bundles 62% of
+  supply", not looked at again for a day). If the launch can't be measured (3 failed rounds, or 6 rounds without
+  budget), the coin is posted with "couldn't check" -- trouble at the source never stops the calls.
+- Crowded coins (watch only): a coin with 145+ holders at the call is logged "would skip MINT: crowded (N holders)" but
+  still posted, until `CROWD_SKIP = True` in core.py (research/callouts: such calls dumped first more often).
 - The bot follows each of its posts for 24 h and replies under it at 2x / 3x / 5x / 10x, at -50%, and with the 24 h
   result (prices checked every 5 minutes).
 - `/stats` (anyone, private answer): the whole record for the last 7 days, all time and per score band, losses
@@ -92,7 +102,7 @@ In PowerShell, in the `solana-scanner` folder:
   `#bot-test`, and removes coin addresses ONLY in `#bot-test-guard`. Your real channels are not touched.
   - To see the guard work, post a coin address in `#bot-test-guard` from a SECOND Discord account that is not an
     admin or mod (let it see that channel). The server owner and the exempt roles are never removed.
-  - On your phone, check that the coin address in a post can be copied (it is sent as plain text above each card).
+  - On your phone, check that the coin address in a post can be copied (the bare address alone is the message text above each card and each #coin-scan reply: long-press, Copy Text).
 - When the dry run looks right: `powershell -ExecutionPolicy Bypass -File stop_discord.ps1`, then
   `powershell -ExecutionPolicy Bypass -File start_discord.ps1` (live).
 - Logs: `data\discord\bot.out` (a status line every 10 minutes) and `data\discord\bot.err`.
