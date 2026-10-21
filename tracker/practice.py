@@ -27,6 +27,11 @@ MANIFEST_FILE = "manifest.json"
 BOOK_FILE = "practice.db"            # inside data/v1, next to alerts.db
 RECHECK_S = 300                      # current.json is re-read when it changes, and every 5 minutes anyway
 LIVE_MOMENTS = (2, 5, 10)            # the minutes the live part scores coins at (scanner.LIVE_MAX_LATE_S)
+# A safety valve for the server: a practice version whose cut-off is far too low would pick (and later grade) most busy
+# coins. At 1% a try picks a few dozen coins a day; past this many in one UTC day its further picks that day are only
+# counted ("capped" in practice.db's daily counters; /api/practice shows them), not saved. The live part reads the
+# number per try back from practice.db itself, so a restart doesn't reset it.
+MAX_PER_DAY = 500                    # per practice try
 VID_RE = re.compile(r"^P(\d+)-[A-Za-z0-9_-]{1,40}$")
 KINDS = ("low", "high", "eq0", "eq1", "ge1")
 # The scorecard's words for practice picks: the lab never checked a practice version, so it is never "Proven"
@@ -123,6 +128,20 @@ def read_picks(data_dir):
         db.close()
 
 
+def read_capped(data_dir):
+    """{try_id: picks the daily safety cap dropped, all days} (MAX_PER_DAY), read-only; {} if none."""
+    from tracker.scorecard import _ro
+    path = Path(data_dir) / BOOK_FILE
+    if not path.exists():
+        return {}
+    db = _ro(path)
+    try:
+        return {t: n for t, n in db.execute("SELECT try_id, SUM(n) FROM daily WHERE kind = 'capped' GROUP BY try_id")
+                if n}
+    finally:
+        db.close()
+
+
 def _first_per_coin(picks):
     """Each coin once: its earliest pick, whichever model made it (picks come oldest first)."""
     seen, out = set(), []
@@ -133,51 +152,86 @@ def _first_per_coin(picks):
     return out
 
 
-def _practice_words(sc):
+def _practice_words(sc, why_off=None, capped=None):
     """scorecard.build()'s words made true for practice picks: the base rate comes from the version's own training
     data, a try that passes the bar is "Passing so far (practice)" -- never "Proven", the lab never checked it -- and
-    with no practice version running the card says so (not "nothing has passed the bar")."""
+    with no practice version running the card says so (not "nothing has passed the bar"), with the tracker's reason
+    when it gave one. capped: {try_id: picks the daily safety cap dropped}; each try says it ("capped", 0 if none)."""
     from tracker.scorecard import PROVEN_MIN
+    capped = capped or {}
     for c in sc["ideas"]:
         c["base_from"] = BASE_FROM
         c["why"] = c["why"].replace("alerts", "practice picks")
         if c["status"] == "Proven":
             c["status"] = PASSING
             c["why"] += " -- practice only, not a buy signal"
+        c["capped"] = capped.get(c["try"], 0)
+        if c["capped"]:
+            c["why"] += (f" (and {c['capped']} more picks were not saved: the daily safety cap of "
+                         f"{MAX_PER_DAY} was reached, so this sample is cut short)")
     if sc["status"] == "Proven":
         sc["status"], sc["why"] = PASSING, (f"a practice try passes the bar on {PROVEN_MIN}+ graded practice picks -- "
                                             f"practice only, not a buy signal")
     elif sc["status"] == "Unproven":
         sc["why"] = f"no practice try has {PROVEN_MIN} graded practice picks that pass the bar"
     else:
-        sc["status"], sc["why"] = NO_VERSION, "no practice version is running, so there are no new practice picks"
+        sc["status"] = NO_VERSION
+        sc["why"] = (f"no practice version is running ({why_off}), so there are no new practice picks" if why_off
+                     else "no practice version is running, so there are no new practice picks")
     sc["note"] = NOTE
     return sc
 
 
-def card(data_dir, lab_dir, now=None):
+def running_state(cur, current, tracker):
+    """(the version whose tries the scorecard shows as live, running, why_off). cur / current: what current.json
+    names and its manifest. tracker: the live part's own practice state {"version": the version making practice picks
+    or None, "why_off": plain words} (main.live_status); None = unknown (no live part given): current.json is trusted.
+    running: is the version current.json names the one making picks (None = unknown); why_off: why not."""
+    if tracker is None:
+        return (cur if current is not None else None), None, None
+    vid = tracker.get("version")
+    if vid is not None and vid == cur:
+        if current is not None:
+            return vid, True, None
+        return None, False, f"version {vid}'s {MANIFEST_FILE} can't be read"
+    if vid is not None:
+        return vid, False, f"the tracker is still running version {vid} (it re-reads {CURRENT_FILE} within 5 minutes)"
+    return None, False, tracker.get("why_off") or "the tracker isn't making practice picks"
+
+
+def card(data_dir, lab_dir, now=None, tracker=None):
     """Everything /api/practice shows except the list of latest picks (the API adds it): the current version's
-    manifest, every version (newest first), each version's results so far, and the scorecard of the practice tries --
-    the same bar as the real alerts, judged on practice picks, in practice words (_practice_words). Read-only.
+    manifest, whether the tracker is really running it, every version (newest first), each version's results so far,
+    and the scorecard of the practice tries -- the same bar as the real alerts, judged on practice picks, in practice
+    words (_practice_words). Read-only.
+
+    "current" is what current.json names; "running" / "why_off" say whether the tracker really makes picks with it
+    (tracker: the live part's practice state, see running_state()). current.json naming a version doesn't mean the
+    tracker could run it (other library versions, a broken model file): then its tries are not shown live and the
+    scorecard says no practice version is running, with the tracker's reason.
 
     by_version counts each coin ONCE per version (its earliest pick, whichever model made it): "picks" = coins the
     version picked, and runners / hit / paper_usd ($50 per coin) are judged on those. Show these as the version's
-    progress; each model on its own is in the scorecard's ideas. The luck limit is shared by every practice try that
-    has made picks (all versions so far, plus the current one's): over many retrains, one passing by luck stays rare."""
+    progress; each model on its own is in the scorecard's ideas. "capped" = picks the daily safety cap (MAX_PER_DAY
+    per try) dropped instead of saving -- each model's counted -- so a version with capped > 0 is judged on a cut-short
+    sample (the scorecard's ideas say it per try). The luck limit is shared by every practice try that has made picks
+    (all versions so far, plus the running one's): over many retrains, one passing by luck stays rare."""
     from tracker import scorecard
     now = now or time.time()
     mans = read_manifests(lab_dir)
     picks = read_picks(data_dir)
-    if not mans and not picks:
-        return empty()
     cur = read_current(lab_dir)
     current = mans.get(cur)
+    live_vid, is_running, why_off = running_state(cur, current, tracker)
+    if not mans and not picks:
+        return dict(empty(), running=is_running, why_off=why_off)
     order = _newest_first(set(mans) | {a["freeze_id"] for a in picks}, mans)
     migrated = scorecard.migrated_of(data_dir, {a["mint"] for a in picks})
     sol = sorted(a["sol_usd"] for a in picks if a.get("sol_usd"))
     fallback = sol[len(sol) // 2] if sol else None
     freezes = {vid: {e["try"]: e for e in man["tries"] if isinstance(e, dict) and "try" in e}
                for vid, man in mans.items()}
+    capped = read_capped(data_dir)
     by_version = []
     for vid in order:
         mine = _first_per_coin([a for a in picks if a["freeze_id"] == vid])
@@ -185,12 +239,14 @@ def card(data_dir, lab_dir, now=None):
         j = scorecard.judge(mine, base, migrated, fallback)
         by_version.append({"version": vid, "trained_through": (mans.get(vid) or {}).get("trained_through"),
                            "picks": len(mine), "graded": j["graded"], "runners": j["runners"], "hit": j["hit"],
-                           "base": base, "paper_usd": j["paper_usd"], "no_price_data": j["no_price_data"]})
-    live = {"freeze": cur, "tries": list(freezes[cur])} if current else None
-    tried = {(a["freeze_id"], a["try_id"]) for a in picks} | {(cur, t) for t in (live or {}).get("tries", [])}
+                           "base": base, "paper_usd": j["paper_usd"], "no_price_data": j["no_price_data"],
+                           "capped": sum(n for t, n in capped.items() if t.split(":", 1)[0] == vid)})
+    live = {"freeze": live_vid, "tries": list(freezes[live_vid])} if live_vid in freezes else None
+    tried = {(a["freeze_id"], a["try_id"]) for a in picks} | {(live_vid, t) for t in (live or {}).get("tries", [])}
     sc = scorecard.build(picks, live, freezes, migrated, now, fallback, luck_tries=len(tried))
-    return {"current": current, "versions": [_summary(mans[v], v == cur) for v in order if v in mans],
-            "alerts": [], "by_version": by_version, "scorecard": _practice_words(sc)}
+    return {"current": current, "running": is_running, "why_off": why_off,
+            "versions": [_summary(mans[v], v == cur) for v in order if v in mans],
+            "alerts": [], "by_version": by_version, "scorecard": _practice_words(sc, why_off, capped)}
 
 
 # ---------------------------------------------------------------- loading the current version (live part only)
@@ -260,8 +316,10 @@ def _load(lab_dir, trade_feed, models):
             return refuse(f"{t.try_id} has no usable cut-off")
         if t.idea.group not in ("trade", "all") or t.idea.kind not in KINDS:
             return refuse(f"{t.try_id} has an unknown group or kind")
-        if t.model_name is None and t.idea.id not in REASONS:
-            return refuse(f"{t.try_id}: unknown idea {t.idea.id}")
+        if t.model_name is None and (t.idea not in lab.IDEAS or t.idea.id not in REASONS):
+            # the whole idea must be the lab's own (id, clue, kind, group): a known id on another clue would give
+            # the pick a false reason (e.g. "The creator hasn't sold" for a coin picked on its buyer count)
+            return refuse(f"{t.try_id}: not one of the lab's ideas ({t.idea.id} on {t.idea.clue})")
         if t.model_name is not None and (t.model_name not in lab.MODEL_NAMES or t.idea.kind != "high"
                                          or t.idea.clue != f"score_{t.model_name}"):
             return refuse(f"{t.try_id}: not one of the lab's models")

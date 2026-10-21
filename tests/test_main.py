@@ -9,7 +9,11 @@ from tests._t import run
 from tracker.feed import schedule_coin
 from tracker.main import Tracker
 
-NO_PRACTICE = {"version": None}          # no practice version is making practice picks
+def no_practice(why):                     # no practice version is making practice picks, and why not
+    return {"version": None, "why_off": why}
+
+
+OFF = no_practice("the live part is off")
 
 
 class NoHttp:
@@ -47,7 +51,7 @@ def test_live_part_runs_in_the_main_loop():
     assert t.tick(now) is False and t.live.state == "on"
     assert "live=on (none: 0 live" in t.status_line()
     assert t.live_status() == {"on": True, "text": t.live.status_text(now), "ideas": 0,   # for /api/status (Radar)
-                               "practice": NO_PRACTICE}           # no practice version in this test
+                               "practice": no_practice("no practice version yet")}   # none in this test
     t.store.add_coin({"mint": "m1", "created": now})                     # heard by the live part
     t.tick(now + 2)
     assert "m1" in t.live.lc.young
@@ -78,12 +82,12 @@ def test_live_status_counts_only_ideas_that_can_alert():
     now = 1792030000.0
     d, t = mk(now, live=True)
     assert t.live_status() == {"on": False, "text": "not started", "ideas": 0,
-                               "practice": NO_PRACTICE}                              # built, not started yet
+                               "practice": no_practice("the live part is not started")}   # built, not started
     t.live.state, t.live.tries = "on", None                                         # starting: ideas not read yet
     assert t.live_status()["ideas"] == 0
     t.live.tries = LiveTries("live", "2 ideas live", "F1", tries=["a", "b"], not_live=["c"])
     assert t.live_status() == {"on": True, "text": t.live.status_text(now), "ideas": 2,
-                               "practice": NO_PRACTICE}
+                               "practice": no_practice("not started")}             # practice.db opens at start
     t.live.tries = LiveTries("not_live", "none can run on time", "F1", not_live=["c"])
     assert t.live_status()["ideas"] == 0
     t.live.tries = LiveTries("refused", "No alerts: the freeze changed", "F1", tries=["a"])
@@ -94,9 +98,9 @@ def test_live_status_counts_only_ideas_that_can_alert():
     t.live = None
     t.live_off = "start failed (OSError: x)"
     assert t.live_status() == {"on": False, "text": "off: start failed (OSError: x)", "ideas": 0,
-                               "practice": NO_PRACTICE}
+                               "practice": no_practice("the live part is off: start failed (OSError: x)")}
     d2, t2 = mk(now)                                                                # the live part not asked for
-    assert t2.live_status() == {"on": False, "text": "off", "ideas": 0, "practice": NO_PRACTICE}
+    assert t2.live_status() == {"on": False, "text": "off", "ideas": 0, "practice": OFF}
     t.store.close()
     t2.store.close()
 
@@ -406,7 +410,7 @@ def test_a_revived_api_thread_keeps_the_live_status():
     assert wait_for(lambda: new.stats["up"])
     with urllib.request.urlopen(f"http://127.0.0.1:{new.port}/api/status", timeout=5) as r:
         assert json.loads(r.read())["live"] == {"on": False, "text": "off", "ideas": 0,
-                                                "practice": NO_PRACTICE}      # not missing after the revive
+                                                "practice": OFF}      # not missing after the revive
     new.stop.set(); new.join(5)
     t.store.close()
 
@@ -439,7 +443,7 @@ def test_api_thread_serves_status():
     with urllib.request.urlopen(f"http://127.0.0.1:{t.api.port}/api/status", timeout=5) as r:
         st = json.loads(r.read())
         assert r.status == 200 and st["running"] is True
-        assert st["live"] == {"on": False, "text": "off", "ideas": 0, "practice": NO_PRACTICE}
+        assert st["live"] == {"on": False, "text": "off", "ideas": 0, "practice": OFF}
     t.api.stop.set(); t.api.join(5)
     assert not t.api.is_alive() and t.api.stats["up"] is False
     t.store.close()

@@ -29,7 +29,7 @@ from tracker.config import GRADE_GIVE_UP_H
 from tracker.dataset import _files, _inflate, _next_member
 from tracker.live_context import SNAP_WAIT_S, TEN, TEN_FALLBACK_S, LiveContext, _day, _next_day, wallet_lookup
 from tracker.live_tries import LIVE_FILE, LiveTries
-from tracker.practice import BOOK_FILE as PRACTICE_BOOK, PracticeWatch
+from tracker.practice import BOOK_FILE as PRACTICE_BOOK, MAX_PER_DAY as PRACTICE_MAX_PER_DAY, PracticeWatch
 
 # An alert later than this after its moment T is not the situation the lab tested (its paper test buys a minute after
 # T): skipped and counted as "late". 2/5-minute rows are normally scored a few seconds after T (once the snapshots due
@@ -111,9 +111,6 @@ def trades_of(data_dir, mint, days, pace=None):
 
 
 GRADE_EVERY_S = 600              # alerts are graded 25.5 h after launch: a pass every 10 minutes is plenty
-# A safety valve for the server: a practice version whose cut-off is far too low would pick (and later grade) most busy
-# coins. At 1% a try picks a few dozen coins a day; past this many in one UTC day it stops and says so.
-PRACTICE_MAX_PER_DAY = 500       # per practice try
 
 
 class LiveRunner:
@@ -147,7 +144,8 @@ class LiveRunner:
         self.practice_tries = None                          # the version's LiveTries, once read
         self.practice_counts = collections.Counter()        # (try_id, kind) -> n, written with the real counters
         self.practice_today = collections.Counter()         # day -> practice picks written
-        self.practice_per_try = collections.Counter()       # (day, try_id) -> picks (the daily safety valve)
+        self.practice_per_try = collections.Counter()       # try_id -> picks saved on practice_day (the daily cap)
+        self.practice_day = None                            # the UTC day practice_per_try is for
         self.practice_errors = 0
         self.practice_failing = None                        # the last error's words while a streak lasts
         self.practice_failing_steps = set()                 # the steps that failed and haven't worked since
@@ -456,24 +454,28 @@ class LiveRunner:
         for tid, n in scored.items():
             self.practice_counts[(tid, "scored")] += n
         day = _day(now)
+        if fired and day != self.practice_day:
+            # today's picks per try, read from practice.db itself: a restart doesn't reset the daily cap
+            self.practice_per_try = collections.Counter(self.practice_book.written_on(day))
+            self.practice_day = day
         for f in fired:
-            if self.practice_per_try[(day, f["try_id"])] >= PRACTICE_MAX_PER_DAY:
-                self.practice_counts[(f["try_id"], "capped")] += 1
+            tid = f["try_id"]
+            if self.practice_per_try[tid] >= PRACTICE_MAX_PER_DAY:
+                self.practice_counts[(tid, "capped")] += 1   # counted, not saved (shown by /api/practice)
                 continue
             r = by_row[(f["mint"], f["moment"])]
             added = self.practice_book.add(_record(f, r, now))
             self._practice_ok("save")                        # practice.db took it (or already had it)
             if added:
-                self.practice_counts[(f["try_id"], "fired")] += 1
+                self.practice_counts[(tid, "fired")] += 1
                 self.practice_today[day] += 1
-                self.practice_per_try[(day, f["try_id"])] += 1
-                if self.practice_per_try[(day, f["try_id"])] == PRACTICE_MAX_PER_DAY:
-                    self._practice_log(f"practice: {f['try_id']} made {PRACTICE_MAX_PER_DAY} picks today (UTC) -- "
-                                       f"no more for it today (its cut-off looks far too low)")
-                self._practice_log(f"practice pick (learning only, not a buy signal) {f['try_id']} {f['mint']} at "
+                self.practice_per_try[tid] += 1
+                if self.practice_per_try[tid] == PRACTICE_MAX_PER_DAY:
+                    self._practice_log(f"practice: {tid} reached the daily safety cap ({PRACTICE_MAX_PER_DAY} picks "
+                                       f"this UTC day) -- its further picks today are counted as capped, not saved "
+                                       f"(its cut-off looks far too low)")
+                self._practice_log(f"practice pick (learning only, not a buy signal) {tid} {f['mint']} at "
                                    f"{f['moment']} min: {'; '.join(f['reasons'])}")
-        for k in [k for k in self.practice_per_try if k[0] != day]:
-            del self.practice_per_try[k]                     # only today's numbers matter
 
     def _flush_practice_counts(self, now):
         counts, self.practice_counts = self.practice_counts, collections.Counter()
@@ -538,15 +540,29 @@ class LiveRunner:
         return (f"on ({t.status}: {len(t.tries)} live, {len(t.not_live)} not live; alerts today {today} UTC)"
                 + self._practice_text(now))
 
-    def _practice_text(self, now=None):
-        """'; practice <version>: N picks today UTC' -- or why there are no practice picks."""
+    def practice_why_off(self):
+        """Why no practice version is making practice picks right now, in plain words; None when one is (for
+        /api/status and /api/practice: current.json naming a version doesn't mean the tracker could run it)."""
+        if self.state != "on":
+            return f"the live part is {self.state}"
+        return self._practice_off_words()
+
+    def _practice_off_words(self):
         if self.practice_book is None:
-            return f"; practice off: {self.practice_off or 'not started'}"
+            return self.practice_off or "not started"
         p = self.practice_tries
         if p is None:
-            return "; practice off: not read yet"
+            return "not read yet"
         if p.status != "live" or not p.tries:
-            return f"; practice off: {p.message}"
+            return p.message
+        return None
+
+    def _practice_text(self, now=None):
+        """'; practice <version>: N picks today UTC' -- or why there are no practice picks."""
+        off = self._practice_off_words()
+        if off is not None:
+            return f"; practice off: {off}"
+        p = self.practice_tries
         n = self.practice_today.get(_day(now), 0) if now else sum(self.practice_today.values())
         err = f" (failing: {self.practice_failing}; {self.practice_errors} error(s))" if self.practice_failing else ""
         return f"; practice {p.freeze_id}: {n} picks today UTC{err}"

@@ -108,6 +108,14 @@ class AlertBook:
             rows = self.db.execute("SELECT day, try_id, kind, n FROM daily WHERE day >= ?", (since_day or "",)).fetchall()
         return {(r["day"], r["try_id"], r["kind"]): r["n"] for r in rows}
 
+    def written_on(self, day):
+        """{try_id: alerts written on this UTC day ("YYYY-MM-DD")}, from the alerts themselves (survives a restart)."""
+        start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+        with self.lock:
+            rows = self.db.execute("SELECT try_id, COUNT(*) FROM alerts WHERE alert_ts >= ? AND alert_ts < ? "
+                                   "GROUP BY try_id", (start, start + 86400)).fetchall()
+        return {r[0]: r[1] for r in rows}
+
     def recent(self, since_ts=None, limit=500):
         with self.lock:
             rows = self.db.execute("SELECT * FROM alerts WHERE alert_ts >= ? ORDER BY alert_ts DESC, id DESC LIMIT ?",
