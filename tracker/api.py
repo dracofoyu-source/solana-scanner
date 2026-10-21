@@ -2,16 +2,19 @@
 
 GET /api/status            -> is the tracker recording, coins in the last hour / 24 h, last launch seen, and
                               whether its live alerts part is on and how many ideas can alert
-                              ("live": {"on", "text", "ideas", "practice": {"version"}}; the practice version
-                              making practice picks, or null)
+                              ("live": {"on", "text", "ideas", "practice": {"version", "why_off"}}; the practice
+                              version making practice picks, or null -- and then why not, in plain words)
 GET /api/coin/<mint>       -> what the tracker knows about one coin (or {"known": false})
 GET /api/alerts            -> the live alerts (newest first, ?limit=), with their reasons and 24 h grades
 GET /api/scorecard         -> the honest scorecard of the live ideas (?format=text: one line for reports); kept
                               for CARD_TTL_S, so a page polling every few seconds costs one build a half-minute
 GET /api/practice          -> practice picks (learning only, never a buy signal): the current practice version,
-                              every version's results (each coin counted once per version), the latest picks and
+                              whether the tracker really runs it ("running", "why_off" -- current.json naming a
+                              version doesn't mean it could be loaded), every version's results (each coin counted
+                              once per version; "capped" = picks the daily safety cap dropped), the latest picks and
                               their scorecard in practice words, never "Proven" (tracker/practice.py card()); kept
-                              for CARD_TTL_S like the scorecard
+                              for CARD_TTL_S like the scorecard (rebuilt at once when the tracker's practice state
+                              changes)
 The database is opened read-only per request; with WAL, the tracker's writes never block these reads.
 """
 import json
@@ -121,21 +124,34 @@ def scorecard_info(db_path, now, as_text=False):
     return {"text": text(card)} if as_text else card
 
 
-def practice_info(db_path, now):
-    """Practice picks (learning only, never a buy signal) -- tracker/practice.py card() plus the latest picks."""
+def practice_info(db_path, now, tracker=None):
+    """Practice picks (learning only, never a buy signal) -- tracker/practice.py card() plus the latest picks.
+    tracker: the live part's practice state ({"version", "why_off"} from live_status), None when unknown."""
     from tracker.practice import BOOK_FILE, card
     data_dir = Path(db_path).parent
     key = str(data_dir.resolve())
+    state = None if tracker is None else (tracker.get("version"), tracker.get("why_off"))
     with _card_lock:
         hit = _practice_cache.get(key)
-    if hit and 0 <= now - hit[0] < CARD_TTL_S:
-        return hit[1]
-    out = card(data_dir, data_dir.parent / "lab", now)
+    if hit and 0 <= now - hit[0] < CARD_TTL_S and hit[1] == state:
+        return hit[2]
+    out = card(data_dir, data_dir.parent / "lab", now, tracker=tracker)
     if out["by_version"]:
         out["alerts"] = alerts_info(db_path, PRACTICE_ALERTS, book=BOOK_FILE)["alerts"]
     with _card_lock:
-        _practice_cache[key] = (now, out)
+        _practice_cache[key] = (now, state, out)
     return out
+
+
+def _tracker_practice(live_status):
+    """The live part's practice state for /api/practice: {"version", "why_off"}; None when no live part was given."""
+    if live_status is None:
+        return None
+    try:
+        got = live_status().get("practice") or {}
+        return {"version": got.get("version"), "why_off": got.get("why_off")}
+    except Exception:  # noqa: BLE001 -- the page must answer anyway
+        return {"version": None, "why_off": "the tracker's live part can't be read"}
 
 
 def status_info(db_path, now):
@@ -321,7 +337,7 @@ def make_server(db_path, port, host="127.0.0.1", clock=time.time, stats=None, lo
                 if path == "/api/scorecard":
                     return self._send(200, scorecard_info(db_path, clock(), query.get("format") == "text"))
                 if path == "/api/practice":
-                    return self._send(200, practice_info(db_path, clock()))
+                    return self._send(200, practice_info(db_path, clock(), _tracker_practice(live_status)))
                 if path == "/api/running":
                     if self.headers.get(RUN_HEADER) != "1":
                         return self._send(403, {"error": "forbidden"})

@@ -84,21 +84,25 @@ class Tracker:
     def live_status(self):
         """For /api/status (the Radar tab): is the live alerts part on, its status words, how many ideas can
         actually alert right now ("ideas"; 0 while it starts, when nothing is live, or when it is off), and which
-        practice version is making practice picks (learning only, never alerts; None when none is)."""
+        practice version is making practice picks (learning only, never alerts; None when none is) -- with why not
+        ("why_off", plain words; None when one is)."""
         live = self.live
         if live is not None:
             on = live.state == "on"
             return {"on": on, "text": live.status_text(self.clock()), "ideas": self._live_ideas(live) if on else 0,
-                    "practice": {"version": self._practice_version(live) if on else None}}
+                    "practice": self._practice(live) if on else {"version": None,
+                                                                  "why_off": f"the live part is {live.state}"}}
         return {"on": False, "text": f"off: {self.live_off}" if self.live_off else "off", "ideas": 0,
-                "practice": {"version": None}}
+                "practice": {"version": None, "why_off": f"the live part is off: {self.live_off}" if self.live_off
+                             else "the live part is off"}}
 
     @staticmethod
-    def _practice_version(live):
+    def _practice(live):
         try:
-            return live.practice_version()
+            version = live.practice_version()
+            return {"version": version, "why_off": None if version else live.practice_why_off()}
         except Exception:  # noqa: BLE001 -- the status page must answer anyway
-            return None
+            return {"version": None, "why_off": "the tracker's practice state can't be read"}
 
     @staticmethod
     def _live_ideas(live):

@@ -121,7 +121,7 @@ def test_refusals_have_plain_reasons():
     set_current(d, vid)
     for change, text in ((lambda m: m["tries"][0].update(threshold=None), "no usable cut-off"),
                          (lambda m: m["tries"].append(m["tries"][0]), "listed twice"),
-                         (lambda m: m["tries"][0]["idea"].update(id="H99"), "unknown idea"),
+                         (lambda m: m["tries"][0]["idea"].update(id="H99"), "not one of the lab's ideas"),
                          (lambda m: m["tries"][0]["idea"].update(clue="n_buyers"), "not one of the lab's models"),
                          (lambda m: m["tries"][0].pop("idea"), "damaged try")):
         vid = make_version(d, 3)
@@ -136,6 +136,26 @@ def test_refusals_have_plain_reasons():
     vid = make_version(d, 6)
     (P.practice_dir(d) / vid / "model_T10_gb.joblib").write_bytes(b"not a model at all")
     _refused(d, "couldn't be loaded")
+
+
+def test_a_plain_idea_must_be_the_labs_own():
+    d = tmp()
+    vid = make_version(d, 1)
+    lab_h6 = {"id": "H6", "clue": "creator_sold", "kind": "eq0", "group": "trade"}
+    h6 = {"try": f"{vid}:H6@T10", "idea": lab_h6, "moment": 10, "cutoff": None, "threshold": 0.0,
+          "learn": {"base": 0.02, "alerts": 5, "runners": 1}}
+    edit_manifest(d, vid, lambda m: m["tries"].append(h6))
+    lt = P.load(d)                                                     # the lab's own H6: runs
+    assert lt.status == "live" and f"{vid}:H6@T10" in [t.try_id for t in lt.tries], lt.message
+    fired, _ = lt.evaluate([dict(busy_row("A"), creator_sold=0)])
+    assert [f["reasons"] for f in fired if f["try_id"] == f"{vid}:H6@T10"] == [["The creator hasn't sold"]]
+    # a known id on another clue, kind or group would carry a false reason: refused
+    for bad in ({"clue": "n_buyers", "kind": "high"}, {"kind": "eq1"}, {"group": "all"}):
+        vid = make_version(d, 2)
+        edit_manifest(d, vid, lambda m: m["tries"].append(dict(h6, **{"try": f"{vid}:H6@T10",
+                                                                       "idea": dict(lab_h6, **bad)})))
+        lt = _refused(d, "not one of the lab's ideas")
+        assert "H6 on " in lt.message
 
 
 def test_a_model_trained_on_other_columns_is_refused():
@@ -452,12 +472,40 @@ def test_daily_safety_valve():
         for i, tag in enumerate(("A", "B")):
             busy_coin(store, tag, T + 1000 * i)
             runner.tick(T + 1000 * i + 660)
+        assert [a["mint"] for a in runner.practice_book.recent()] == [mint("A")] * 2
+        runner._flush_counts(T + 2000)
+        got = {(k[1], k[2]): n for k, n in runner.practice_book.counts().items()}
+        assert got[(f"{vid}:H13gb@T10/1%", "capped")] == 1
+        assert sum("reached the daily safety cap (1 picks this UTC day)" in m for m in logs) == 2
+        assert not any("no more for it today" in m for m in logs)
+        runner.stop()
+        store.close()
+        # a restart the same UTC day: the cap is read back from practice.db, not started again from 0
+        store = Store(d / "v1", clock=Clock(T + 2500))
+        again = LiveRunner(store, d / "v1", lab_dir, log=logs.append, tries_loader=fixed_tries())
+        again.start(background=False)
+        again.tick(T + 2500)
+        busy_coin(store, "C", T + 3000)
+        again.tick(T + 3660)
+        assert [a["mint"] for a in again.practice_book.recent()] == [mint("A")] * 2       # C: capped, not saved
+        again._flush_counts(T + 3700)
+        got = {(k[1], k[2]): n for k, n in again.practice_book.counts().items()}
+        assert got[(f"{vid}:H13gb@T10/1%", "capped")] == 2 and got[(f"{vid}:H13lr@T10/1%", "capped")] == 2
+        # the next UTC day starts again from 0
+        nxt = (T // 86400 + 1) * 86400 + 60
+        busy_coin(store, "D", nxt)
+        again.tick(nxt + 660)
+        assert sorted(a["mint"] for a in again.practice_book.recent()) == [mint("A")] * 2 + [mint("D")] * 2
+        again.stop()
+        store.close()
     finally:
         S.PRACTICE_MAX_PER_DAY = old
-    assert [a["mint"] for a in runner.practice_book.recent()] == [mint("A")] * 2
-    runner._flush_counts(T + 2000)
-    got = {(k[1], k[2]): n for k, n in runner.practice_book.counts().items()}
-    assert got[(f"{vid}:H13gb@T10/1%", "capped")] == 1 and sum("no more for it today" in m for m in logs) == 2
+    out = P.card(d / "v1", lab_dir, now=nxt + 700)                  # /api/practice says the sample is cut short
+    bv = out["by_version"][0]
+    assert (bv["version"], bv["picks"], bv["capped"]) == (vid, 2, 4)
+    gb = [c for c in out["scorecard"]["ideas"] if c["try"] == f"{vid}:H13gb@T10/1%"][0]
+    assert gb["capped"] == 2 and "2 more picks were not saved: the daily safety cap" in gb["why"]
+    assert "cut short" in gb["why"]
 
 
 # ---------------------------------------------------------------- grading
@@ -561,7 +609,9 @@ def test_api_practice_shape():
     finally:
         srv.shutdown()
     v1, v2 = "P1-20261020", "P2-20261020"
-    assert code == 200 and set(body) == {"current", "versions", "alerts", "by_version", "scorecard"}
+    assert code == 200 and set(body) == {"current", "running", "why_off", "versions", "alerts", "by_version",
+                                         "scorecard"}
+    assert body["running"] is None and body["why_off"] is None          # no live part given: unknown
     assert body["current"]["version"] == v2 and len(body["current"]["tries"]) == 2          # the whole manifest
     assert [v["version"] for v in body["versions"]] == [v2, v1]                            # newest first
     top = body["versions"][0]
@@ -571,7 +621,8 @@ def test_api_practice_shape():
     bv = {b["version"]: b for b in body["by_version"]}
     assert [b["version"] for b in body["by_version"]] == [v2, v1]
     assert set(bv[v1]) == {"version", "trained_through", "picks", "graded", "runners", "hit", "base", "paper_usd",
-                           "no_price_data"}
+                           "no_price_data", "capped"}
+    assert bv[v1]["capped"] == bv[v2]["capped"] == 0
     # v1's two models both picked KNOWN: one coin, judged once (its earliest pick, the graded one)
     assert (bv[v1]["picks"], bv[v1]["graded"], bv[v1]["runners"], bv[v1]["hit"], bv[v1]["base"]) == (1, 1, 1, 1.0, 0.02)
     assert bv[v1]["paper_usd"] > 0 and bv[v1]["no_price_data"] == 0
@@ -600,7 +651,8 @@ def test_api_practice_empty_and_cached():
         code, body = get(f"{base}/api/practice")
     finally:
         srv.shutdown()
-    assert code == 200 and body == {"current": None, "versions": [], "alerts": [], "by_version": [], "scorecard": None}
+    assert code == 200 and body == {"current": None, "versions": [], "alerts": [], "by_version": [], "scorecard": None,
+                                    "running": None, "why_off": None}
     d, db = api_fixture()
     first = api.practice_info(db, NOW)
     assert api.practice_info(db, NOW + api.CARD_TTL_S - 1) is first                       # kept a little while
@@ -678,12 +730,86 @@ def test_status_names_the_practice_version():
     d2, t = mk(NOW, live=True)
     t.live.state = "on"
     t.live.practice_version = lambda: "P3-20261021"
-    assert t.live_status()["practice"] == {"version": "P3-20261021"}
+    assert t.live_status()["practice"] == {"version": "P3-20261021", "why_off": None}
+    t.live.practice_version = lambda: None
+    t.live.practice_why_off = lambda: "version P3-20261021 was trained with other Python/library versions"
+    assert t.live_status()["practice"] == {"version": None, "why_off": t.live.practice_why_off()}
     t.live.practice_version = lambda: 1 / 0                                # broken: the status page still answers
-    assert t.live_status()["practice"] == {"version": None}
+    assert t.live_status()["practice"] == {"version": None, "why_off": "the tracker's practice state can't be read"}
     t.live.state = "off: x"
-    assert t.live_status()["practice"] == {"version": None}
+    assert t.live_status()["practice"] == {"version": None, "why_off": "the live part is off: x"}
+    t.live = None
+    assert t.live_status()["practice"] == {"version": None, "why_off": "the live part is off"}
     t.store.close()
+
+
+def test_api_practice_says_when_the_tracker_refused_the_version():
+    from tracker.main import Tracker
+    d, db = api_fixture()
+    lab_dir = pathlib.Path(db).parent.parent / "lab"
+    v1, v2 = "P1-20261020", "P2-20261020"
+    # the real thing: the tracker's live part refuses current.json's version (trained with other libraries)
+    edit_manifest(lab_dir, v2, lambda m: m.update(versions={**lab.library_versions(), "scikit-learn": "0.0"}))
+    store = Store(tmp())
+    runner = LiveRunner(store, tmp(), lab_dir, log=lambda m: None)
+    runner.state, runner.practice_book = "on", object()
+    runner.practice_tries = P.load(lab_dir)
+    assert runner.practice_tries.status == "refused" and runner.practice_version() is None
+    state = Tracker._practice(runner)
+    store.close()
+    assert state["version"] is None and "other Python/library versions" in state["why_off"]
+    status = {"on": True, "text": "on", "ideas": 0, "practice": state}
+    srv, base = serve(db, live_status=lambda: status)
+    try:
+        body = get(f"{base}/api/practice")[1]
+        assert body["current"]["version"] == v2                            # what current.json names...
+        assert body["running"] is False and "other Python/library versions" in body["why_off"]   # ...isn't running
+        card = body["scorecard"]
+        assert card["status"] == P.NO_VERSION and not any(c["live"] for c in card["ideas"])
+        assert card["why"].startswith("no practice version is running (version P2-20261020 was trained with other")
+        assert len(body["by_version"]) == 2 and len(body["alerts"]) == 3                 # the history stays
+        status["practice"] = {"version": v2, "why_off": None}               # now it runs: rebuilt at once, no wait
+        body = get(f"{base}/api/practice")[1]
+        assert body["running"] is True and body["why_off"] is None and body["scorecard"]["status"] == "Unproven"
+        assert sorted(c["try"] for c in body["scorecard"]["ideas"] if c["live"]) == [f"{v2}:H13gb@T10/1%",
+                                                                                   f"{v2}:H13lr@T10/1%"]
+        status["practice"] = {"version": v1, "why_off": None}               # current.json moved on, not loaded yet
+        body = get(f"{base}/api/practice")[1]
+        assert body["running"] is False and "still running version P1-20261020" in body["why_off"]
+        assert sorted(c["try"] for c in body["scorecard"]["ideas"] if c["live"]) == [f"{v1}:H13gb@T10/1%",
+                                                                                   f"{v1}:H13lr@T10/1%"]
+    finally:
+        srv.shutdown()
+    srv, base = serve(db, live_status=lambda: 1 / 0)                       # a broken live part: never "running"
+    try:
+        body = get(f"{base}/api/practice")[1]
+        assert body["running"] is False and body["why_off"] == "the tracker's live part can't be read"
+    finally:
+        srv.shutdown()
+    d2, db2 = api_fixture(with_practice=False)                             # no practice data: the tracker's words
+    srv, base = serve(db2, live_status=lambda: {"on": True, "practice": {"version": None,
+                                                                         "why_off": "no practice version yet"}})
+    try:
+        body = get(f"{base}/api/practice")[1]
+        assert body == {"current": None, "versions": [], "alerts": [], "by_version": [], "scorecard": None,
+                        "running": False, "why_off": "no practice version yet"}
+    finally:
+        srv.shutdown()
+
+
+def test_the_runner_says_why_practice_is_off():
+    lab_dir = tmp()
+    make_version(lab_dir, 1, versions={**lab.library_versions(), "scikit-learn": "0.0"})
+    d, store, runner, logs = psetup(SOLD_IDEA, lab_dir=lab_dir)
+    assert runner.practice_version() is None and "other Python/library versions" in runner.practice_why_off()
+    assert runner.status_text(T).endswith(f"; practice off: {runner.practice_why_off()}")
+    vid = make_version(lab_dir, 2)
+    runner.tick(T)
+    assert runner.practice_version() == vid and runner.practice_why_off() is None
+    runner.state = "starting"
+    assert runner.practice_why_off() == "the live part is starting"
+    runner.state = "on"
+    runner.stop()
 
 
 if __name__ == "__main__": run(globals())
