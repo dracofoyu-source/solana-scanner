@@ -225,6 +225,63 @@ def test_fetch_reason_at_60_min():
     assert fetch_reason(coin(mint=inside, peak_m5=60, last_m5=4), 60) is None          # sample only at 10 min
 
 
+def test_first_age_reads_the_ten_minute_snapshot():
+    """Owner 20 Oct: a 10-minute job that runs late (after the 15-minute snapshot overwrote last_m5) decides on the
+    coin's 10-minute snapshot (m5_at10 / peak_at10); without one (skipped, dropped, old rows) it falls back to
+    last_m5 / peak_m5 as before."""
+    inside = next(f"s{i}" for i in range(1000) if in_sample(f"s{i}"))
+    outside = next(f"s{i}" for i in range(1000) if not in_sample(f"s{i}"))
+    # busy at 10, quiet by 15: still a busy download (was: skipped, or a weight-10 "sample")
+    assert fetch_reason(coin(mint=outside, m5_at10=35, peak_at10=40, last_m5=3, peak_m5=40), 10) == "busy"
+    assert fetch_reason(coin(mint=inside, m5_at10=35, peak_at10=40, last_m5=3, peak_m5=40), 10) == "busy"
+    # quiet at 10, busy by 15: no download (was: downloaded as "busy")
+    assert fetch_reason(coin(mint=outside, m5_at10=5, peak_at10=12, last_m5=50, peak_m5=50), 10) is None
+    assert fetch_reason(coin(mint=inside, m5_at10=5, peak_at10=12, last_m5=50, peak_m5=50), 10) is None
+    # busy earlier, quiet at 10, busy again at 15: the comparison sample, judged at 10 min
+    assert fetch_reason(coin(mint=inside, m5_at10=4, peak_at10=60, last_m5=50, peak_m5=60), 10) == "sample"
+    assert fetch_reason(coin(mint=outside, m5_at10=4, peak_at10=60, last_m5=50, peak_m5=60), 10) is None
+    # a zero is a real 10-minute answer, not a missing one
+    assert fetch_reason(coin(mint=outside, m5_at10=0, peak_at10=0, last_m5=50, peak_m5=50), 10) is None
+    # no 10-minute snapshot: today's behaviour
+    assert fetch_reason(coin(mint=outside, last_m5=50, peak_m5=50), 10) == "busy"
+    assert fetch_reason(coin(mint=inside, last_m5=4, peak_m5=60), 10) == "sample"
+    # the 60-minute top-up never reads the 10-minute snapshot
+    assert fetch_reason(coin(mint="x", m5_at10=35, peak_at10=40, last_m5=3, trade_fetches=1), 60) is None
+    assert fetch_reason(coin(mint="x", m5_at10=3, peak_at10=3, last_m5=40, trade_fetches=1), 60) == "busy"
+
+
+def test_first_age_graduation_counts_only_by_the_due_time():
+    """Owner 20 Oct: at 10 min "graduated" = graduated by the time the job was due (created + 10 min + 40 s), not by
+    whenever a late job ran. The 60-minute top-up keeps its rule (graduated, still trading)."""
+    t = 1792029000.0
+    due = t + 600 + 40
+    assert fetch_reason(coin(mint="x", created=t, migrated=due, m5_at10=3), 10) == "graduated"
+    assert fetch_reason(coin(mint="x", created=t, migrated=due + 1, m5_at10=3), 10) is None
+    assert fetch_reason(coin(mint="x", created=t, migrated=due + 1, last_m5=3), 10) is None      # no snapshot either
+    assert fetch_reason(coin(mint="x", created=t, migrated=due + 1, m5_at10=40), 10) == "busy"
+    assert fetch_reason(coin(mint="x", created=t, migrated=t + 3000, last_m5=3, trade_fetches=0), 60) == "graduated"
+
+
+def test_trade_job_first_age_uses_the_ten_minute_snapshot():
+    d, s = mk(clock=lambda: 1792030000.0)
+    s.update_coin("m", m5_at10=35, peak_at10=35, last_m5=2, peak_m5=35)     # the 15-minute snapshot already landed
+    s.schedule("m", "trades", 10, 1.0)
+    h = PagedHttp([([tr(3), tr(2)], False)])
+    trade_job(s, h, "m", 10)
+    assert len(h.calls) == 1 and s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 2
+    s.flush()
+    row = json.loads(gzip.open(next((pathlib.Path(d.name) / "trades").glob("*.gz")), "rt").readline())
+    assert row["why"] == "busy"
+    s.close()
+    d, s = mk()
+    s.update_coin("m", m5_at10=4, peak_at10=12, last_m5=50, peak_m5=50)     # quiet at 10, busy at 15
+    s.schedule("m", "trades", 10, 1.0)
+    h = PagedHttp([])
+    trade_job(s, h, "m", 10)
+    assert h.calls == [] and s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 3
+    s.close()
+
+
 def test_sample_is_about_one_in_ten_and_stable():
     share = sum(in_sample(f"mint{i}") for i in range(5000)) / 5000
     assert 0.08 < share < 0.12
@@ -240,6 +297,34 @@ def test_trade_job_tags_reason():
     row = json.loads(gzip.open(next((pathlib.Path(d.name) / "trades").glob("*.gz")), "rt").readline())
     assert row["why"] == "busy" and row["age"] == 10
     s.close()
+
+
+def test_first_download_may_go_deeper():
+    """Owner 20 Oct: the 10-minute download may take TRADE_MAX_PAGES_FIRST pages (the busiest coins reach their
+    launch); the 60-minute top-up keeps TRADE_MAX_PAGES. A grab that hits its own cap is saved (incomplete), not
+    retried as a failed page."""
+    from tracker.config import TRADE_MAX_PAGES, TRADE_MAX_PAGES_FIRST
+    from tracker.trades import max_pages
+    assert max_pages(10) == max_pages(10.0) == TRADE_MAX_PAGES_FIRST > TRADE_MAX_PAGES and max_pages(60) == TRADE_MAX_PAGES
+    for age, cap in ((10, TRADE_MAX_PAGES_FIRST), (60, TRADE_MAX_PAGES)):
+        d, s = mk(clock=lambda: 1792030000.0)
+        s.update_coin("m", last_m5=500, m5_at10=500, peak_at10=500, trade_fetches=1 if age == 60 else 0,
+                      last_slot=1 if age == 60 else None)
+        s.schedule("m", "trades", age, 1.0)
+        h = PagedHttp([([tr(10**6 - 2 * i), tr(10**6 - 2 * i - 1)], True) for i in range(cap + 5)])
+        trade_job(s, h, "m", age)
+        assert len(h.calls) == cap
+        assert s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 2     # saved, not rescheduled
+        s.flush()
+        row = json.loads(gzip.open(next((pathlib.Path(d.name) / "trades").glob("*.gz")), "rt").readline())
+        assert row["pages"] == cap and row["complete"] is False
+        s.close()
+
+
+def test_ten_minute_fallback_waits_for_a_full_first_grab():
+    from tracker.config import PUMP_PER_MIN, TRADE_DEADLINE_S, TRADE_DELAY_S, TRADE_MAX_PAGES_FIRST
+    from tracker.live_context import TEN_FALLBACK_S
+    assert TEN_FALLBACK_S == 600 + TRADE_DELAY_S + TRADE_DEADLINE_S[10] + TRADE_MAX_PAGES_FIRST * 60 / PUMP_PER_MIN + 60
 
 
 if __name__ == "__main__": run(globals())

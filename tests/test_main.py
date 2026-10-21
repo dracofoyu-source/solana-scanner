@@ -175,7 +175,7 @@ def test_sleep_backlog_drops_expired_trade_jobs():
     now = 100000.0
     d, t = mk(now)
     for i in range(100):
-        c = {"mint": f"c{i}", "created": now - 15.5 * 3600}
+        c = {"mint": f"c{i}", "created": now - 15.5 * 3600, "last_m5": 40}   # busy: both downloads are due
         t.store.add_coin(c); schedule_coin(t.store, c)
     added, passes = 0, 0
     while (n := t.schedule_pump(now)):       # at most 200 per kind per pass (one pass every 2 s live)
@@ -242,7 +242,7 @@ def test_trades_younger_age_first_then_newest():
     now = 10000.0
     d, t = mk(now)
     for mint, age, due in (("A", 30, 100.0), ("B", 2, 50.0), ("C", 2, 90.0), ("D", 5, 95.0)):
-        t.store.add_coin({"mint": mint, "created": 0.0})
+        t.store.add_coin({"mint": mint, "created": 0.0, "last_m5": 40})
         t.store.schedule(mint, "trades", age, due, deadline=now + 600)
     t.schedule_pump(now)
     order = []
@@ -467,6 +467,34 @@ def test_port_taken_tracker_keeps_running():
 def test_status_line_shows_api():
     d, t = mk(1000.0)
     assert "api=down" in t.status_line()
+    t.store.close()
+
+
+def test_trade_jobs_needing_no_download_are_settled_when_scheduled():
+    """Owner 20 Oct: quiet coins used to wait in the pump.fun queue and expire as "dropped" (~98% of 593 on 20 Oct).
+    Now they are settled (3) when scheduled. A 10-minute job whose 10-minute snapshot hasn't landed is still queued
+    and decided when it runs, as before."""
+    now = 100000.0
+    d, t = mk(now)
+    coins = {"quiet10": {"m5_at10": 3, "peak_at10": 3, "last_m5": 40},     # quiet at 10 min, busy by 15
+             "busy10": {"m5_at10": 40, "peak_at10": 40, "last_m5": 2},     # busy at 10 min, quiet by 15
+             "nosnap": {"last_m5": 2},                                       # no 10-minute snapshot yet
+             "inst": {"instant": 1, "last_m5": 99, "m5_at10": 99},
+             "quiet60": {"m5_at10": 40, "last_m5": 1, "trade_fetches": 1},
+             "busy60": {"m5_at10": 2, "last_m5": 50, "trade_fetches": 1}}
+    for mint, kw in coins.items():
+        t.store.add_coin({"mint": mint, "created": now - 4000, **kw})
+        age = 60 if mint.endswith("60") else 10
+        t.store.schedule(mint, "trades", age, now - 5, deadline=now + 900)
+    t.store.schedule("gone", "trades", 10, now - 5, deadline=now + 900)    # checkpoint without its coin
+    assert t.schedule_pump(now) == 3
+    queued = set()
+    while (job := t.queue.get(0)) is not None:
+        queued.add(job.fn.args[2])
+    assert queued == {"busy10", "nosnap", "busy60"}
+    st = dict(t.store.db.execute("SELECT mint, state FROM checkpoints WHERE kind='trades'").fetchall())
+    assert {m for m, v in st.items() if v == 3} == {"quiet10", "inst", "quiet60", "gone"}
+    assert t.queue.dropped["trades"] == 0
     t.store.close()
 
 

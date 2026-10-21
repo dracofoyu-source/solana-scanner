@@ -3,8 +3,8 @@ import hashlib
 import time
 from datetime import datetime
 
-from tracker.config import (EARLY_FAKE_SAMPLE_PCT, PUMP_TRADES, TRADE_AGES_MIN, TRADE_GATE_M5_TXNS, TRADE_MAX_PAGES,
-                            TRADE_RETRY_S)
+from tracker.config import (EARLY_FAKE_SAMPLE_PCT, PUMP_TRADES, TRADE_AGES_MIN, TRADE_DELAY_S, TRADE_GATE_M5_TXNS,
+                            TRADE_MAX_PAGES, TRADE_MAX_PAGES_FIRST, TRADE_RETRY_S)
 
 PROGRAM = {"pump": "c", "pump_amm": "a", "pump-amm": "a"}     # c = bonding curve, a = PumpSwap after graduation
 
@@ -31,19 +31,37 @@ def fetch_reason(coin, age_min=TRADE_AGES_MIN[0]):
     tell busy coins from the 'early fake' comparison sample.
 
     10 min (the full grab): busy, organic graduate, or (1 in 10) a coin that was busy earlier but is quiet now.
-    60 min (top-up): only coins still busy, or organic graduates still trading. Copycat instant coins never."""
+    60 min (top-up): only coins still busy, or organic graduates still trading. Copycat instant coins never.
+    Owner 20 Oct: at 10 min it is judged as of the 10-minute snapshot (m5_at10 / peak_at10) and graduation by the time
+    the job was due, so a job running late (after the 15-minute snapshot) decides like one on time. No 10-minute
+    snapshot (skipped, dropped, rows from before 20 Oct): the latest one, as before."""
     if coin.get("instant"):
         return None
-    m5 = coin.get("last_m5") or 0
     first = age_min == TRADE_AGES_MIN[0]
+    at10 = first and coin.get("m5_at10") is not None
+    m5 = (coin["m5_at10"] if at10 else coin.get("last_m5")) or 0
+    peak = (coin.get("peak_at10") if at10 else coin.get("peak_m5")) or 0
+    migrated = coin.get("migrated")
+    if first and migrated and coin.get("created") is not None and migrated > coin["created"] + 60 * age_min + TRADE_DELAY_S:
+        migrated = None                                # graduated after the job was due: not a reason at 10 min
     if m5 >= TRADE_GATE_M5_TXNS:
         return "busy"
-    if coin.get("migrated") and (first or m5 > 0):
+    if migrated and (first or m5 > 0):
         return "graduated"
-    if (first and not coin.get("trade_fetches") and (coin.get("peak_m5") or 0) >= TRADE_GATE_M5_TXNS
-            and in_sample(coin.get("mint") or "")):
+    if first and not coin.get("trade_fetches") and peak >= TRADE_GATE_M5_TXNS and in_sample(coin.get("mint") or ""):
         return "sample"                                # busy earlier, quiet now: a fake start to compare against
     return None
+
+
+def decided_now(coin, age_min):
+    """Owner 20 Oct: can the download-or-skip choice be made when the job is scheduled? Yes, except a 10-minute job
+    whose 10-minute snapshot hasn't landed yet (that one is decided when it runs, as before)."""
+    return coin is None or bool(coin.get("instant")) or age_min != TRADE_AGES_MIN[0] or coin.get("m5_at10") is not None
+
+
+def max_pages(age_min):
+    """The first (10-minute) download may go deeper, so the busiest coins still reach their launch (owner 20 Oct)."""
+    return TRADE_MAX_PAGES_FIRST if age_min == TRADE_AGES_MIN[0] else TRADE_MAX_PAGES
 
 
 def gate(coin, age_min=TRADE_AGES_MIN[0]):
@@ -128,8 +146,9 @@ def trade_job(store, http, mint, age_min):
     if not store.disk_ok():
         store.finish(mint, "trades", age_min, 4)
         return
-    trades, complete, pages = fetch_new_trades(http, mint, c["last_slot"])
-    if not complete and pages < TRADE_MAX_PAGES:
+    cap = max_pages(age_min)
+    trades, complete, pages = fetch_new_trades(http, mint, c["last_slot"], cap)
+    if not complete and pages < cap:
         # a page failed: saving the newer part would move last_slot past trades we never got -> retry the whole grab
         store.reschedule(mint, "trades", age_min, store.clock() + TRADE_RETRY_S)
         return

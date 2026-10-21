@@ -158,4 +158,30 @@ def test_snapshot_counter():
     s.close()
 
 
+def test_ten_minute_snapshot_kept_for_the_download_decision():
+    """Owner 20 Oct: a late 10-minute trade job must not read the 15-minute snapshot. The 10-minute one is kept in
+    m5_at10 / peak_at10; later snapshots move last_m5 / peak_m5 only."""
+    d, s = mk()
+    apply_snapshot(s, "m", 3, [pair(3000, m5=40)], 180.0)
+    apply_snapshot(s, "m", 5, [pair(3000, m5=20)], 300.0)
+    assert (s.coin("m")["m5_at10"], s.coin("m")["peak_at10"]) == (None, None)   # earlier ages don't set it
+    apply_snapshot(s, "m", 10, [pair(2000, m5=12)], 600.0)
+    apply_snapshot(s, "m", 15, [pair(9000, m5=55)], 900.0)
+    apply_snapshot(s, "m", 30, [pair(9000, m5=2)], 1800.0)
+    c = s.coin("m")
+    assert (c["m5_at10"], c["peak_at10"]) == (12, 40)
+    assert (c["last_m5"], c["peak_m5"]) == (2, 55)
+    s.close()
+
+
+def test_ten_minute_snapshot_kept_through_the_snapshotter():
+    d, s = mk()
+    s.schedule("m", "dex", 10, 600.0)                       # the database keeps ages as REAL (10.0)
+    h = FakeHttp((200, [{"baseToken": {"address": "m"}, "dexId": "pumpfun", "pairAddress": "P", "marketCap": 3000,
+                         "txns": {"m5": {"buys": 30, "sells": 5}, "h1": {"buys": 40, "sells": 9}}}]))
+    Snapshotter(s, h, log=lambda *a: None).step(625.0)
+    assert (s.coin("m")["m5_at10"], s.coin("m")["peak_at10"]) == (35, 35)
+    s.close()
+
+
 if __name__ == "__main__": run(globals())

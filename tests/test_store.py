@@ -313,4 +313,27 @@ def test_checkpoint_state():
     s.close()
 
 
+def test_ten_minute_snapshot_columns():
+    """Owner 20 Oct: the 10-minute download decision keeps the coin's 10-minute snapshot (m5_at10, peak_at10). A new
+    database has them; an existing one gets them in place, empty (old rows fall back to last_m5 / peak_m5)."""
+    d, s = mk()
+    s.add_coin(coin("m1"))
+    assert (s.coin("m1")["m5_at10"], s.coin("m1")["peak_at10"]) == (None, None)
+    s.update_coin("m1", m5_at10=12, peak_at10=40)
+    assert (s.coin("m1")["m5_at10"], s.coin("m1")["peak_at10"]) == (12, 40)
+    s.close()
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    old = sqlite3.connect(pathlib.Path(d.name) / "tracker.db")
+    old.execute("CREATE TABLE coins(mint TEXT PRIMARY KEY, created REAL, last_m5 INTEGER, peak_m5 INTEGER)")
+    old.execute("INSERT INTO coins VALUES('m', 1.0, 7, 9)"); old.commit(); old.close()
+    s = Store(pathlib.Path(d.name))
+    c = s.coin("m")
+    assert (c["m5_at10"], c["peak_at10"], c["last_m5"], c["peak_m5"]) == (None, None, 7, 9)
+    s.update_coin("m", m5_at10=3, peak_at10=9)
+    s.close()
+    s = Store(pathlib.Path(d.name))                  # second start: nothing to add, values kept
+    assert (s.coin("m")["m5_at10"], s.coin("m")["peak_at10"]) == (3, 9)
+    s.close()
+
+
 if __name__ == "__main__": run(globals())
