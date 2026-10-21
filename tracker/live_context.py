@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from tracker.config import (GRADE_GIVE_UP_H, INSTANT_SOL, PUMP_PER_MIN, SNAPSHOT_AGES_MIN, TRADE_AGES_MIN,
-                            TRADE_DEADLINE_S, TRADE_DELAY_S, TRADE_MAX_PAGES)
+                            TRADE_DEADLINE_S, TRADE_DELAY_S, TRADE_MAX_PAGES_FIRST)
 from tracker.context import BOT_WINDOW_S, Context, norm
 from tracker.dataset import (COIN_COLS, EARLY_BUYER_S, NO_WALLET_ID, _files, _read, _ro, _slim, busy_by, coin_basis,
                              counts_as_graduation, creator_wallet_id, feed_launch, feed_runner, feed_trades, is_old,
@@ -39,7 +39,7 @@ KEEP_FIELDS = ("mint", "created", "creator", "name", "symbol", "instant", "migra
 TEN = TRADE_AGES_MIN[0]
 # The 10-minute row waits for its download (or the tracker settling the checkpoint). Fallback: the checkpoint deadline
 # plus one full grab still in flight (the queue checks the deadline when it starts a job, not when the job ends).
-TEN_FALLBACK_S = 60 * TEN + TRADE_DELAY_S + TRADE_DEADLINE_S[TEN] + TRADE_MAX_PAGES * 60 / PUMP_PER_MIN + 60
+TEN_FALLBACK_S = 60 * TEN + TRADE_DELAY_S + TRADE_DEADLINE_S[TEN] + TRADE_MAX_PAGES_FIRST * 60 / PUMP_PER_MIN + 60
 SCORE_GRACE_S = 2                  # a row is scored this long after T at the earliest...
 SNAP_WAIT_S = 120                  # ...once every snapshot due before T is done (a snapshot is stamped before its HTTP
                                    # call, so one stamped by T can land after it); past this the row is "incomplete"

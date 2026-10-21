@@ -23,7 +23,7 @@ from tracker.smartfeed import SmartFeed
 from tracker.snapshots import Snapshotter
 from tracker.store import Store
 from tracker.tgfeed import TgFeed
-from tracker.trades import trade_job
+from tracker.trades import decided_now, fetch_reason, trade_job
 from tracker.xfeed import XFeed
 
 PUMP_HOST, DEX_HOST = "swap-api.pump.fun", "api.dexscreener.com"
@@ -133,6 +133,13 @@ class Tracker:
                         self.store.finish(m, kind, age, 3)
                         if kind == "grade5m":
                             self.store.drop_candles1m(m)
+                        continue
+                else:
+                    # owner 20 Oct: a coin that needs no download is settled here too, so it can't wait in the queue
+                    # and expire as "dropped" (~98% of the 593 'dropped' on 20 Oct needed nothing)
+                    coin = self.store.coin(m)
+                    if decided_now(coin, age) and (coin is None or fetch_reason(coin, age) is None):
+                        self.store.finish(m, kind, age, 3)
                         continue
                 if kind == "trades":
                     fn = functools.partial(trade_job, self.store, self.http, m, age)

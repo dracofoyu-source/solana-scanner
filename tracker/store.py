@@ -20,7 +20,8 @@ COIN_TYPES = {"mint": "TEXT PRIMARY KEY", "created": "REAL", "creator": "TEXT", 
               "migrated": "REAL", "dead": "INTEGER DEFAULT 0", "last_m5": "INTEGER", "last_h1": "INTEGER",
               "last_snap": "REAL", "snap_lo_mc": "REAL", "x2_seen": "INTEGER DEFAULT 0", "last_slot": "INTEGER",
               "trade_fetches": "INTEGER DEFAULT 0", "trades_saved": "INTEGER DEFAULT 0", "graded": "INTEGER DEFAULT 0",
-              "source": "TEXT DEFAULT 'live'", "peak_m5": "INTEGER", "snaps": "INTEGER DEFAULT 0"}
+              "source": "TEXT DEFAULT 'live'", "peak_m5": "INTEGER", "snaps": "INTEGER DEFAULT 0",
+              "m5_at10": "INTEGER", "peak_at10": "INTEGER"}   # the 10-minute snapshot, for the 10-minute download
 COIN_COLS = tuple(COIN_TYPES)
 GRADE_COLS = ("alertable", "entry", "peak", "runner", "mins_to_10x", "dip", "p24", "coarse", "graduated", "instant",
               "audit")
