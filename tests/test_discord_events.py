@@ -255,7 +255,7 @@ def fast():
 def test_tick_from_worker_thread():
     d, r = make_runner([coin(1)])
     with concurrent.futures.ThreadPoolExecutor(1) as pool:             # the app runs blocking work off the event loop
-        posts = pool.submit(r.tick, T).result()
+        posts = [a for a in pool.submit(r.tick, T).result() if a[0] == "post"]
     assert len(posts) == 1
 
 

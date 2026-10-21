@@ -7,6 +7,7 @@ from discord_bot import cards, texts, tracking
 from discord_bot.handlers import Rules, decide, honeypot_hit
 from discord_bot.limits import PerKeyLimit, TtlCache
 from discord_bot.running import RunningQueue
+from discord_bot.score import UNBACKED_VOL_MC, unbacked  # noqa: F401 (UNBACKED_VOL_MC: the cut, for readers)
 from discord_bot.sources import is_known_coin, scan_info
 from tracker.api import RUN_MIN_MC, RUN_MIN_RISE_PCT, RUN_MIN_VOL_H1
 
@@ -30,6 +31,10 @@ BUNDLE_BUSY_ROUNDS = 6           # same when the bundle budget stays busy (a 5-p
 # so for now this only logs "would skip" (CROWD_SKIP = False) to check the cut against live counts first.
 CROWD_HOLDERS = 145
 CROWD_SKIP = False
+# Unbacked launch-curve prices (owner OK, 21 Oct): a "pumpfun"-curve coin whose 1 h volume is under 20% of its market cap
+# (score.UNBACKED_VOL_MC) is left out like a bundle skip -- 47 past posts were like this, 72% never moved +-50% in 24 h,
+# and they were 9 of the first 12 "Strong" posts (research/callouts/BACKLOG.md).
+UNBACKED_SKIP = True
 
 
 def safe_str(e, limit=120):
@@ -107,6 +112,16 @@ class Runner:
                 or (vol or 0) < RUN_MIN_VOL_H1 or (m5 is not None and m5 <= CALL_MIN_CHG_M5):
             self.queue.drop(c["mint"])                  # no longer running: not posted (it may come back later)
             return []
+        thin = unbacked(fresh)
+        if UNBACKED_SKIP and thin:
+            self.queue.drop(c["mint"])
+            line = (f"skipped {c['mint']}: price not backed by trading (1h vol {texts.money(thin[0])} vs MC "
+                    f"{texts.money(thin[1])})")
+            try:
+                self.state.skip_bundled(c["mint"], now)   # the same "left out for a day" memory as bundles; not a post
+            except Exception:
+                line += " (state.db write failed)"
+            return [("skip", None, None, c["mint"], {"log": line})]
         bundle, b_status = None, None
         queued = {x["mint"] for _, x in self.queue.q}
         self.bundle_tries = {m: n for m, n in self.bundle_tries.items() if m in queued}   # gone coins: forgotten
@@ -131,9 +146,12 @@ class Runner:
         self.bundle_tries.pop(c["mint"], None)
         d = dict(fresh, name=fresh.get("name") or c.get("name"), symbol=fresh.get("symbol") or c.get("symbol"))
         safety, status = self.safety.lookup(c["mint"], now) if self.safety else (None, "error")
-        out = []
         holders = (safety or {}).get("holders")
-        if isinstance(holders, int) and not isinstance(holders, bool) and holders >= CROWD_HOLDERS:
+        known = isinstance(holders, int) and not isinstance(holders, bool)
+        # every post: the safety report's holder count, to set the crowd cut on live data (owner OK, 21 Oct)
+        out = [("watch", None, None, c["mint"],
+                {"log": f"holders {c['mint']}: {holders if known else 'n/a'} (rugcheck)"})]
+        if known and holders >= CROWD_HOLDERS:
             line = f"{c['mint']}: crowded ({holders:,} holders)"
             if CROWD_SKIP:
                 self.queue.drop(c["mint"])
@@ -146,7 +164,7 @@ class Runner:
         facts = self.trackerdb.facts(c["mint"], now) if self.trackerdb else None
         embed, meta = cards.build("post", c["mint"], d, safety, status, facts, now, bundle=bundle,
                                   bundle_status=b_status)
-        return out + [("post", self.post_channel, embed, c["mint"], meta)]
+        return [("post", self.post_channel, embed, c["mint"], meta)] + out   # the post first, then its log lines
 
     def accepted(self, mint, now, channel=None, message_id=None, meta=None):
         """Discord took the post: count it, and follow it for 24 h if it has a reference price."""

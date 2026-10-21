@@ -95,7 +95,8 @@ def test_config_errors():
 def test_runner_tick_posts_and_spacing():
     d, r = runner([coin(1), coin(2)])
     first = r.tick(T)
-    assert len(first) == 1 and first[0][:2] == ("post", "basic") and first[0][3] == coin(1)["mint"]
+    assert [a[0] for a in first] == ["post", "watch"] and first[0][:2] == ("post", "basic")   # + the holders log line
+    assert first[0][3] == coin(1)["mint"]
     assert first[0][2]["footer"] == "Not financial advice."                    # the short card (20 Oct)
     r.accepted(first[0][3], T)
     assert r.tick(T + 60) == []
@@ -122,7 +123,7 @@ def test_runner_callouts_skip_small_and_falling_coins():
         assert r2.tick(T) == [] and len(r2.queue) == 0
     d3, r3 = runner([coin(1)])
     r3.dex = NumbersDex(mc=25000.0, m5=-9.9)                           # right at the bar: posted
-    assert len(r3.tick(T)) == 1
+    assert [a[0] for a in r3.tick(T)].count("post") == 1
 
 
 def test_runner_tracker_offline_posts_nothing():

@@ -64,7 +64,11 @@ at its next start to everyone who clicked meanwhile.
   supply", not looked at again for a day). If the launch can't be measured (3 failed rounds, or 6 rounds without
   budget), the coin is posted with "couldn't check" -- trouble at the source never stops the calls.
 - Crowded coins (watch only): a coin with 145+ holders at the call is logged "would skip MINT: crowded (N holders)" but
-  still posted, until `CROWD_SKIP = True` in core.py (research/callouts: such calls dumped first more often).
+  still posted, until `CROWD_SKIP = True` in core.py (research/callouts: such calls dumped first more often). Every post
+  also logs "holders MINT: N (rugcheck)" so the cut can be set on live counts.
+- Unbacked prices: a coin still on the launch curve whose 1 h volume is under 20% of its market cap is NOT posted
+  (log "skipped MINT: price not backed by trading (1h vol $X vs MC $Y)", not looked at again for a day;
+  `UNBACKED_SKIP` in core.py). A #coin-scan reply for such a coin gets "Price barely traded" and at most a Weak rating.
 - The bot follows each of its posts for 24 h and replies under it at 2x / 3x / 5x / 10x, at -50%, and with the 24 h
   result (prices checked every 5 minutes).
 - `/stats` (anyone, private answer): the whole record for the last 7 days, all time and per score band, losses

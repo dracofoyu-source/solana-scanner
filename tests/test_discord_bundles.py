@@ -256,7 +256,7 @@ def test_default_is_warn_only():
     assert core.BUNDLE_SKIP is False
     d, r = runner(FakeBundles((facts(78.4), "ok")))
     out = r.tick(T)
-    assert [a[0] for a in out] == ["post"] and "⚠️ Heavy launch bundles: 78% of supply" in out[0][2]["description"]
+    assert [a[0] for a in out] == ["post", "watch"] and "⚠️ Heavy launch bundles: 78% of supply" in out[0][2]["description"]
 
 
 def card_line(embed, start):
@@ -483,14 +483,17 @@ def test_crowded_coins_are_only_logged_in_watch_mode():
     d, r = runner(FakeBundles((facts(10.0), "ok")))
     r.safety = Safe(145)
     out = r.tick(T)
-    assert [a[0] for a in out] == ["watch", "post"]                   # posted as usual, plus one log line
-    assert out[0][4]["log"] == f"would skip {coin(1)['mint']}: crowded (145 holders)"
+    assert [a[0] for a in out] == ["post", "watch", "watch"]          # posted as usual, plus the two log lines
+    assert out[1][4]["log"] == f"holders {coin(1)['mint']}: 145 (rugcheck)"
+    assert out[2][4]["log"] == f"would skip {coin(1)['mint']}: crowded (145 holders)"
     d2, r2 = runner(FakeBundles((facts(10.0), "ok")))
     r2.safety = Safe(144)
-    assert [a[0] for a in r2.tick(T)] == ["post"]                     # under the line: nothing logged
+    out = r2.tick(T)                                                  # under the line: only the holder count
+    assert [a[0] for a in out] == ["post", "watch"] and out[1][4]["log"] == f"holders {coin(1)['mint']}: 144 (rugcheck)"
     d3, r3 = runner(FakeBundles((facts(10.0), "ok")))
     r3.safety = Safe(None)
-    assert [a[0] for a in r3.tick(T)] == ["post"]                     # no holder count: nothing logged
+    out = r3.tick(T)                                                  # no holder count: said so
+    assert [a[0] for a in out] == ["post", "watch"] and out[1][4]["log"] == f"holders {coin(1)['mint']}: n/a (rugcheck)"
     old = core.CROWD_SKIP
     core.CROWD_SKIP = True                                            # the switch, once the cut is checked live
     try:
@@ -501,6 +504,59 @@ def test_crowded_coins_are_only_logged_in_watch_mode():
         core.CROWD_SKIP = old
     assert [a[0] for a in out] == ["skip"] and out[0][4]["log"] == f"skipped {coin(1)['mint']}: crowded (3,000 holders)"
     assert r4.state.skipped_since(coin(1)["mint"], T - 1) and r4.counts["posts"] == 0
+
+
+class CurveDex:
+    """A launch-curve ("pumpfun") or graduated coin with a chosen 1 h volume."""
+    def __init__(self, vol, dex="pumpfun", mc=100000.0):
+        self.vol, self.dex, self.mc = vol, dex, mc
+
+    def lookup(self, mint):
+        return {"name": "Coin", "symbol": "C", "px": "0.0001", "mc": self.mc, "vol": {"h1": self.vol},
+                "chg": {"m5": 4.0, "h1": 900.0}, "pc": (T - 300) * 1000, "dex": self.dex, "soc": [], "web": 0}, "ok"
+
+
+def test_unbacked_curve_price_is_skipped_at_19_9_posted_at_20():
+    b = FakeBundles((facts(10.0), "ok"))
+    d, r = runner(b, coins=[coin(1), coin(2)])
+    r.dex = CurveDex(19900.0)
+    out = r.tick(T)
+    assert [a[0] for a in out] == ["skip"] and b.calls == 0           # skipped before any bundle call
+    assert out[0][4]["log"] == f"skipped {coin(1)['mint']}: price not backed by trading (1h vol $19.9K vs MC $100.0K)"
+    assert r.counts["posts"] == 0 and r.record() == [] and r.state.skipped_since(coin(1)["mint"], T - 1)
+    assert not r.state.posted_since(coin(1)["mint"], T - 1)
+    r.dex = CurveDex(20000.0)
+    out = r.tick(T + 60)                                              # not a post: no 2-minute wait for the next coin
+    assert out[0][0] == "post" and out[0][3] == coin(2)["mint"]
+    r.queue.offer([coin(1)], T + 120)
+    assert coin(1)["mint"] not in [c["mint"] for _, c in r.queue.q]   # not offered again for a day
+
+
+def test_unbacked_only_for_curve_coins():
+    for dex in ("pumpswap", "raydium", None):
+        d, r = runner(FakeBundles((facts(10.0), "ok")))
+        r.dex = CurveDex(5000.0, dex=dex)
+        assert r.tick(T)[0][0] == "post", dex                        # thin volume elsewhere: posted as usual
+    old = core.UNBACKED_SKIP
+    core.UNBACKED_SKIP = False
+    try:
+        d, r = runner(FakeBundles((facts(10.0), "ok")))
+        r.dex = CurveDex(5000.0)
+        post = r.tick(T)[0]
+    finally:
+        core.UNBACKED_SKIP = old
+    assert post[0] == "post" and "⚠️ Price barely traded: 1h volume $5.0K vs MC $100.0K" in post[2]["description"]
+    assert post[4]["band"] == "Weak" and post[4]["score"] <= 3       # never rated above Weak
+
+
+def test_scan_flags_an_unbacked_price_and_caps_the_rating():
+    thin = scan_info(MINT, FakeTracker([]), CurveDex(3100.0, mc=166677.0), TtlCache(60), T,
+                     bundles=FakeBundles((facts(10.0), "ok")))
+    assert "• Price barely traded: 1h volume $3.1K vs MC $166.7K" in field(thin, "Risk flags")
+    assert thin["title"].endswith("Weak") and int(thin["title"].split("/10")[0].split()[-1]) <= 3
+    fine = scan_info(MINT, FakeTracker([]), CurveDex(40000.0, mc=166677.0), TtlCache(60), T,
+                     bundles=FakeBundles((facts(10.0), "ok")))
+    assert "Price barely traded" not in (field(fine, "Risk flags") or "")
 
 
 if __name__ == "__main__": run(globals())

@@ -107,6 +107,21 @@ RATING_LOOK = {"Strong": ("\U0001f7e2", 0x2ECC71), "Good": ("\U0001f7e2", 0x58D6
 HOLDERS_UNKNOWN = 150                                       # the median callout, when the safety report has no count
 
 
+# Unbacked launch-curve prices (research/callouts, 21 Oct): a coin still on pump.fun's launch curve whose 1 h volume is
+# under 20% of its market cap had a price that barely any trading stood behind (one checked coin rose ~50x on net-zero
+# SOL in). 47 past posts were like this: 72% never moved +-50% in 24 h, and they were 9 of the first 12 "Strong" posts.
+UNBACKED_VOL_MC = 0.20
+
+
+def unbacked(d):
+    """-> (1 h volume, market cap) for a launch-curve coin whose price barely traded, else None."""
+    n = market_numbers(d or {})
+    vol, mc = _get(d or {}, "vol", "h1"), n["mc"]
+    if (d or {}).get("dex") != "pumpfun" or vol is None or not mc or mc <= 0:
+        return None
+    return (vol, mc) if vol < UNBACKED_VOL_MC * mc else None
+
+
 def rating_word(r):
     return "Strong" if r >= 10 else "Good" if r >= 8 else "OK" if r >= 4 else "Weak"
 
@@ -126,6 +141,8 @@ def rating(d, safety, age_min):
          "log_holders": math.log10(min(max(holders, 10), 5000)), "log_mc": math.log10(min(max(mc, 5000), 2e6))}
     p = 1 / (1 + math.exp(-(RATING_B + sum(RATING_W[k] * v for k, v in x.items()))))
     r = 1 + sum(1 for c in RATING_CUTS if p >= c)
+    if unbacked(d):
+        r = min(r, 3)                                       # a price nobody traded can't rate above Weak
     word = rating_word(r)
     return {"rating": r, "word": word, "emoji": RATING_LOOK[word][0], "color": RATING_LOOK[word][1], "p": p}
 
@@ -133,8 +150,11 @@ def rating(d, safety, age_min):
 def risk_flags(d, safety, facts, age_min, bundle=None):
     """Plain warnings; an empty list means none found by this screen (the card says that doesn't mean none exist)."""
     n, s, t, out = market_numbers(d or {}), safety or {}, facts or {}, []
+    thin = unbacked(d)
+    if thin:                                                # first: the price itself can't be trusted
+        out.append(f"Price barely traded: 1h volume {money(thin[0])} vs MC {money(thin[1])}")
     heavy = _f((bundle or {}).get("supply_pct"))
-    if heavy is not None and heavy >= HEAVY_PCT:            # first: it's the strongest warning on the card
+    if heavy is not None and heavy >= HEAVY_PCT:            # the strongest warning after that
         out.append(f"Heavy launch bundles: {heavy:.0f}% of supply in the first 3 blocks")
     if age_min is not None and age_min < 10:
         out.append("Under 10 minutes old")
