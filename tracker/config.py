@@ -117,7 +117,8 @@ MISS_CREDIT_BUDGET = 700_000      # Helius credits a month (UTC) for this check;
 MISS_MAX_PAGES = 20               # 20,000 transactions (~2,000 credits): a busier coin is noted "too busy", not graded
 MISS_STOP_ON_SHORT_PAGE = True    # Helius sends an empty last page after a short one; skipping it saves ~10 credits a
                                   # coin. 22 Oct: 7,243 of 7,243 free-plan coins ended so, 0 short pages followed by more;
-                                  # owner: "Yes, skip it" (the report still counts any that weren't)
+                                  # owner: "Yes, skip it". While True a later page can't be seen: set False for a
+                                  # while to re-check (the report's "short pages followed by more" counts them then)
 MISS_GAP_S = 1.0                  # at least this long between two Helius calls (free plan: 10 a second)
 MISS_POLL_S = 300                 # nothing to do: look for newly old-enough coins this often
 MISS_DB = DATA_DIR / "misscheck.db"
