@@ -111,11 +111,13 @@ MISS_ON = True
 MISS_SHARE = 0.06                 # share of never-graded coins checked: ~1,500 a day of ~24,600; 1.0 = every coin
 MISS_FROM = 1792195200            # 17 Oct 2026 00:00 UTC: coins created before this aren't checked
 MISS_MIN_AGE_H = 25.5             # like the tracker's 24 h grade: 24 h after the latest (60-min) alert + margin
-MISS_CREDIT_BUDGET = 300_000      # Helius credits a month (UTC) for this check; the free plan has 1,000,000 for
-                                  # everything (the trade-feed test's own 800,000 cap is separate: never run both)
+MISS_CREDIT_BUDGET = 700_000      # Helius credits a month (UTC) for this check; the free plan has 1,000,000 for
+                                  # everything (the trade-feed test's own 800,000 cap is separate: never run both).
+                                  # Owner 22 Oct: "Stay free, raise limit" (was 300,000; ~1,400 coins/day x ~15 = ~650k)
 MISS_MAX_PAGES = 20               # 20,000 transactions (~2,000 credits): a busier coin is noted "too busy", not graded
-MISS_STOP_ON_SHORT_PAGE = False   # Helius sends an empty last page after a short one; skip it only once the free-plan
-                                  # run shows a short page is always the end (the report counts any that weren't)
+MISS_STOP_ON_SHORT_PAGE = True    # Helius sends an empty last page after a short one; skipping it saves ~10 credits a
+                                  # coin. 22 Oct: 7,243 of 7,243 free-plan coins ended so, 0 short pages followed by more;
+                                  # owner: "Yes, skip it" (the report still counts any that weren't)
 MISS_GAP_S = 1.0                  # at least this long between two Helius calls (free plan: 10 a second)
 MISS_POLL_S = 300                 # nothing to do: look for newly old-enough coins this often
 MISS_DB = DATA_DIR / "misscheck.db"
