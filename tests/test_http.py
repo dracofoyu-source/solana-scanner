@@ -91,4 +91,28 @@ def test_no_wait_single_try_for_on_demand_calls():
     assert s.calls == 1 and b.blocks == [7]
 
 
+def test_own_session_sends_browser_headers():
+    """22 Oct: pump.fun's edge answers 403 "Just a moment..." to python-requests' default User-Agent."""
+    from tracker.http import HEADERS
+    from tracker.xfeed import HEADERS as XFEED
+    h = Http({}, log=lambda *a: None)
+    assert h.session.headers["User-Agent"] == HEADERS["User-Agent"] == XFEED["User-Agent"]
+    assert h.session.headers["User-Agent"].startswith("Mozilla/5.0") and h.session.headers["Accept"] == "application/json"
+    s = FakeSession([])
+    assert Http({}, session=s, log=lambda *a: None).session is s and not hasattr(s, "headers")   # a caller's session: as given
+
+
+def test_other_statuses_counted_and_logged_at_most_every_10_minutes():
+    logs, t = [], [1000.0]
+    s = FakeSession([Resp(403, "<html>Just a moment...</html>")] * 3 + [Resp(404, "nope"), Resp(403, "x")])
+    h = Http({"x.test": FakeBucket()}, session=s, log=logs.append, clock=lambda: t[0])
+    for _ in range(3):
+        assert h.get_json("https://x.test/p") == (403, None)          # same answer as before: status, no data
+    assert s.calls == 3 and h.stats["x.test"]["s403"] == 3 and len(logs) == 1 and "http 403 x.test" in logs[0]
+    assert h.get_json("https://x.test/p") == (404, None) and h.stats["x.test"]["s404"] == 1 and len(logs) == 2
+    t[0] += 600
+    assert h.get_json("https://x.test/p") == (403, None) and h.stats["x.test"]["s403"] == 4 and len(logs) == 3
+    assert h.stats["x.test"]["errors"] == 0 and h.stats["x.test"]["bad_json"] == 0
+
+
 if __name__ == "__main__": run(globals())
