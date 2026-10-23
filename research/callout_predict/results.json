@@ -1,0 +1,357 @@
+{
+ "run_utc": "2026-10-23 11:10:11",
+ "pull_sha256": "e467cd4e7cea71b28e84c484dd989e853bffac2946f000a48ec50c2d9a80ec26",
+ "winner": "logistic",
+ "n": {
+  "gradeable": 691,
+  "learn": 460,
+  "test": 231
+ },
+ "split_at_utc": "2026-10-20 12:56",
+ "results": {
+  "y2": {
+   "skill": -0.010084659711062649,
+   "skill_lb": -0.061499022462874954,
+   "brier": 0.2163572550972947,
+   "brier_base": 0.21419714973117623,
+   "C1": false,
+   "C2": false,
+   "C3": false,
+   "passed": false,
+   "calibration": [
+    {
+     "n": 47,
+     "said": 0.23485687485669335,
+     "real": 0.23404255319148937,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.32364782180820933,
+     "real": 0.2391304347826087,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.37313023361330105,
+     "real": 0.34782608695652173,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.4303184111317357,
+     "real": 0.2826086956521739,
+     "judged": true,
+     "ok": false
+    },
+    {
+     "n": 46,
+     "said": 0.5542449696326858,
+     "real": 0.391304347826087,
+     "judged": true,
+     "ok": false
+    }
+   ],
+   "separation": [
+    {
+     "half": "older half",
+     "n": 115,
+     "q": 28,
+     "top": 0.2857142857142857,
+     "bottom": 0.17857142857142858,
+     "ok": true
+    },
+    {
+     "half": "newer half",
+     "n": 116,
+     "q": 29,
+     "top": 0.41379310344827586,
+     "bottom": 0.3793103448275862,
+     "ok": false
+    }
+   ],
+   "rate": 0.2987012987012987,
+   "said": 0.3825973124797292,
+   "base": 0.3673913043478262
+  },
+  "y5": {
+   "skill": -0.035965333242575115,
+   "skill_lb": -0.08497530737756323,
+   "brier": 0.09648830753498018,
+   "brier_base": 0.0931385485969607,
+   "C1": false,
+   "C2": true,
+   "C3": false,
+   "passed": false,
+   "calibration": [
+    {
+     "n": 47,
+     "said": 0.04700968224893648,
+     "real": 0.1276595744680851,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.07447454108505533,
+     "real": 0.06521739130434782,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.09458849757876993,
+     "real": 0.10869565217391304,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.12556139030596505,
+     "real": 0.10869565217391304,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.20367191338370033,
+     "real": 0.10869565217391304,
+     "judged": true,
+     "ok": true
+    }
+   ],
+   "separation": [
+    {
+     "half": "older half",
+     "n": 115,
+     "q": 28,
+     "top": 0.07142857142857142,
+     "bottom": 0.10714285714285714,
+     "ok": false
+    },
+    {
+     "half": "newer half",
+     "n": 116,
+     "q": 29,
+     "top": 0.13793103448275862,
+     "bottom": 0.13793103448275862,
+     "ok": false
+    }
+   ],
+   "rate": 0.1038961038961039,
+   "said": 0.10879258361021897,
+   "base": 0.09782608695652174
+  },
+  "y10": {
+   "skill": -0.03775331016857786,
+   "skill_lb": -0.07572852710462862,
+   "brier": 0.03469909873048816,
+   "brier_base": 0.033436750709907606,
+   "C1": false,
+   "C2": true,
+   "C3": false,
+   "passed": false,
+   "calibration": [
+    {
+     "n": 47,
+     "said": 0.011908591545005726,
+     "real": 0.0425531914893617,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.02179422082599519,
+     "real": 0.0,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.02846765227461671,
+     "real": 0.08695652173913043,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.03500849434013404,
+     "real": 0.043478260869565216,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.06909536898302877,
+     "real": 0.0,
+     "judged": true,
+     "ok": true
+    }
+   ],
+   "separation": [
+    {
+     "half": "older half",
+     "n": 115,
+     "q": 28,
+     "top": 0.0,
+     "bottom": 0.03571428571428571,
+     "ok": false
+    },
+    {
+     "half": "newer half",
+     "n": 116,
+     "q": 29,
+     "top": 0.0,
+     "bottom": 0.034482758620689655,
+     "ok": false
+    }
+   ],
+   "rate": 0.03463203463203463,
+   "said": 0.03316245748099094,
+   "base": 0.0326086956521739
+  },
+  "ydump": {
+   "skill": 0.06394695308418696,
+   "skill_lb": 0.015742183226985496,
+   "brier": 0.23667322147118944,
+   "brier_base": 0.25284167628213,
+   "C1": true,
+   "C2": false,
+   "C3": true,
+   "passed": false,
+   "calibration": [
+    {
+     "n": 47,
+     "said": 0.24433957030989142,
+     "real": 0.2765957446808511,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.33523341675368984,
+     "real": 0.32608695652173914,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.42577903313286275,
+     "real": 0.6956521739130435,
+     "judged": true,
+     "ok": false
+    },
+    {
+     "n": 46,
+     "said": 0.4946315174790433,
+     "real": 0.5434782608695652,
+     "judged": true,
+     "ok": true
+    },
+    {
+     "n": 46,
+     "said": 0.58286740080041,
+     "real": 0.6086956521739131,
+     "judged": true,
+     "ok": true
+    }
+   ],
+   "separation": [
+    {
+     "half": "older half",
+     "n": 115,
+     "q": 28,
+     "top": 0.6785714285714286,
+     "bottom": 0.21428571428571427,
+     "ok": true
+    },
+    {
+     "half": "newer half",
+     "n": 116,
+     "q": 29,
+     "top": 0.5172413793103449,
+     "bottom": 0.3103448275862069,
+     "ok": true
+    }
+   ],
+   "rate": 0.48917748917748916,
+   "said": 0.4158246006069315,
+   "base": 0.4347826086956522
+  },
+  "range": {
+   "cover": 0.42424242424242425,
+   "passed": true
+  }
+ },
+ "info": {
+  "A left out": {
+   "under $25K": 512,
+   "no price at post": 263,
+   "candles < 23 h after the post": 82
+  },
+  "B base rates": {
+   "learn": {
+    "n": 460,
+    "2x held": 0.3673913043478261,
+    "5x held": 0.09782608695652174,
+    "10x held": 0.03260869565217391,
+    "dump first": 0.43478260869565216,
+    "2x single candle": 0.4326086956521739,
+    "5x single candle": 0.11304347826086956,
+    "median top": 1.6421264800138375
+   },
+   "test": {
+    "n": 231,
+    "2x held": 0.2987012987012987,
+    "5x held": 0.1038961038961039,
+    "10x held": 0.03463203463203463,
+    "dump first": 0.48917748917748916,
+    "2x single candle": 0.3722943722943723,
+    "5x single candle": 0.11688311688311688,
+    "median top": 1.4505713767735924
+   }
+  },
+  "C inner check (2x Brier)": {
+   "table": 0.2449511359436421,
+   "logistic": 0.2393737839269949,
+   "baseline": 0.23143682111386848,
+   "winner": "logistic"
+  },
+  "F non-standard curves": {
+   "learn": 3,
+   "test": 2
+  },
+  "G 2x by rating band (test, since 20 Oct 21:08 EDT)": {
+   "Good": {
+    "n": 19,
+    "2x": 0.47368421052631576
+   },
+   "OK": {
+    "n": 45,
+    "2x": 0.3333333333333333
+   },
+   "Strong": {
+    "n": 15,
+    "2x": 0.06666666666666667
+   },
+   "Weak": {
+    "n": 56,
+    "2x": 0.4107142857142857
+   }
+  },
+  "H how sure (test)": {
+   "High": 17,
+   "Medium": 6,
+   "Low": 208
+  },
+  "I left-out posts older than 30 h, bot's own 5-min checks": {
+   "n": 112,
+   "share best >= 2x": 0.19642857142857142,
+   "counted posts, share best >= 2x": 0.25615050651230103
+  },
+  "snapshot found (test)": 0.9913419913419913
+ }
+}
