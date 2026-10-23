@@ -123,15 +123,17 @@ Nothing is built until the owner approves the exit rules and the money rules bel
 **Exit rules (to be locked before the first pretend buy)**
 - **Rule A (main): stop at -30%.** Once it has been up +50%, sell when it falls 30% from its best. Sell whatever is
   still open at 4 hours. This was the least-bad habit in the 19 Oct sell study (`research\SELL-HABITS.md`).
-- Possible side rules on the same buys (owner to choose):
+- **Owner, 23 Oct: "A, plus B and C watched".** Only Rule A is judged by the money rules. B and C run on the same
+  buys for learning only (their own pretend balances, never used to pick a winner afterwards):
   - B "quick +50%": sell everything at +50%, stop -30%, max 60 minutes.
   - C "5-minute exit": sell after 5 minutes whatever happens.
 
-**Money rules (owner to approve)**
-- **Pretend start: $1,000**, so $10 = 1% per trade, like the strategy validation's sizing. The -10% line is $900.
+**Money rules**
+- **Pretend start: $1,000** (owner, 23 Oct), so $10 = 1% per trade, like the strategy validation's sizing. The -10%
+  line is $900.
 - **Balance** = cash + open trades valued at real sell quotes. It is checked after every price check.
 - **Fail = the balance is ever below $900:** the program stops and I tell you.
-- **Pass = 300+ closed trades (~2-3 days), never below $900, AND ending above $1,000.**
+- **Pass = 300+ closed trades (~2-3 days), never below $900, AND ending above $1,000** (owner approved, 23 Oct).
 - **Real money only after a pass AND the owner's yes in chat** (a new Solana wallet, small size, daily loss limit, off
   switch; the server refuses Live today, so that is its own decision).
 
