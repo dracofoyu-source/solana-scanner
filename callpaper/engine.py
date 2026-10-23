@@ -1,10 +1,12 @@
-"""The paper trader's brain (RULES.md sections 1-4). step() does at most one Jupiter quote: a due buy first, then a due
-sale, then the open trade checked longest ago. Everything else (late posts, time limits, dead coins, the verdict) is
-decided without a quote. Amounts are lamports; dollars only in status(), at the starting SOL price."""
+"""The paper trader's brain (RULES.md sections 1-4 and 7). step() does at most one Jupiter quote: a due buy first, then a
+sale's first fill attempt, then -- the one waiting longest -- a check or a failed sale's retry. Everything else (late
+posts, time limits, coins Jupiter can't sell, the verdict) is decided without a quote. Amounts are lamports; dollars
+only in status(), at the starting SOL price."""
 import time
 
 from callpaper.config import (BUY_DEADLINE_S, BUY_DELAY_S, CHECK_EVERY_S, FEE_LAMPORTS, FILL_DELAY_S, JUDGE_AFTER,
                               LAMPORTS, LINE, NO_ROUTE_S, RETRY_S, RULES, START_USD, TRADE_USD)
+from callpaper.jupiter import NO_ROUTE
 from callpaper.rules import price_reason, time_reason
 
 RUNNING = "running"
@@ -50,6 +52,21 @@ class Engine:
                     b.cash += t["exits"][rule][1]
                     b.closed += 1
             self.books[rule] = b
+        # time the program was stopped never counts toward the 30 min of "can't sell" (RULES.md 7.1)
+        now = self.clock()
+        alive = meta.get("alive_at")
+        if alive is not None and now > alive:
+            for t in self.open_trades():
+                if t.get("no_route_since") is not None:
+                    t["no_route_since"] += now - alive
+                    self.store.save_trade(t)
+        self.heartbeat()
+        if self.status_word == RUNNING:
+            self._after_change(now)              # a hard stop between saving a trade and the verdict loses nothing
+
+    def heartbeat(self):
+        """The last moment the program was known to be running (the run loop calls this every few seconds)."""
+        self.store.set_meta(alive_at=self.clock())
 
     # ------------------------------------------------------------ reading
 
@@ -129,7 +146,7 @@ class Engine:
                 self._miss(p, "no quote within 60 s" if p["tries"] else "no quote budget within 60 s", now)
         changed = False
         for t in self.open_trades():
-            if now - t["last_ok"] >= NO_ROUTE_S:
+            if t.get("no_route_since") is not None and now - t["no_route_since"] >= NO_ROUTE_S:
                 for rule in list(t["open"]):
                     self._close(t, rule, "no route 30 min", 0, now)
                 self.store.save_trade(t)
@@ -145,7 +162,7 @@ class Engine:
 
     def _next_job(self, now):
         open_mints = {t["mint"] for t in self.open_trades()}
-        for p in sorted(self.pending_buys.values(), key=lambda x: x["posted"]):
+        for p in sorted(self.pending_buys.values(), key=lambda x: x["posted"]) if self.status_word == RUNNING else []:
             if now < p["posted"] + BUY_DELAY_S or (p["last_try"] is not None and now < p["last_try"] + RETRY_S):
                 continue
             if p["mint"] in open_mints:
@@ -158,14 +175,21 @@ class Engine:
                 continue
             return "buy", p
         opens = self.open_trades()
-        fills = [t for t in opens if any(now >= trig + FILL_DELAY_S for _, trig in t["pending"].values())
-                 and (t.get("last_fill_try") is None or now >= t["last_fill_try"] + RETRY_S)]
-        if fills:
-            return "fill", min(fills, key=lambda t: min(trig for _, trig in t["pending"].values()))
-        checks = [t for t in opens if now >= t["last_check"] + CHECK_EVERY_S
-                  and any(r not in t["pending"] for r in t["open"])]
-        if checks:
-            return "check", min(checks, key=lambda t: t["last_check"])
+
+        def fill_due(t):
+            return any(now >= trig + FILL_DELAY_S for _, trig in t["pending"].values())
+        first = [t for t in opens if fill_due(t) and t.get("last_fill_try") is None]
+        if first:                                # a sale's first attempt goes before everything else
+            return "fill", min(first, key=lambda t: min(trig for _, trig in t["pending"].values()))
+        queue = []                               # then checks and failed sales' retries, the one waiting longest first
+        for t in opens:
+            if fill_due(t) and now >= t["last_fill_try"] + RETRY_S:
+                queue.append((t["last_fill_try"], t["id"], "fill", t))
+            elif now >= t["last_check"] + CHECK_EVERY_S and any(r not in t["pending"] for r in t["open"]):
+                queue.append((t["last_check"], t["id"], "check", t))
+        if queue:
+            _, _, kind, t = min(queue, key=lambda x: (x[0], x[1]))
+            return kind, t
         return None
 
     # ------------------------------------------------------------ the three jobs
@@ -173,14 +197,15 @@ class Engine:
     def _buy(self, p, now):
         tokens = self.quotes.buy(p["mint"], self.size)
         self.store.log_quote(now, None, "buy", p["mint"], tokens)
-        if not tokens:
+        if not isinstance(tokens, int) or tokens <= 0:          # no answer, or Jupiter can't trade it: try again
             p["tries"] += 1
             p["last_try"] = now
             return
         del self.pending_buys[p["message_id"]]
         t = {"id": None, "message_id": p["message_id"], "mint": p["mint"], "posted": p["posted"], "bought_at": now,
              "cost": self.size + FEE_LAMPORTS, "tokens": tokens, "best_r": None, "last_value": None, "last_ok": now,
-             "last_check": now, "last_fill_try": None, "open": list(RULES), "pending": {}, "exits": {}}
+             "no_route_since": None, "last_check": now, "last_fill_try": None, "open": list(RULES), "pending": {},
+             "exits": {}}
         self.store.save_trade(t)
         self.by_id[t["id"]] = t
         for b in self.books.values():
@@ -192,13 +217,14 @@ class Engine:
         t["last_check"] = now
         out = self.quotes.sell(t["mint"], t["tokens"])
         self.store.log_quote(now, t["id"], "check", t["mint"], out)
-        if out is None:
+        if not isinstance(out, int):
+            self._no_answer(t, out, now)
             self.store.save_trade(t)
             return
         value = max(out - FEE_LAMPORTS, 0)
         r = value / t["cost"]
         t["best_r"] = r if t["best_r"] is None else max(t["best_r"], r)
-        t["last_value"], t["last_ok"] = value, now
+        t["last_value"], t["last_ok"], t["no_route_since"] = value, now, None
         for rule in t["open"]:
             if rule not in t["pending"]:
                 why = price_reason(rule, r, t["best_r"])
@@ -210,17 +236,24 @@ class Engine:
     def _fill(self, t, now):
         out = self.quotes.sell(t["mint"], t["tokens"])
         self.store.log_quote(now, t["id"], "fill", t["mint"], out)
-        if out is None:
+        if not isinstance(out, int):
             t["last_fill_try"] = now
+            self._no_answer(t, out, now)
             self.store.save_trade(t)
             return
         value = max(out - FEE_LAMPORTS, 0)
-        t["last_value"], t["last_ok"], t["last_fill_try"] = value, now, None
+        t["last_value"], t["last_ok"], t["last_fill_try"], t["no_route_since"] = value, now, None, None
         for rule, (why, trig) in list(t["pending"].items()):
             if now >= trig + FILL_DELAY_S:
                 self._close(t, rule, why, value, now)
         self.store.save_trade(t)
         self._after_change(now)
+
+    @staticmethod
+    def _no_answer(t, out, now):
+        """Jupiter said "can't sell": its 30 min clock starts (if not running). No answer at all: nothing changes."""
+        if out == NO_ROUTE and t.get("no_route_since") is None:
+            t["no_route_since"] = now
 
     def _close(self, t, rule, why, value, now):
         t["exits"][rule] = [why, value, now]

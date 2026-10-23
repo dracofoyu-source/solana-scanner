@@ -1,29 +1,40 @@
 """Real Jupiter quotes (read-only GETs: no wallet, nothing signed). A quote's outAmount is what the swap would give now,
-pool fees and price impact included. Shared budget: a token bucket, and a 429 blocks every call until Jupiter's reset."""
+pool fees and price impact included. Three kinds of answer: an amount; NO_ROUTE = Jupiter says the coin can't be
+traded (a 4xx with an errorCode, or an amount of 0); None = no answer (network, timeout, 5xx, 429, a bad body), which
+never counts as "can't sell" (RULES.md 7.1). Shared budget: sliding windows, and a 429 blocks every call until
+Jupiter's reset."""
+import collections
 import time
 
 import requests
 
-from callpaper.config import JUP_QUOTE, LAMPORTS, QUOTE_BURST, QUOTES_PER_MIN, SOL_MINT, USDC_MINT
+from callpaper.config import JUP_QUOTE, LAMPORTS, QUOTES_PER_10S, QUOTES_PER_MIN, SOL_MINT, USDC_MINT
+
+NO_ROUTE = "no route"
 
 
 class Limiter:
-    def __init__(self, per_min=QUOTES_PER_MIN, burst=QUOTE_BURST, clock=time.time):
-        self.rate, self.burst, self.clock = per_min / 60.0, burst, clock
-        self.tokens, self.at, self.blocked_until = float(burst), clock(), 0.0
+    """At most per_min quotes in any 60 s and per_10s in any 10 s (RULES.md 7.2)."""
 
-    def _refill(self):
-        now = self.clock()
-        self.tokens = min(self.burst, self.tokens + (now - self.at) * self.rate)
-        self.at = now
+    def __init__(self, per_min=QUOTES_PER_MIN, per_10s=QUOTES_PER_10S, clock=time.time):
+        self.per_min, self.per_10s, self.clock = per_min, per_10s, clock
+        self.recent, self.blocked_until = collections.deque(), 0.0
+
+    def _trim(self, now):
+        while self.recent and self.recent[0] <= now - 60:
+            self.recent.popleft()
 
     def ready(self):
-        self._refill()
-        return self.tokens >= 1 and self.clock() >= self.blocked_until
+        now = self.clock()
+        self._trim(now)
+        if now < self.blocked_until or len(self.recent) >= self.per_min:
+            return False
+        return sum(1 for t in self.recent if t > now - 10) < self.per_10s
 
     def take(self):
-        self._refill()
-        self.tokens -= 1
+        now = self.clock()
+        self._trim(now)
+        self.recent.append(now)
 
     def block_until(self, t):
         self.blocked_until = max(self.blocked_until, t)
@@ -40,7 +51,7 @@ class Jupiter:
         return self.limiter.ready()
 
     def _quote(self, inp, out, amount):
-        """outAmount as an int, or None (no route, an error, a 429, a bad answer)."""
+        """outAmount as an int, NO_ROUTE, or None (see the module note)."""
         self.limiter.take()
         params = {"inputMint": inp, "outputMint": out, "amount": int(amount), "slippageBps": 500}
         try:
@@ -56,13 +67,19 @@ class Jupiter:
             self.limiter.block_until(min(until, self.clock() + 60))
             self.log("jupiter: 429, waiting for the reset")
             return None
+        if 400 <= r.status_code < 500:
+            try:
+                code = r.json().get("errorCode")
+            except (ValueError, AttributeError):
+                code = None
+            return NO_ROUTE if code else None
         if r.status_code != 200:
             return None
         try:
             v = int(r.json()["outAmount"])
         except (ValueError, KeyError, TypeError):
             return None
-        return v if v > 0 else None
+        return v if v > 0 else NO_ROUTE
 
     def buy(self, mint, lamports):
         return self._quote(SOL_MINT, mint, lamports)
@@ -72,4 +89,4 @@ class Jupiter:
 
     def sol_usd(self):
         v = self._quote(SOL_MINT, USDC_MINT, LAMPORTS)
-        return v / 1e6 if v else None
+        return v / 1e6 if isinstance(v, int) else None

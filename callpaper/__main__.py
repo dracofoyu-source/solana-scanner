@@ -46,6 +46,7 @@ def run():
         did = engine.step()
         if now - last_status >= STATUS_EVERY_S:
             last_status = now
+            engine.heartbeat()                   # a restart moves "can't sell" clocks past the downtime (RULES 7.1)
             write_status(home, engine.status())
         time.sleep(0.2 if did else 0.5)
     write_status(home, engine.status())

@@ -4,8 +4,8 @@ import tempfile
 from tests._t import run
 from callpaper import config as C
 from callpaper.engine import Engine
-from callpaper.jupiter import Jupiter, Limiter
-from callpaper.posts import read_posts
+from callpaper.jupiter import NO_ROUTE, Jupiter, Limiter
+from callpaper.posts import post_time, read_posts
 from callpaper.rules import price_reason, time_reason
 from callpaper.store import Store
 
@@ -25,21 +25,31 @@ class Clock:
 
 
 class FakeQuotes:
-    """Jupiter stand-in: buy gives 1,000 coins per lamport; sell gives price[mint] lamports per 1,000 coins."""
+    """Jupiter stand-in: buy gives 1,000 coins per lamport; sell gives price[mint] lamports per 1,000 coins.
+    fail = Jupiter unreachable (None); noroute = Jupiter answers "can't sell" (NO_ROUTE); gap = seconds between
+    quotes the budget allows (needs clock)."""
 
-    def __init__(self):
-        self.price, self.calls, self.fail, self.budget = {}, [], set(), True
+    def __init__(self, clock=None, gap=0.0):
+        self.price, self.calls, self.fail, self.noroute, self.budget = {}, [], set(), set(), True
+        self.clock, self.gap, self.last = clock, gap, None
 
     def ready(self):
-        return self.budget
+        if not self.budget:
+            return False
+        return self.last is None or self.clock is None or self.clock() - self.last >= self.gap
+
+    def _answer(self, kind, mint, value):
+        self.calls.append((kind, mint))
+        self.last = self.clock() if self.clock else None
+        if (kind, mint) in self.noroute:
+            return NO_ROUTE
+        return None if (kind, mint) in self.fail else value
 
     def buy(self, mint, lamports):
-        self.calls.append(("buy", mint))
-        return None if ("buy", mint) in self.fail else lamports * 1000
+        return self._answer("buy", mint, lamports * 1000)
 
     def sell(self, mint, tokens):
-        self.calls.append(("sell", mint))
-        return None if ("sell", mint) in self.fail else round(tokens / 1000 * self.price.get(mint, 1.0))
+        return self._answer("sell", mint, round(tokens / 1000 * self.price.get(mint, 1.0)))
 
     def sol_usd(self):
         return SOL_USD
@@ -57,10 +67,12 @@ def post(i, mint=None, at=T0):
     return {"message_id": f"m{i}", "mint": mint or f"COIN{i}", "posted": at}
 
 
-def run_until(e, clock, t, dt=1.0):
+def run_until(e, clock, t, dt=1.0, beat=False):
     while clock.t < t:
         clock.t += dt
         e.step()
+        if beat:
+            e.heartbeat()
 
 
 def value_at(price):
@@ -107,10 +119,11 @@ def test_buy_waits_5s_then_quotes_and_books_cost_in_every_rule():
 def test_failed_buys_retry_then_the_post_is_missed_after_60s():
     e, clock, q = engine()
     q.fail.add(("buy", "COIN1"))
-    e.offer_posts([post(1, at=T0)])
+    q.noroute.add(("buy", "COIN2"))
+    e.offer_posts([post(1, at=T0), post(2, at=T0)])
     run_until(e, clock, T0 + 61)
-    assert 10 <= len(q.calls) <= 12                           # every ~5 s from +5 s to +60 s
-    assert e.open_trades() == [] and e.store.misses()["no quote within 60 s"] == 1
+    assert 20 <= len(q.calls) <= 24                           # each retried every ~5 s from +5 s to +60 s
+    assert e.open_trades() == [] and e.store.misses()["no quote within 60 s"] == 2
 
 
 def test_late_posts_and_same_coin_are_not_bought():
@@ -126,6 +139,14 @@ def test_late_posts_and_same_coin_are_not_bought():
     assert len(e.open_trades()) == 1 and e.store.misses()["already open"] == 1
     e.offer_posts([post(2, "SAME", at=clock.t)])              # the same post again: ignored, never counted twice
     assert e.store.misses()["already open"] == 1
+
+
+def test_post_time_is_the_discord_message_time_never_earlier_than_the_record():
+    ms = int((T0 + 1.2) * 1000)
+    mid = str((ms - 1420070400000) << 22)                     # a Discord id made 1.2 s after the bot's record
+    assert abs(post_time(mid, T0) - (T0 + 1.2)) < 0.002
+    assert post_time(mid, T0 + 5) == T0 + 5                   # never earlier than the record
+    assert post_time("not-a-number", T0) == T0
 
 
 # ---------------------------------------------------------------- watching and selling (section 3)
@@ -174,21 +195,75 @@ def test_trail_uses_the_best_check_seen():
     for price, until in ((2.0, 70), (1.6, 130), (1.3, 190)):
         q.price["Z"] = price
         run_until(e, clock, T0 + until)
-    t = e.open_trades()[0] if e.open_trades() else None
-    t = t or e.trades()[0]
+    t = e.trades()[0]
     assert t["exits"]["B"][0] == "take +50%"                   # B took +50% at the first check (2.0)
     assert t["exits"]["A"][0] == "trail 30%"                   # A: best ~2.0, then 1.3 < 0.7 x 2.0
 
 
-def test_no_route_for_30_minutes_closes_at_zero():
+def test_jupiter_saying_cant_sell_for_30_minutes_closes_at_zero():
     e, clock, q = engine()
     e.offer_posts([post(1, "DEAD", at=T0)])
     run_until(e, clock, T0 + 6)
-    q.fail.add(("sell", "DEAD"))
-    run_until(e, clock, T0 + 6 + 1800 + 2, dt=5)
+    q.noroute.add(("sell", "DEAD"))
+    run_until(e, clock, T0 + 1860, dt=5)
+    assert e.trades()[0]["open"]                               # first "can't sell" at the +66 s check: not 30 min yet
+    run_until(e, clock, T0 + 65 + 1800 + 10, dt=5)
     t = e.trades()[0]
     assert t["open"] == [] and all(t["exits"][r][1] == 0 and t["exits"][r][0] == "no route 30 min" for r in "AB")
-    assert t["exits"]["C"][1] == 0                             # C's 5-minute sale never got a quote either
+    assert t["exits"]["C"][1] == 0                             # C's 5-minute sale never got a price either
+
+
+def test_an_outage_never_closes_at_zero():
+    e, clock, q = engine()
+    e.offer_posts([post(1, "OUT", at=T0)])
+    run_until(e, clock, T0 + 6)
+    q.fail.add(("sell", "OUT"))                                # Jupiter / the network down for 2 hours
+    run_until(e, clock, T0 + 2 * 3600, dt=5)
+    t = e.trades()[0]
+    assert t["exits"] == {} and sorted(t["pending"]) == ["B", "C"]   # B's 60 min and C's 5 min wait for a price
+    q.fail.clear()
+    q.price["OUT"] = 0.9
+    run_until(e, clock, clock.t + 30, dt=5)
+    t = e.trades()[0]
+    assert t["exits"]["B"] == ["held 60 min", value_at(0.9), t["exits"]["B"][2]] and t["exits"]["C"][1] == value_at(0.9)
+    assert "A" in t["open"]
+
+
+def test_downtime_never_counts_toward_the_30_minutes():
+    home = tempfile.mkdtemp()
+    e, clock, q = engine(home=home)
+    e.offer_posts([post(1, "D", at=T0), post(2, "OK", at=T0)])
+    run_until(e, clock, T0 + 7)
+    q.noroute.add(("sell", "D"))
+    run_until(e, clock, T0 + 66 + 20 * 60, dt=5, beat=True)    # "can't sell" for ~20 min, heartbeats every step
+    clock.t += 40 * 60                                         # the program is stopped for 40 minutes
+    e2, _, _ = engine(clock=clock, quotes=q, home=home)
+    e2.step()
+    assert all(t["open"] for t in e2.trades())                 # nothing zeroed at the restart
+    run_until(e2, clock, clock.t + 9 * 60, dt=5, beat=True)
+    assert e2.trade(1)["open"]                                 # ~29 min of real "can't sell" so far
+    run_until(e2, clock, clock.t + 3 * 60, dt=5, beat=True)
+    assert e2.trade(1)["open"] == [] and e2.trade(1)["exits"]["A"][0] == "no route 30 min"
+    assert "no route" not in str(e2.trade(2)["exits"])        # the healthy coin is untouched
+
+
+def test_coins_that_cant_be_sold_dont_freeze_other_checks():
+    clock = Clock()
+    q = FakeQuotes(clock, gap=4.0)                             # a tight budget: one quote every 4 s
+    e, _, _ = engine(clock=clock, quotes=q)
+    e.offer_posts([post(i, f"BAD{i}", at=T0) for i in range(3)] + [post(9, "GOOD", at=T0)])
+    run_until(e, clock, T0 + 30)
+    for i in range(3):
+        q.fail.add(("sell", f"BAD{i}"))                        # their 5-minute (C) sales keep failing
+    seen = []
+    while clock.t < T0 + 30 * 60:
+        clock.t += 1
+        n = len(q.calls)
+        e.step()
+        if len(q.calls) > n and q.calls[-1] == ("sell", "GOOD"):
+            seen.append(clock.t)
+    gaps = [b - a for a, b in zip(seen, seen[1:])]
+    assert len(seen) >= 8 and max(gaps) <= 240, (len(seen), max(gaps or [0]))
 
 
 # ---------------------------------------------------------------- money and the verdict (section 4)
@@ -204,6 +279,18 @@ def test_a_failed_below_90_percent_stops_new_buys_but_b_c_keep_records():
     e.offer_posts([post(2, at=clock.t)])
     run_until(e, clock, clock.t + 10)
     assert e.store.misses()["test over"] == 1 and len(e.trades()) == 1
+
+
+def test_no_buy_in_the_same_step_as_a_verdict():
+    e, clock, q = engine()
+    e.books["A"].cash -= round(0.0995 * START)                 # $99.50 down: one dead coin breaks the line
+    e.offer_posts([post(1, "GONE", at=T0)])
+    run_until(e, clock, T0 + 6)
+    q.noroute.add(("sell", "GONE"))
+    run_until(e, clock, T0 + 65 + 1800 - 4)                    # the no-route close is ~4 s away
+    e.offer_posts([post(2, "NEW", at=clock.t - 1)])           # a buy falls due in the same step as the close
+    run_until(e, clock, clock.t + 10)
+    assert e.verdict()[0] == "FAILED" and ("buy", "NEW") not in q.calls and e.store.misses()["test over"] == 1
 
 
 def test_judged_at_the_300th_close():
@@ -249,11 +336,29 @@ def test_restart_rebuilds_trades_and_books_and_never_rebuys():
     assert ("buy", "R") not in q.calls[n:]
 
 
+def test_a_restart_rechecks_the_money_line():
+    home = tempfile.mkdtemp()
+    e, clock, q = engine(home=home)
+    e.offer_posts([post(1, "K", at=T0)])
+    run_until(e, clock, T0 + 6)
+    t = e.trades()[0]
+    t["last_value"] = 0                                        # saved by a check, then a hard kill before the verdict
+    t["cost"] = START                                          # (a trade that size puts A far below $900)
+    e.store.save_trade(t)
+    e2, _, _ = engine(clock=clock, quotes=q, home=home)
+    assert e2.verdict()[0] == "FAILED"
+
+
 def test_status_in_dollars_at_the_start_price():
     e, clock, q = engine()
     s = e.status()
     assert s["verdict"] == "running" and s["sol_usd"] == SOL_USD and abs(s["rules"]["A"]["balance_usd"] - 1000) < 0.01
     assert s["paper_only"] is True
+
+
+def test_paper_db_waits_for_readers_instead_of_crashing():
+    s = Store(tempfile.mkdtemp())
+    assert s.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 
 
 # ---------------------------------------------------------------- Jupiter client + limiter
@@ -277,30 +382,37 @@ class Session:
         return self.responses.pop(0)
 
 
-def test_jupiter_parses_out_amount_and_handles_errors():
+def test_jupiter_tells_cant_sell_apart_from_unavailable():
     clock = Clock()
-    s = Session([Resp(200, {"outAmount": "12345"}), Resp(400, {"error": "no route"}), Resp(200, ValueError("x")),
+    s = Session([Resp(200, {"outAmount": "12345"}),
+                 Resp(400, {"error": "The token X is not tradable", "errorCode": "TOKEN_NOT_TRADABLE"}),
+                 Resp(200, {"outAmount": "0"}),
+                 Resp(400, {"error": "bad request"}), Resp(503, {}), Resp(200, ValueError("x")),
                  Resp(429, {}, {"x-ratelimit-reset": str(int(T0 + 9))}), Resp(200, {"outAmount": "2000000"})])
     j = Jupiter(session=s, limiter=Limiter(60, 10, clock), clock=clock, log=lambda *a: None)
     assert j.buy("M", 5) == 12345
     assert s.params[0]["inputMint"] == C.SOL_MINT and s.params[0]["outputMint"] == "M" and s.params[0]["amount"] == 5
-    assert j.sell("M", 7) is None and j.sell("M", 7) is None
+    assert j.sell("M", 7) == NO_ROUTE and j.sell("M", 7) == NO_ROUTE          # Jupiter's "can't sell" answers
+    assert j.sell("M", 7) is None and j.sell("M", 7) is None and j.sell("M", 7) is None   # unavailable, not "can't"
     assert j.sell("M", 7) is None and not j.ready()             # 429: no calls until its reset time
     clock.t = T0 + 9
     assert j.ready()
     assert j.sol_usd() == 2.0 and s.params[-1]["outputMint"] == C.USDC_MINT
 
 
-def test_limiter_caps_quotes_per_minute():
+def test_limiter_keeps_16_a_minute_and_3_per_10_seconds():
     clock = Clock()
-    lim = Limiter(24, 4, clock)
-    n = 0
-    for _ in range(600):                                       # one minute in 0.1 s steps
+    lim = Limiter(16, 3, clock)
+    taken = []
+    for _ in range(1800):                                      # three minutes in 0.1 s steps, always asking
         if lim.ready():
             lim.take()
-            n += 1
+            taken.append(clock.t)
         clock.t += 0.1
-    assert 24 <= n <= 28                                       # the burst of 4 plus 24 a minute
+    for t in taken:
+        assert sum(1 for x in taken if t <= x < t + 60) <= 16
+        assert sum(1 for x in taken if t <= x < t + 10) <= 3
+    assert len(taken) >= 46                                     # ... and it does use the budget
 
 
 # ---------------------------------------------------------------- reading the bot's posts
@@ -310,11 +422,14 @@ def test_read_posts_live_channel_since_only():
     db = sqlite3.connect(d)
     db.execute("CREATE TABLE tracked(message_id TEXT PRIMARY KEY, mint TEXT, channel TEXT, posted REAL, ref_px REAL, "
                "ref_mc REAL, score INTEGER, band TEXT)")
+    late = str((int((T0 + 3) * 1000) - 1420070400000) << 22)  # Discord published it 2 s after the bot's record
     db.executemany("INSERT INTO tracked(message_id, mint, channel, posted) VALUES(?,?,?,?)",
-                   [("a", "M1", C.LIVE_CHANNEL, T0 - 10), ("b", "M2", C.LIVE_CHANNEL, T0 + 1), ("c", "M3", "999", T0 + 2)])
+                   [("a", "M1", C.LIVE_CHANNEL, T0 - 10), (late, "M2", C.LIVE_CHANNEL, T0 + 1),
+                    ("c", "M3", "999", T0 + 2)])
     db.commit()
     db.close()
-    assert [p["message_id"] for p in read_posts(d, C.LIVE_CHANNEL, T0)] == ["b"]
+    got = read_posts(d, C.LIVE_CHANNEL, T0)
+    assert [p["mint"] for p in got] == ["M2"] and abs(got[0]["posted"] - (T0 + 3)) < 0.002
     assert read_posts(pathlib.Path(tempfile.mkdtemp()) / "missing.db", C.LIVE_CHANNEL, T0) is None
 
 

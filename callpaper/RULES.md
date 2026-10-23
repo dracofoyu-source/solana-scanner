@@ -62,6 +62,27 @@ chat. **Bug rule:** if the code doesn't do what this file says, only that is fix
 - Records go to `data/callpaper/paper.db`, the status to `data/callpaper/status.json`.
 - Starting it needs the owner's OK.
 
+## 7. Amendments made BEFORE the first start (23 Oct 2026, after the pre-start review; owner's answers in chat)
+These replace the matching sentences above. No pretend trade existed yet.
+1. **No route (owner: "Only real 'can't sell'").** An open trade is closed at 0 only after Jupiter has ANSWERED
+   "can't sell" for 30 min in a row.
+   - "Can't sell" = an HTTP 4xx answer with an `errorCode` (e.g. `TOKEN_NOT_TRADABLE`, `COULD_NOT_FIND_ANY_ROUTE`), or
+     an outAmount of 0.
+   - Outages, timeouts, 5xx, 429 rate-limit waits and answers without an errorCode never count; neither does time the
+     program is stopped (the 30 min clock is moved forward by the downtime at a restart).
+   - A successful sell quote resets the clock.
+2. **Quote budget (owner: "16 a minute").** At most 16 Jupiter quotes in any 60 s and at most 3 in any 10 s, because
+   Jupiter's free limit (~5 per ~11 s per server) is shared with the paper bot's Solana prices and the dashboard.
+3. **Post time.** The post time is when Discord published the message (the time inside its message id), never
+   earlier than the bot's own record. The bot stamps the moment it started preparing the post, ~1 s (up to ~12 s)
+   before the real post. The 5 s / 60 s buy timing uses it. Which posts count ("posted after the program first
+   started") still goes by the bot's record.
+4. **Order of work (code only, no rule change).**
+   - A sale's FIRST fill attempt goes before checks.
+   - Later retries of a failed fill share the queue with checks, the one waiting longest first, so coins that can't be
+     sold can't freeze every other trade's checks.
+   - New buys stop the moment any verdict is set, even within the same step.
+
 ## 6. Checked later, offline (information only)
 Every 50th buy is re-priced by the practice-trader's pump.fun engine from the coin's own trades, to show how close
 Jupiter's quotes are to real fills.

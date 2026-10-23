@@ -9,7 +9,9 @@ class Store:
     def __init__(self, home):
         self.home = Path(home)
         self.home.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(self.home / "paper.db"))
+        # WAL + a long wait: a reader (a report, the sqlite3 shell) never makes a write fail and stop the program
+        self.db = sqlite3.connect(str(self.home / "paper.db"), timeout=30)
+        self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(
             "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
             "CREATE TABLE IF NOT EXISTS trades(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT UNIQUE, mint TEXT,"

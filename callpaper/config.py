@@ -17,9 +17,9 @@ BUY_DEADLINE_S = 60                           # ... and never later than this: "
 RETRY_S = 5                                   # a failed buy or fill quote is retried this often
 CHECK_EVERY_S = 60                            # each open trade's sell quote, at most this often
 FILL_DELAY_S = 3                              # a triggered sale fills at a fresh quote at least this much later
-NO_ROUTE_S = 1800                             # no sell quote for this long: closed at 0
-QUOTES_PER_MIN = 24                           # shared Jupiter budget (the free service allows ~5 per few seconds)
-QUOTE_BURST = 4
+NO_ROUTE_S = 1800                             # Jupiter answering "can't sell" this long: closed at 0 (RULES 7.1)
+QUOTES_PER_MIN = 16                           # owner, 23 Oct: Jupiter's free ~5 per ~11 s is shared on the server
+QUOTES_PER_10S = 3
 POLL_S = 2                                    # how often the bot's posts are read
 
 STOP_R = 0.70                                 # A and B: stop at -30%
