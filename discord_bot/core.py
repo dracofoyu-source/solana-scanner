@@ -35,6 +35,9 @@ CROWD_SKIP = False
 # (score.UNBACKED_VOL_MC) is left out like a bundle skip -- 47 past posts were like this, 72% never moved +-50% in 24 h,
 # and they were 9 of the first 12 "Strong" posts (research/callouts/BACKLOG.md).
 UNBACKED_SKIP = True
+# Result tracking edits the posts themselves (owner, 23 Oct): Discord lets a bot edit ~5 messages per 5 s in a channel,
+# so a round sends at most this many; the rest go out at their next 5-minute check.
+EDITS_PER_ROUND = 20
 
 
 def safe_str(e, limit=120):
@@ -180,7 +183,9 @@ class Runner:
 
     def track(self, now):
         """Each round (every minute): price-check the posts not checked for 5 minutes, least recently checked first,
-        as far as the budget goes (6 batched calls a minute = 180 coins) -> [(channel, message_id, text)] replies."""
+        as far as the budget goes (6 batched calls a minute = 180 coins) -> [(channel, message_id, MC line)] edits of
+        the posts. At most EDITS_PER_ROUND: a post past it isn't marked shown, so its line goes out at its next check
+        (the 24 h result always goes out: it is the last one)."""
         if self.prices is None:
             return []
         rows = [r for r in self.state.active_tracked() if now - (r["checked"] or 0) >= tracking.TRACK_S]
@@ -191,9 +196,13 @@ class Runner:
             if px is None:
                 break
             for r in chunk:
-                updates, replies = tracking.check(r, px.get(r["mint"]), now)
+                updates, line = tracking.check(r, px.get(r["mint"]), now)
+                if line and len(out) >= EDITS_PER_ROUND and not updates.get("done"):
+                    updates.pop("shown", None)
+                    line = None
                 self.state.update_tracked(r["message_id"], **updates)
-                out += [(r["channel"], r["message_id"], text) for text in replies]
+                if line:
+                    out.append((r["channel"], r["message_id"], line))
         return out
 
     def rejected(self, mint, now, error):

@@ -18,10 +18,12 @@ class State:
             self.db.execute("CREATE TABLE IF NOT EXISTS tracked(message_id TEXT PRIMARY KEY, mint TEXT, channel TEXT, "
                             "posted REAL, ref_px REAL, ref_mc REAL, score INTEGER, band TEXT, hit TEXT DEFAULT '', "
                             "best REAL, last REAL, final REAL, done INTEGER DEFAULT 0, checked REAL DEFAULT 0, "
-                            "late INTEGER DEFAULT 0)")
+                            "late INTEGER DEFAULT 0, shown REAL)")
+            if "shown" not in {r[1] for r in self.db.execute("PRAGMA table_info(tracked)")}:
+                self.db.execute("ALTER TABLE tracked ADD COLUMN shown REAL")   # files made before 23 Oct
             self.db.commit()
 
-    TRACKED_FIELDS = ("hit", "best", "last", "final", "done", "checked", "late")
+    TRACKED_FIELDS = ("hit", "best", "last", "final", "done", "checked", "late", "shown")   # shown: ratio on the post
 
     def add_tracked(self, message_id, mint, channel, posted, ref_px, ref_mc, score, band):
         with self.lock:

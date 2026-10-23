@@ -236,16 +236,24 @@ class Bot(discord.Client):
                 except Exception:
                     pass
 
-    async def reply_to(self, channel, message_id, text):
-        """A tracking reply under the original post; if that post was deleted, it is sent on its own."""
+    async def edit_post(self, channel, message_id, line):
+        """The tracking result on the post itself (owner, 23 Oct: no reply spam): the card's first-line market cap
+        becomes `line` ("MC $33.0K → $16.5K (-50%)"); the address text, the rest of the card and the box stay. A
+        deleted post has nothing to edit."""
         ch = self.guild.get_channel(int(channel)) if channel else None
         if ch is None:
             return
         try:
-            ref = ch.get_partial_message(int(message_id)).to_reference(fail_if_not_exists=False)
-            await ch.send(text, reference=ref, mention_author=False)
+            msg = await ch.fetch_message(int(message_id))
+            if not msg.embeds:
+                return
+            emb = msg.embeds[0]
+            emb.description = texts.with_mc_line(emb.description, line)
+            await msg.edit(embed=emb)
+        except discord.NotFound:
+            return
         except Exception as e:
-            self.problem("tracking reply", e)
+            self.problem("post edit", e)
 
     async def honeypot_note(self):
         """One warning in the honeypot so people don't post there by mistake (remembered; posted again if deleted)."""
@@ -508,8 +516,8 @@ class Bot(discord.Client):
                         continue
                     await self.blocking(self.runner.accepted, mint, now, ch.id, sent.id, meta)
                     log(f"posted {mint} in #{ch.name} ({meta.get('band')} {meta.get('score')})")
-                for channel, message_id, text in await self.blocking(self.runner.track, now):
-                    await self.reply_to(channel, message_id, text)
+                for channel, message_id, line in await self.blocking(self.runner.track, now):
+                    await self.edit_post(channel, message_id, line)
             except Exception as e:                     # a bug in one round must never stop the bot
                 self.runner.last_error = f"round: {type(e).__name__}"
                 log(f"round error {safe_str(e, 200)}")

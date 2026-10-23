@@ -19,51 +19,67 @@ def row(**kw):
 
 
 def apply(r, px, now):
-    updates, replies = tracking.check(r, px, now)
+    updates, line = tracking.check(r, px, now)
     r.update(updates)
-    return replies
+    return line
 
 
-def test_milestones_once_each():
+def test_mc_change_goes_on_the_post_not_in_replies():
+    """Owner, 23 Oct: "instead of it spamming and showing down 50% make it show the mc change beside the original
+    post" -- one line on the post, edited when the MC moved 10% since it was last shown or at a milestone / -50%."""
     r = row()
-    assert apply(r, 1.5, T + 300) == []
-    up = apply(r, 2.1, T + 600)
-    assert len(up) == 1 and "2x" in up[0] and "MC $10.0K → $21.0K" in up[0]       # market cap, not price
-    assert apply(r, 2.5, T + 900) == []                                       # 2x only once
-    jump = apply(r, 6.0, T + 1200)                                            # jumps past 3x and 5x: one reply
-    assert len(jump) == 1 and "5x" in jump[0] and set(r["hit"].split(",")) == {"2", "3", "5"}
-    down = apply(r, 0.4, T + 1500)
-    assert len(down) == 1 and "Down 50%" in down[0] and "MC $10.0K → $4.0K" in down[0] and apply(r, 0.3, T + 1800) == []
-    assert r["best"] == 6.0 and r["last"] == 0.3 and not r["done"]
-    no_mc = row(ref_mc=None)                                                  # MC unknown at the post: prices
-    assert apply(no_mc, 0.4, T + 300) == ["📉 **Down 50%** since this post."]   # never a price
+    assert apply(r, 1.5, T + 300) == "MC $10.0K → $15.0K (+50%)"                 # first check: always shown
+    assert apply(r, 1.55, T + 600) is None and r["shown"] == 1.5                 # moved 3%: no edit
+    assert apply(r, 2.1, T + 900) == "MC $10.0K → $21.0K (+110%, best 2.1x)" and r["hit"] == "2"
+    assert apply(r, 6.0, T + 1200) == "MC $10.0K → $60.0K (+500%, best 6.0x)"   # past 3x and 5x: one edit
+    assert set(r["hit"].split(",")) == {"2", "3", "5"}
+    assert apply(r, 0.4, T + 1500) == "MC $10.0K → $4.0K (-60%, best 6.0x)" and "-50" in r["hit"].split(",")
+    assert apply(r, 0.38, T + 1800) is None                                     # 5% further down: no edit
+    assert r["best"] == 6.0 and abs(r["last"] - 0.38) < 1e-9 and r["shown"] == 0.4 and not r["done"]
+    edge = row(shown=1.95, best=1.95, last=1.95)
+    assert apply(edge, 2.0, T + 300) == "MC $10.0K → $20.0K (+100%, best 2.0x)"   # 2x is shown even on a small move
+    half = row(shown=0.52, best=1.1, last=0.52)
+    assert apply(half, 0.5, T + 300) == "MC $10.0K → $5.0K (-50%)"               # so is -50%
+    no_mc = row(ref_mc=None)                                                   # MC unknown at the post: never a price
+    assert apply(no_mc, 0.4, T + 300) == "MC -60% since this post"
 
 
-def test_day_result():
+def test_day_result_on_the_post():
     r = row()
     apply(r, 1.4, T + 300)
-    final = apply(r, 0.38, T + DAY)
+    assert apply(r, 0.38, T + DAY) == "MC $10.0K → $3.8K at 24 h (-62%)"
     assert r["done"] == 1 and abs(r["final"] - 0.38) < 1e-9
-    assert len(final) == 2 and "Down 50%" in final[0] and "24 h result: -62%" in final[1] and "+40%" in final[1]
-    gone = row(last=0.7, best=1.2)
-    reply = apply(gone, None, T + DAY + 5)                                    # no price at 24 h: last one seen
+    big = row(best=2.5, last=2.5, hit="2", shown=2.5)
+    assert apply(big, 1.2, T + DAY) == "MC $10.0K → $12.0K at 24 h (+20%, best 2.5x)"
+    gone = row(last=0.7, best=1.2, shown=0.7)
+    assert apply(gone, None, T + DAY + 5) == "MC $10.0K → $7.0K (-30%, last seen)"   # no price at 24 h: last seen
     assert gone["done"] == 1 and abs(gone["final"] - 0.7) < 1e-9
-    assert "-30%" in reply[0] and "last market cap seen" in reply[0]
     never = row()
-    assert "no market data" in apply(never, None, T + DAY)[0] and never["final"] is None
+    assert apply(never, None, T + DAY) == "MC $10.0K → no market data at 24 h" and never["final"] is None
 
 
 def test_late_check_after_the_bot_was_off():
     r = row()
     apply(r, 1.3, T + 3600)                                                  # seen in time: +30%
     late = apply(r, 8.0, T + 3 * DAY)                                         # PC asleep; first check 3 days later
-    assert len(late) == 1 and "5x" not in late[0] and "8x" not in late[0]     # no milestone from a stale price
-    assert "+30%" in late[0] and "offline" in late[0] and r["late"] == 1 and abs(r["final"] - 1.3) < 1e-9
+    assert late == "MC $10.0K → $13.0K (+30%, last seen; bot offline at 24 h)"   # no milestone from a stale price
+    assert r["late"] == 1 and abs(r["final"] - 1.3) < 1e-9
     assert set((r["hit"] or "").split(",")) <= {""} and r["best"] == 1.3
     ok = row()
     apply(ok, 1.1, T + 600)
-    on_time = apply(ok, 0.7, T + DAY + 60)                                    # a minute late is still the 24 h result
-    assert "-30%" in on_time[-1] and "offline" not in on_time[-1] and not ok.get("late")
+    assert apply(ok, 0.7, T + DAY + 60) == "MC $10.0K → $7.0K at 24 h (-30%)" and not ok.get("late")   # a minute late
+    off = row()
+    assert apply(off, None, T + 3 * DAY) == "MC $10.0K → unknown at 24 h (bot offline)"
+
+
+def test_post_lines_are_short_and_never_a_price():
+    lines = [texts.mc_now(12_345, 0.4), texts.mc_now(250_000, 12.3, 15.0), texts.mc_now(None, 3.0, 3.0),
+             texts.mc_day(12_345, 0.05, 2.2), texts.mc_day(None, 0.5, 1.0, fresh=False),
+             texts.mc_day(12_345, None, None, late=True), texts.mc_day(12_345, 1.5, 3.0, late=True)]
+    assert lines[4] == "MC -50% (last seen)" and texts.mc_day(None, 0.5) == "MC -50% at 24 h"   # no MC at the post
+    for line in lines:
+        assert line.startswith("MC ") and " · " not in line and len(line) <= 70, line
+        assert "price" not in line.lower() and not [w for w in texts.BANNED_WORDS if w in line.lower()], line
 
 
 def test_stats_counts_every_post():
@@ -100,6 +116,30 @@ def test_state_tracked_table():
     s.update_tracked("m2", done=1, final=0.5, checked=T + 600)
     assert [r["message_id"] for r in s.active_tracked()] == ["m1"] and len(s.all_tracked()) == 2
     assert s.all_tracked()[0]["hit"] == "2"
+    s.update_tracked("m1", shown=2.1)
+    assert s.all_tracked()[0]["shown"] == 2.1
+
+
+def test_old_state_file_gets_the_shown_column():
+    """The live state.db was made before 23 Oct: opening it adds the column, every row and value kept."""
+    import sqlite3
+    path = pathlib.Path(tempfile.mkdtemp()) / "state.db"
+    db = sqlite3.connect(str(path))
+    db.execute("CREATE TABLE tracked(message_id TEXT PRIMARY KEY, mint TEXT, channel TEXT, posted REAL, ref_px REAL, "
+               "ref_mc REAL, score INTEGER, band TEXT, hit TEXT DEFAULT '', best REAL, last REAL, final REAL, "
+               "done INTEGER DEFAULT 0, checked REAL DEFAULT 0, late INTEGER DEFAULT 0)")
+    db.execute("INSERT INTO tracked(message_id, mint, channel, posted, ref_px, ref_mc, hit, best) "
+               "VALUES('m1', 'MINT1', '50', 1.0, 2.0, 3.0, '2', 2.5)")
+    db.commit()
+    db.close()
+    s = State(path)
+    r = s.all_tracked()[0]
+    assert (r["mint"], r["hit"], r["best"], r["shown"]) == ("MINT1", "2", 2.5, None)
+    s.update_tracked("m1", shown=1.2)
+    s.close()
+    again = State(path)                                                       # opening again changes nothing
+    assert again.all_tracked()[0]["shown"] == 1.2
+    again.close()
 
 
 class Resp:
@@ -143,6 +183,7 @@ class Batch:
 
 
 def test_tracking_keeps_pace_with_400_posts():
+    from discord_bot import core
     from discord_bot.core import Runner
     from discord_bot.config import Config
     conf = Config(channels={"basic": "b", "premium": "p", "coin_scan": "s"}, premium_role="P")
@@ -153,13 +194,32 @@ def test_tracking_keeps_pace_with_400_posts():
         s.add_tracked(f"m{i}", f"MINT{i}", "b", T, 1.0, 1e4, 60, "MIXED")
     for minute in range(5):                                                   # one bot round a minute
         clock.t = minute * 60.0
-        r.track(T + minute * 60)
+        edits = r.track(T + minute * 60)
+        assert len(edits) <= core.EDITS_PER_ROUND                             # Discord's edit limit is respected
     checked = [x["checked"] for x in s.active_tracked()]
     assert all(c > 0 for c in checked)                                        # every post checked within 5 minutes
     calls = r.prices.session.calls
     clock.t = 300.0
     r.track(T + 299)
     assert r.prices.session.calls == calls                                   # nothing is checked twice inside 5 min
+
+
+def test_edits_wait_for_the_next_check_when_a_round_is_full():
+    from discord_bot import core
+    from discord_bot.core import Runner
+    from discord_bot.config import Config
+    conf = Config(channels={"basic": "b", "premium": "p", "coin_scan": "s"}, premium_role="P")
+    s = State(pathlib.Path(tempfile.mkdtemp()) / "state.db")
+    r = Runner(conf, s, None, None, prices=PriceClient(session=Batch(), clock=Clock()))
+    for i in range(25):
+        s.add_tracked(f"m{i}", f"MINT{i}", "b", T, 1.0, 1e4, 6, "OK")
+    first = r.track(T + 60)
+    assert len(first) == core.EDITS_PER_ROUND == 20
+    assert first[0] == ("b", "m0", "MC $10.0K → $10.0K (+0%)")
+    rows = {x["message_id"]: x for x in s.all_tracked()}
+    assert sum(1 for x in rows.values() if x["shown"] is not None) == 20     # the other 5 are not marked shown
+    later = r.track(T + 60 + 300)                                             # their next check: shown then
+    assert sorted(m for _, m, _ in later) == sorted(m for m, x in rows.items() if x["shown"] is None)
 
 
 def test_odd_api_data_never_crashes():

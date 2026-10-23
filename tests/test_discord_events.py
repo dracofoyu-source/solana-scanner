@@ -50,8 +50,16 @@ class Sent:
         if emoji not in self.bot_reactions:                                    # like Discord: once per emoji
             self.bot_reactions.append(emoji)
 
-    async def edit(self, content=None):
-        self.content, self.edits = content, self.edits + 1
+    @property
+    def embeds(self):
+        return [self.embed] if self.embed is not None else []
+
+    async def edit(self, **kw):                                                # like discord.py: only what's given changes
+        if "content" in kw:
+            self.content = kw["content"]
+        if "embed" in kw:
+            self.embed = kw["embed"]
+        self.edits += 1
 
 
 class Reaction:
@@ -403,7 +411,9 @@ def test_ca_only_inside_the_card():
         return posted[0], scan.replies[0]
     post, (reply_content, reply_embed) = arun(go())
     assert post.content == coin(1)['mint'] and reply_content == PUMP            # exactly the bare address: phone copy
-    assert not post.embed.fields and coin(1)['mint'] not in (post.embed.description or "")   # short card: CA above it
+    # owner, 23 Oct: the bare address above the card for phones AND the old box inside it for computers
+    assert [f.name for f in post.embed.fields] == ["Contract address"] and coin(1)['mint'] in post.embed.fields[0].value
+    assert coin(1)['mint'] not in (post.embed.description or "")
     assert PUMP in reply_embed.fields[0].value                                # the scan reply keeps its address box
     assert not any(f.inline for f in reply_embed.fields)                      # one per line
 
@@ -704,22 +714,44 @@ async def until(cond, timeout=3.0):
         await asyncio.sleep(0.02)
 
 
-def test_post_is_tracked_and_reply_goes_under_it():
+def test_post_is_tracked_and_its_mc_line_is_edited():
+    """Owner, 23 Oct: "instead of it spamming and showing down 50% make it show the mc change beside the original
+    post" -- the price round edits the post's first line; nothing new is sent."""
     fast()
 
     async def go():
         d, r = make_runner([coin(1)], prices=FakePrices(2.5))
         g, ch = server()
         b = await booted(r, g)
-        await until(lambda: any(m.reference is not None for m in ch["basic"].sent))   # post, then the price round
+        await until(lambda: any(m.embed is not None and m.edits for m in ch["basic"].sent))   # post, then the round
         b.rounds_task.cancel()
         post = next(m for m in ch["basic"].sent if m.embed is not None)
-        tracked = r.state.all_tracked()
-        replies = [m for m in ch["basic"].sent if m.reference is not None]
-        return post, tracked, replies
-    post, tracked, replies = arun(go())
+        return post, r.state.all_tracked(), ch["basic"].sent
+    post, tracked, sent = arun(go())
     assert len(tracked) == 1 and tracked[0]["message_id"] == str(post.id) and tracked[0]["ref_px"] == 0.001
-    assert len(replies) == 1 and "2x" in replies[0].content and replies[0].reference == ("ref", post.id, False)
+    assert [m for m in sent if m.embed is not None] == [post] and post.edits == 1   # the post itself changed
+    assert not [m for m in sent if m.reference is not None]                   # no replies
+    first = post.embed.description.split("\n")[0]
+    assert first.startswith("MC $99.0K → $247.5K (+150%, best 2.5x) · Liq "), first
+    assert post.content == coin(1)["mint"] and [f.name for f in post.embed.fields] == ["Contract address"]
+    assert tracked[0]["shown"] == 2.5 and tracked[0]["hit"] == "2"
+
+
+def test_deleted_post_is_left_alone():
+    fast()
+
+    async def go():
+        d, r = make_runner([], prices=FakePrices(0.4))
+        g, ch = server()
+        b = await booted(r, g)
+        r.state.add_tracked("424242", "MINTGONE", "10", 1.8e9, 0.001, 30000.0, 5, "OK")   # its post was deleted
+        LOGS.clear()
+        await b.edit_post("10", "424242", "MC $30.0K → $12.0K (-60%)")
+        b.rounds_task.cancel()
+        return ch["basic"].sent
+    sent = arun(go())
+    assert not [m for m in sent if m.embed is not None or m.reference is not None]   # nothing sent in its place
+    assert not [x for x in LOGS if "problem" in x], LOGS                      # and no error: a deleted post is normal
 
 
 class Interaction:

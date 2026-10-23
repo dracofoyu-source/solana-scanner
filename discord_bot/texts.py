@@ -102,31 +102,46 @@ def _bullets(lines, empty):
     return _cap("\n".join(f"• {x}" for x in lines)) if lines else empty
 
 
-def _then_now(ref, px, ref_mc):
-    """": MC $14.2K → $7.0K" -- market cap at the post -> now; no prices anywhere (owner, 16 Oct). The supply is fixed,
-    so MC moves exactly with price: now = MC at the post x the price change. No MC recorded at the post: no numbers."""
-    mc, ref, px = _num(ref_mc), _num(ref), _num(px)
-    if mc and mc > 0 and ref and px is not None:
-        return f": MC {money(mc)} → {money(mc * px / ref)}"
-    return ""
+def _best(best):
+    """", best 2.4x" once the coin was seen at 2x or more (the milestones the replies used to announce)."""
+    b = _num(best)
+    return f", best {b:.1f}x" if b is not None and b >= 2 else ""
 
 
-def milestone_reply(m, ref, px, ref_mc=None):
-    return f"\U0001f680 **{m}x** since this post{_then_now(ref, px, ref_mc)}. Not financial advice."
+def mc_now(ref_mc, ratio, best=None):
+    """The MC part of a followed post's first line (owner, 23 Oct: "instead of it spamming and showing down 50% make
+    it show the mc change beside the original post"): "MC $33.0K → $16.5K (-50%)", market cap at the post -> now.
+    The supply is fixed, so MC moves exactly with price; no price anywhere (owner, 16 Oct). Never contains " · ":
+    with_mc_line swaps this part again at the next edit."""
+    mc, change = _num(ref_mc), pct((ratio - 1) * 100)
+    if not mc or mc <= 0:
+        return f"MC {change} since this post"
+    return f"MC {money(mc)} → {money(mc * ratio)} ({change}{_best(best)})"
 
 
-def drop_reply(ref, px, ref_mc=None):
-    return f"\U0001f4c9 **Down 50%** since this post{_then_now(ref, px, ref_mc)}."
-
-
-def day_reply(last, best, fresh=True, late=False):
+def mc_day(ref_mc, last, best=None, fresh=True, late=False):
+    """The post's last edit, at 24 h. A price seen after the 24 h window (bot off) is not the result: the last one
+    seen in time is, and the line says so -- the public record must not claim what the bot didn't see."""
+    mc = _num(ref_mc)
+    known = bool(mc and mc > 0)
+    head = f"MC {money(mc)} → " if known else "MC "
     if last is None:
-        return ("\U0001f552 **24 h result:** unknown -- the bot was offline at the 24 h mark and saw no market cap before."
-                if late else "\U0001f552 **24 h result:** no market data (no trading left).")
-    tail = (" -- the last market cap the bot saw before it went offline (it wasn't running at the 24 h mark)" if late
-            else "" if fresh else " -- last market cap seen")
-    return (f"\U0001f552 **24 h result: {pct((last - 1) * 100)}** (best seen at a 5-min check: "
-            f"{pct(((best or last) - 1) * 100)}){tail}. Not financial advice.")
+        return head + ("unknown at 24 h (bot offline)" if late else "no market data at 24 h")
+    change, at24 = pct((last - 1) * 100), " at 24 h" if fresh and not late else ""
+    notes = _best(best) + ("" if at24 else ", last seen") + ("; bot offline at 24 h" if late else "")
+    if known:
+        return f"{head}{money(mc * last)}{at24} ({change}{notes})"
+    return f"MC {change}{at24}" + (f" ({notes[2:]})" if notes else "")
+
+
+def with_mc_line(desc, line):
+    """A post's card text with the market cap at the start of its first line ("MC $33.0K · Liq $8.3K · Age 20 min")
+    swapped for `line`; the rest of that line stays. A card without such a line (older posts) gets it on top."""
+    desc = desc or ""
+    first, _, rest = desc.partition("\n")
+    if first.startswith("MC "):
+        return " · ".join([line] + first.split(" · ")[1:]) + ("\n" + rest if rest else "")
+    return line + ("\n" + desc if desc else "")
 
 
 STATS_DESC = ("Every post counts, losses included. Shares are of posts whose 24 h is over. Market caps are checked every "
@@ -195,7 +210,8 @@ def _safety_line(s):
 
 def short_card(mint, c):
     """The Running-now post (owner, 20 Oct: "theres quite alot and most people dont read it"): the rating in the title
-    and 4-6 short lines. The address is the message text above the card (phones can't copy from a card)."""
+    and 4-6 short lines. The address twice (owner, 23 Oct): the bare message text above the card for phones (hold,
+    Copy Text) and the old box inside it for computers."""
     d, n, s, tr = c["d"], c["n"], c["safety"] or {}, c.get("tracker") or {}
     name = clean_name((d or {}).get("name") or tr.get("name"), fallback="Unknown coin")
     sym = clean_name((d or {}).get("symbol") or tr.get("symbol"), cap=10, fallback="") or None
@@ -218,7 +234,7 @@ def short_card(mint, c):
     lines += [f"⚠️ {x}" for x in flags[:MAX_CARD_FLAGS]]
     rt = c.get("rating")
     return {"title": title[:256], "description": _cap("\n".join(lines), 4000), "color": rt["color"] if rt else None,
-            "fields": [], "footer": LABEL_POST}
+            "fields": [("Contract address", f"```\n{mint}\n```")], "footer": LABEL_POST}
 
 
 def coin_card(kind, mint, c):

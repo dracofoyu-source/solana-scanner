@@ -29,7 +29,9 @@ def test_post_card_is_short():
     """Owner, 20 Oct: "most people dont read it. keep only necessary info": rating in the title, 4-6 short lines."""
     e, meta = build("post", PUMP, D, SAFE, "ok", FACTS, T, bundle={"wallets": 11, "supply_pct": 23.4, "sol": 8.0,
                                                                   "sol_noncreator": 7.0}, bundle_status="ok")
-    assert e["title"] == "Playground ($PLAY) · 🔴 3/10 Weak" and e["fields"] == []
+    assert e["title"] == "Playground ($PLAY) · 🔴 3/10 Weak"
+    # owner, 23 Oct: "add the old click to copy CA for pc users" (the box), the bare address above stays for phones
+    assert e["fields"] == [("Contract address", f"```\n{PUMP}\n```")]
     assert e["footer"] == texts.LABEL_POST == "Not financial advice." and e["color"] == 0xE74C3C
     lines = e["description"].split("\n")
     assert lines[:5] == ["MC $47.2K · Liq $17.8K · Age 15 min",
@@ -40,7 +42,7 @@ def test_post_card_is_short():
     assert lines[5:] == ["⚠️ Creator launched 9 coins in 24 h",
                          "⚠️ 3 other coins used this name or ticker in the last hour (copycats)"]
     body = text_of(e)
-    assert PUMP not in body                                   # the address is the message text, not in the card
+    assert PUMP not in e["description"] and PUMP not in e["title"]          # only in its own box
     for gone in ("Why it's here", "buys /", "not proof", "Score breakdown", "Result tracking", "No auto-trading"):
         assert gone not in body, gone
     for kind in ("post", "scan"):                                              # owner: no prices anywhere, MC only

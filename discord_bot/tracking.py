@@ -1,6 +1,8 @@
-"""Result tracking (owner, 16 Oct): every Running-now post is followed for 24 h against its reference price. Replies
-under the post, once each: 2x / 3x / 5x / 10x, a -50% drop, and the 24 h result. /stats adds up every post, losses
-included. Pure functions; Runner.track feeds them prices every 5 minutes."""
+"""Result tracking (owner, 16 Oct): every Running-now post is followed for 24 h against its reference price. Since
+23 Oct (owner: "instead of it spamming ... show the mc change beside the original post") there are no replies: the
+post's own first line shows MC at the post -> now, edited when the MC moved SHOW_MOVE since it was last shown, at
+2x / 3x / 5x / 10x and -50% (recorded once each, for /stats), and with the 24 h result. /stats adds up every post,
+losses included. Pure functions; Runner.track feeds them prices every 5 minutes."""
 import statistics
 
 from discord_bot import texts
@@ -9,35 +11,36 @@ MILESTONES = (2, 3, 5, 10)
 DAY_S = 86400
 TRACK_S = 300
 GRACE_S = 900          # a check later than 24 h + 15 min (PC asleep, bot off) is not the 24 h result
+SHOW_MOVE = 0.10       # edit the post when its MC moved 10% since the line was last written (fewer Discord edits)
 BANDS = ("Strong", "Good", "OK", "Weak", "STRONG", "MIXED", "WEAK", "PARTIAL")   # 1-10 rating from 20 Oct; old 0-100 bands before
 
 
 def check(row, px, now):
-    """One price check for one tracked post -> (updates for the state row, reply texts). A price seen after the 24 h
-    window (bot was off) earns no milestone and is not the result: the last price seen in time is, and the reply says
-    so -- the public record must not claim what the bot didn't see."""
+    """One price check for one tracked post -> (updates for the state row, the post's new MC line or None). A price
+    seen after the 24 h window (bot was off) earns no milestone and is not the result: the last price seen in time is,
+    and the line says so."""
     hit = {h for h in (row.get("hit") or "").split(",") if h}
     ref = row.get("ref_px")
     late = now - row["posted"] > DAY_S + GRACE_S
     ratio = px / ref if px and ref and not late else None
-    updates, replies = {"checked": now}, []
+    updates, line = {"checked": now}, None
     best = row.get("best")
     if ratio is not None:
         best = max(best or 0.0, ratio)
         updates.update(last=ratio, best=best)
-        new = [m for m in MILESTONES if ratio >= m and str(m) not in hit]
-        if new:
-            hit |= {str(m) for m in MILESTONES if ratio >= m}
-            replies.append(texts.milestone_reply(max(new), ref, px, row.get("ref_mc")))
-        if ratio <= 0.5 and "-50" not in hit:
-            hit.add("-50")
-            replies.append(texts.drop_reply(ref, px, row.get("ref_mc")))
+        marks = {str(m) for m in MILESTONES if ratio >= m} | ({"-50"} if ratio <= 0.5 else set())
+        new = marks - hit
+        hit |= marks
         updates["hit"] = ",".join(sorted(hit))
+        shown = row.get("shown")
+        if new or not shown or abs(ratio / shown - 1) >= SHOW_MOVE:
+            line = texts.mc_now(row.get("ref_mc"), ratio, best)
+            updates["shown"] = ratio
     if now - row["posted"] >= DAY_S:
         last = ratio if ratio is not None else row.get("last")
         updates.update(done=1, final=last, late=int(late))
-        replies.append(texts.day_reply(last, best, fresh=ratio is not None, late=late))
-    return updates, replies
+        line = texts.mc_day(row.get("ref_mc"), last, best, fresh=ratio is not None, late=late)
+    return updates, line
 
 
 def _block(rows):

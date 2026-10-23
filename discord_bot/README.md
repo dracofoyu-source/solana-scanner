@@ -69,8 +69,10 @@ at its next start to everyone who clicked meanwhile.
 - Unbacked prices: a coin still on the launch curve whose 1 h volume is under 20% of its market cap is NOT posted
   (log "skipped MINT: price not backed by trading (1h vol $X vs MC $Y)", not looked at again for a day;
   `UNBACKED_SKIP` in core.py). A #coin-scan reply for such a coin gets "Price barely traded" and at most a Weak rating.
-- The bot follows each of its posts for 24 h and replies under it at 2x / 3x / 5x / 10x, at -50%, and with the 24 h
-  result (prices checked every 5 minutes).
+- The bot follows each of its posts for 24 h (market cap checked every 5 minutes) and shows the change ON the post, no
+  replies (owner, 23 Oct): the card's first line becomes "MC $33.0K → $16.5K (-50%) · Liq ... · Age ...", edited when
+  the MC moved 10% since it was last written, at 2x / 3x / 5x / 10x and -50% ("best 2.4x" once it reached 2x), and a
+  last time at 24 h ("at 24 h"). At most 20 edits a round (Discord's edit limit); the rest wait for their next check.
 - `/stats` (anyone, private answer): the whole record for the last 7 days, all time and per score band, losses
   included. If the log says it "couldn't add the /stats command": in the developer page, OAuth2 -> URL Generator, tick
   **bot** and **applications.commands**, open the link and authorize the bot in your server again (nothing is lost).
@@ -106,7 +108,7 @@ In PowerShell, in the `solana-scanner` folder:
   `#bot-test`, and removes coin addresses ONLY in `#bot-test-guard`. Your real channels are not touched.
   - To see the guard work, post a coin address in `#bot-test-guard` from a SECOND Discord account that is not an
     admin or mod (let it see that channel). The server owner and the exempt roles are never removed.
-  - On your phone, check that the coin address in a post can be copied (the bare address alone is the message text above each card and each #coin-scan reply: long-press, Copy Text).
+  - On your phone, check that the coin address in a post can be copied (the bare address alone is the message text above each card and each #coin-scan reply: long-press, Copy Text). On a computer, the "Contract address" box inside the card (back in the post card since 23 Oct) is the one to click / select.
 - When the dry run looks right: `powershell -ExecutionPolicy Bypass -File stop_discord.ps1`, then
   `powershell -ExecutionPolicy Bypass -File start_discord.ps1` (live).
 - Logs: `data\discord\bot.out` (a status line every 10 minutes) and `data\discord\bot.err`.
