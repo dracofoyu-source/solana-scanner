@@ -102,6 +102,43 @@ prediction PASSES, it picks which callouts to buy and where to sell.
 
 ---
 
+## PART 2 paper plan (DRAFT 23 Oct; Part 1 failed, owner chose "Plan Part 2 paper")
+Nothing is built until the owner approves the exit rules and the money rules below.
+
+**What it does (plain words)**
+- One small new program on the server, its own service. **Starting it needs the owner's OK.** It reads the bot's list
+  of posts (read-only). It needs no bot change and no bot restart, and customers see nothing.
+- **Buying:** within ~5 seconds of each new callout, it asks Jupiter "how many coins would 0.05 SOL (~$10) buy right
+  now?". That real quote (pool fee and price impact included) is the pretend buy. No DexScreener prices.
+- **Selling:** about once a minute it asks Jupiter "how much SOL would selling them all give?". When an exit rule
+  triggers, a fresh quote a few seconds later is the pretend sale, like a real bot's delay.
+- **Every callout is bought** (Part 1 failed, so there's no prediction to pick with).
+- **Costs counted:** Jupiter's quote (pool fee + price impact: 1-2% on a $10 buy in today's 3 checks), the Solana
+  network fee, and a small priority fee per transaction.
+- **Rate limit:** Jupiter's free quote service allows ~5 requests every few seconds. The program shares that budget
+  and checks the oldest open trades first.
+- **Check (fixed in advance):** every ~50th trade is re-priced by the practice-trader's pump.fun engine from the
+  coin's own trades.
+
+**Exit rules (to be locked before the first pretend buy)**
+- **Rule A (main): stop at -30%.** Once it has been up +50%, sell when it falls 30% from its best. Sell whatever is
+  still open at 4 hours. This was the least-bad habit in the 19 Oct sell study (`research\SELL-HABITS.md`).
+- Possible side rules on the same buys (owner to choose):
+  - B "quick +50%": sell everything at +50%, stop -30%, max 60 minutes.
+  - C "5-minute exit": sell after 5 minutes whatever happens.
+
+**Money rules (owner to approve)**
+- **Pretend start: $1,000**, so $10 = 1% per trade, like the strategy validation's sizing. The -10% line is $900.
+- **Balance** = cash + open trades valued at real sell quotes. It is checked after every price check.
+- **Fail = the balance is ever below $900:** the program stops and I tell you.
+- **Pass = 300+ closed trades (~2-3 days), never below $900, AND ending above $1,000.**
+- **Real money only after a pass AND the owner's yes in chat** (a new Solana wallet, small size, daily loss limit, off
+  switch; the server refuses Live today, so that is its own decision).
+
+**Honest odds for Part 2.** The 19 Oct sell study bought "hot" coins like these with no prediction. **Every exit rule
+lost money**; the best lost ~3.5% a trade. At $10 x ~150 callouts a day that is ~-$50 a day, so the $900 line could
+break in about 2 days. The paper run is how we find out for sure, at no cost.
+
 ## Honest odds
 Everything tried in the last week has failed to make money: the 19 Oct lab run, practice P1/P2, the 23 YouTube rules,
 and the strategy validation. The 1-10 rating barely separates posts. My guess: the prediction beats the average **a
