@@ -11,7 +11,7 @@ the alert book. Nothing here trades.
 """
 from tracker.config import GRADE5M_AGE_H, GRADE_GIVE_UP_H, HORIZON_H
 from tracker.dataset import _files
-from tracker.grader import _fetch, grade, price_lists_disagree, truncated
+from tracker.grader import _fetch, grade, non_runner, nonstandard_curve, price_lists_disagree, truncated
 from tracker.live_context import _day, _next_day
 
 GRADE_AFTER_S = GRADE5M_AGE_H * 3600 + 600         # the tracker's own 5-minute candles are fetched at 25.5 h
@@ -47,23 +47,28 @@ def days_between(created, now, cap=MAX_DAYS):
     return set(out)
 
 
-def grade_alert(alert, c1m, c5m):
+def grade_alert(alert, c1m, c5m, migrated=None):
     """The alert's grade fields from candles (5-minute fetched after the 24 h horizon), or None if they can't grade it.
-    Measured from the alert's real time: moment = its age in minutes."""
+    Measured from the alert's real time: moment = its age in minutes. A non-standard curve (grader.nonstandard_curve,
+    migrated = the coin's migration time) is never a runner, as in the tracker's own grades."""
     age_min = (alert["alert_ts"] - alert["created"]) / 60
     usable = [rows for fetched, rows in c5m if fetched >= alert["alert_ts"] + HORIZON_H * 3600]
     if not usable:
         return None
     five = usable[0]
     one = c1m or []
-    if truncated(alert["created"], one, five) or price_lists_disagree(one, five):
+    incomplete = truncated(alert["created"], one, five) or price_lists_disagree(one, five)
+    odd = nonstandard_curve(alert["created"], migrated, one, [] if incomplete else five)
+    if incomplete and not odd:
         return {"grade_note": "history incomplete"}
     g = grade(age_min, alert["created"], one, five)
     if g is None:
         return {"grade_note": "not alertable"}            # no trade at all by the alert time
+    if odd:
+        g = non_runner(g)
     return {"entry_sol": g["entry"], "peak_x": g["peak"] / g["entry"], "runner": g["runner"],
             "mins_to_10x": g["mins_to_10x"], "p24_x": g["p24"], "dip": g["dip"], "coarse": g["coarse"],
-            "grade_note": None}
+            "grade_note": "non-standard curve" if odd else None}
 
 
 class AlertGrader:
@@ -134,7 +139,7 @@ class AlertGrader:
                     c5m.append((now, [tuple(c) for c in rows]))
         done = 0
         for a in alerts:
-            g = grade_alert(a, c1m, c5m)
+            g = grade_alert(a, c1m, c5m, coin.get("migrated") if coin else None)
             if g is None:
                 if not self._can_give_up(mint, coin, created, now):
                     continue

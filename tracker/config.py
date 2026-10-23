@@ -48,6 +48,18 @@ MOMENTS_MIN = [2, 5, 10, 15, 30, 60]
 RUNNER_MULT = 10
 RUNNER_WICK_MAX = 3               # a candle's top counts at most 3x its own open/close (owner, 20 Oct: 10x must be held)
 PRICE_LISTS_MAX_DIFF = 2          # 5-min vs 1-min candles of the same minutes further apart than this: unknown history
+# Non-standard curves (owner chose to fix it, 22 Oct): a standard pump.fun curve starts at 30 virtual SOL x 1.073e9
+# virtual tokens and can't trade below that launch price before graduation (tokens only come out of the curve), nor
+# below ~0.6x it after (PumpSwap pool of ~85 SOL + ~206M tokens). Seen 15-20 Oct: ~17% of graded coins close far lower;
+# their "10x" starts at a median 0.02x launch on a pool of ~1 SOL, not a run (see grader.nonstandard_curve).
+LAUNCH_PRICE = 30 / 1.073e9       # SOL per token on a standard curve at launch (27.96 SOL market cap at 1e9 supply)
+NONSTD_PRE_X = 0.9                # before graduation: a close below 0.9x launch can't happen on a standard curve
+NONSTD_ANY_X = 0.5                # under the post-graduation floor (~0.6x launch): can't happen at any time
+NONSTD_MIN_CANDLES = 2            # two separate closes, so one stray print can't decide (as the held 10x needs two)
+NONSTD_GRAD_X = 12                # a standard curve graduates at ~14.7x launch: from the first candle that opens or
+                                  # closes at 12x it may have graduated (coins.migrated is missing or late for some)
+NONSTD_GRAD_HIGH_X = 14           # ... or that trades at 14x at all: snipers often sell in the graduation candle itself,
+                                  # so it can open and close lower (seen: 73 of 883 normal graduations)
 HORIZON_H = 24
 
 FLUSH_S = 20

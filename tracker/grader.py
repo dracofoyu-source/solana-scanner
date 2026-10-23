@@ -8,7 +8,9 @@ import math
 import random
 import time
 
-from tracker.config import (GRADE1M_AGE_H, GRADE5M_AGE_H, GRADE_GIVE_UP_H, GRADE_RETRY_S, HORIZON_H, MOMENTS_MIN,
+from tracker.config import (GRADE1M_AGE_H, GRADE5M_AGE_H, GRADE_GIVE_UP_H, GRADE_RETRY_S, HORIZON_H, LAUNCH_PRICE,
+                            MOMENTS_MIN, NONSTD_ANY_X, NONSTD_GRAD_HIGH_X, NONSTD_GRAD_X, NONSTD_MIN_CANDLES,
+                            NONSTD_PRE_X,
                             PRICE_LISTS_MAX_DIFF, PUMP_CANDLES, RUNNER_MULT, RUNNER_WICK_MAX)
 
 AUDIT_MAX_AGE_H = 72
@@ -119,13 +121,21 @@ def grade1m_job(store, http, mint):
     _finish(store, mint, "grade1m", 2)
 
 
-def _write_grades(store, coin, c1m, c5m, audit):
+def _write_grades(store, coin, c1m, c5m, audit, odd=None):
+    if odd is None:
+        odd = nonstandard_curve(coin["created"], coin.get("migrated"), c1m, c5m)
+    every = True
     for m in MOMENTS_MIN:
         g = grade(m, coin["created"], c1m, c5m)
+        every = every and bool(g)
         if g:
+            if odd:
+                g = non_runner(g)
             store.put_grade(coin["mint"], m, {**g, "graduated": int(bool(coin.get("migrated"))),
                                               "instant": coin.get("instant") or 0, "audit": audit})
-    store.update_coin(coin["mint"], graded=1)
+    # 3 = non-standard curve: graded, never a runner. One that hadn't traded by some moment stays 1, because the lab
+    # (dataset.label_for, frozen) reads only graded=1 as "not alertable" at a moment without a grade
+    store.update_coin(coin["mint"], graded=3 if odd and every else 1)
 
 
 def truncated(created, c1m, c5m):
@@ -159,6 +169,34 @@ def price_lists_disagree(c1m, c5m):
     return False
 
 
+def nonstandard_curve(created, migrated, c1m, c5m, horizon_s=HORIZON_H * 3600):
+    """Owner's goal: a runner is a coin that really ran. A standard pump.fun curve can't trade below its launch price
+    before graduation, nor below ~0.6x it after; ~17% of graded coins close far lower (seen 15-20 Oct: one wallet,
+    BwWK17..., makes ~2/3 of their trades, SOL in ~= SOL out; their "10x" starts at a median 0.02x launch, pool ~1 SOL).
+    Flagged: NONSTD_MIN_CANDLES closes below NONSTD_PRE_X x launch before graduation, or below NONSTD_ANY_X x launch at
+    any time, in the candles the grades read. Closes only: a low is one trade's wick. Graduation = migrated or the first
+    candle opening or closing at NONSTD_GRAD_X x launch (or trading at NONSTD_GRAD_HIGH_X), whichever is first:
+    migrated is missing or late for some coins that really ran and later sat at 0.6-0.9x in their pool. Checked on the
+    coins' own trades: 0 of 8,195 normal coins flagged."""
+    end = created + 60 * max(MOMENTS_MIN) + horizon_s
+    c1m_end = c1m[-1][0] + 60 if c1m else None
+    candles = sorted([(*c[:5], 60) for c in c1m if c[0] <= end] +
+                     [(*c[:5], 300) for c in c5m if c[0] <= end and (c1m_end is None or c[0] + 300 > c1m_end)])
+    grad = min([migrated or math.inf] + [c[0] for c in candles if max(c[1], c[4]) >= NONSTD_GRAD_X * LAUNCH_PRICE
+                                         or c[2] >= NONSTD_GRAD_HIGH_X * LAUNCH_PRICE])
+    # the 5-minute candle that straddles the end of the 1-minute list repeats its last close: not a second close
+    closes = [c for c in candles if c[5] == 60 or c1m_end is None or c[0] >= c1m_end]
+    pre = sum(1 for c in closes if c[0] + c[5] <= grad and c[4] < NONSTD_PRE_X * LAUNCH_PRICE)
+    deep = sum(1 for c in closes if c[4] < NONSTD_ANY_X * LAUNCH_PRICE)
+    return pre >= NONSTD_MIN_CANDLES or deep >= NONSTD_MIN_CANDLES
+
+
+def non_runner(g):
+    """A non-standard coin's grade: never a runner, and its 24 h price counts at most break-even (a price printed in a
+    ~1 SOL pool is no price $50 could be sold at). Entry, peak and dip stay as printed, for audit."""
+    return {**g, "runner": 0, "mins_to_10x": None, "p24": min(g["p24"], 1.0)}
+
+
 def grade5m_job(store, http, mint):
     c = store.coin(mint)
     if c is None or not is_candidate(c):
@@ -175,10 +213,12 @@ def grade5m_job(store, http, mint):
             store.drop_candles1m(mint)
         return
     c1m = store.get_candles1m(mint) or []
-    if truncated(c["created"], c1m, c5m) or price_lists_disagree(c1m, c5m):
+    incomplete = truncated(c["created"], c1m, c5m) or price_lists_disagree(c1m, c5m)
+    odd = nonstandard_curve(c["created"], c.get("migrated"), c1m, [] if incomplete else c5m)   # untrusted 5m: not used
+    if incomplete and not odd:
         store.update_coin(mint, graded=2)              # 2 = history incomplete: unknown, NOT "did not run"
-    else:
-        _write_grades(store, c, c1m, c5m, audit=0)
+    else:                                              # non-standard goes first: its 1-minute prices already rule out
+        _write_grades(store, c, c1m, c5m, audit=0, odd=odd)   # a run (15-20 Oct: all 94 "incomplete" coins were such)
     store.drop_candles1m(mint)
     _finish(store, mint, "grade5m", 2)
 

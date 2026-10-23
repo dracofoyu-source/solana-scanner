@@ -4,7 +4,7 @@ from tests._t import run
 from tracker.alert_grader import (GIVE_UP_S, GRADE_AFTER_S, MAX_OWN_TRIES, AlertGrader, candles_of, days_between,
                                   grade_alert)
 from tracker.alerts import AlertBook
-from tracker.config import GRADE5M_AGE_H, HORIZON_H
+from tracker.config import GRADE5M_AGE_H, HORIZON_H, LAUNCH_PRICE
 from tracker.grader import grade
 from tracker.live_context import _day
 from tracker.store import Store
@@ -187,6 +187,42 @@ def test_grade_alert_needs_candles_past_the_horizon():
     assert grade_alert(a, None, early) is None
     late = [(T + 125 + HORIZON_H * 3600, five_min(T, [1.0] * 300))]
     assert grade_alert(a, None, late)["runner"] == 0
+
+
+def test_non_standard_curve_is_never_a_runner():
+    # seen 15-20 Oct: ~17% of coins close far below a standard curve's launch price; their "10x" is no run
+    a = {"alert_ts": T + 125, "created": T}
+    five = five_min(T, [x * LAUNCH_PRICE for x in [0.02, 0.02, 0.4, 0.4] + [0.3] * 300])
+    g = grade_alert(a, None, [(T + 26 * 3600, five)])
+    assert g["runner"] == 0 and g["mins_to_10x"] is None and g["p24_x"] <= 1.0 and g["grade_note"] == "non-standard curve"
+    assert grade((a["alert_ts"] - T) / 60, T, [], five)["runner"] == 1     # the runner rule alone would count it
+    std = five_min(T, [x * LAUNCH_PRICE for x in [1.0, 1.0, 12.0, 12.0] + [2.0] * 300])
+    g = grade_alert(a, None, [(T + 26 * 3600, std)])
+    assert g["runner"] == 1 and g["grade_note"] is None
+    pool = [(T + 26 * 3600, five_min(T, [x * LAUNCH_PRICE for x in [1.0, 1.0, 11.0, 11.0] + [0.7] * 300]))]
+    assert grade_alert(a, None, pool, migrated=T + 700)["grade_note"] is None   # in its pool, above the floor
+    assert grade_alert(a, None, pool)["grade_note"] == "non-standard curve"     # no migration time: below launch
+
+
+def test_the_coins_migration_time_reaches_the_check():
+    d, store, book = setup(with_candles=False)
+    store.update_coin("COIN1", migrated=T + 700)
+    five = five_min(T, [x * LAUNCH_PRICE for x in [1.0, 1.0, 11.0, 11.0] + [0.7] * 300])
+    store.append("candles", {"mint": "COIN1", "interval": "5m", "fetched": T + 25.5 * 3600, "candles": five},
+                 T + 25.5 * 3600)
+    store.flush()
+    assert AlertGrader(book, store, d, log=lambda m: None).grade_due(T + GRADE_AFTER_S + 1) == 1
+    a = book.recent()[0]
+    assert a["grade_note"] is None and a["runner"] == 1
+
+
+def test_untrusted_5m_list_cant_flag_but_the_1m_list_can():
+    a = {"alert_ts": T + 125, "created": T}
+    late = [(T + 26 * 3600, five_min(T, [0.01 * LAUNCH_PRICE] * 300))]
+    fine = [(T + 60 * i, 2 * LAUNCH_PRICE, 2 * LAUNCH_PRICE, 2 * LAUNCH_PRICE, 2 * LAUNCH_PRICE) for i in range(900)]
+    assert grade_alert(a, fine, late)["grade_note"] == "history incomplete"
+    low = [(T + 60 * i, *[0.02 * LAUNCH_PRICE] * 4) for i in range(900)]
+    assert grade_alert(a, low, [(T + 26 * 3600, five_min(T, [2 * LAUNCH_PRICE] * 300))])["grade_note"] ==         "non-standard curve"
 
 
 if __name__ == "__main__": run(globals())

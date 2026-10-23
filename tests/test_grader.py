@@ -2,8 +2,9 @@ import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().par
 import random
 import tempfile
 from tests._t import run
-from tracker.grader import (audit_job, audit_mints, grade, grade1m_job, grade5m_job, is_candidate, parse_candles,
-                            price_lists_disagree)
+from tracker.config import LAUNCH_PRICE
+from tracker.grader import (audit_job, audit_mints, grade, grade1m_job, grade5m_job, is_candidate, nonstandard_curve,
+                            parse_candles, price_lists_disagree)
 from tracker.store import Store
 
 
@@ -251,6 +252,114 @@ def test_grade5m_price_lists_disagree_marks_incomplete():
     assert s.coin("m")["graded"] == 2               # unknown, NOT "did not run" and NOT a 86x runner
     assert s.db.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0
     assert s.get_candles1m("m") is None
+    s.close()
+
+
+def lp(ts_list, x):
+    """Candles at x times a standard curve's launch price."""
+    return flat(ts_list, x * LAUNCH_PRICE)
+
+
+def test_nonstandard_curve():
+    # seen 15-20 Oct: ~17% of graded coins close far below the price a standard curve can reach (one wallet, a ~1 SOL
+    # pool); their "10x" is no run
+    std = lp(range(0, 3601, 60), 1.0) + lp(range(3600, 7201, 60), 3.0)
+    assert not nonstandard_curve(0, None, std, [])
+    stray = [list(c) for c in std]
+    stray[5][4] = 0.3 * LAUNCH_PRICE                          # one close only: one bad print can't decide
+    assert not nonstandard_curve(0, None, stray, [])
+    assert nonstandard_curve(0, None, lp(range(0, 121, 60), 1.0) + lp(range(180, 3601, 60), 0.3), [])
+    low = lp(range(0, 121, 60), 1.0) + lp(range(180, 3601, 60), 0.8)
+    assert nonstandard_curve(0, None, low, [])                # below launch before graduation
+    assert not nonstandard_curve(0, 150.0, low, [])           # in its pool after migrating: still above the floor
+    ran = lp(range(0, 601, 60), 1.0) + lp(range(660, 1201, 60), 14.0) + lp(range(1260, 3601, 60), 0.7)
+    assert not nonstandard_curve(0, None, ran, [])            # graduated (14x) with migrated missing, then 0.7x
+    dumped = lp(range(0, 601, 60), 1.0) + lp(range(660, 1201, 60), 14.0) + lp(range(1260, 3601, 60), 0.4)
+    assert nonstandard_curve(0, None, dumped, [])             # below the floor even after graduating
+    wicks = [[t, LAUNCH_PRICE, LAUNCH_PRICE, 0.1 * LAUNCH_PRICE, LAUNCH_PRICE] for t in range(0, 3601, 60)]
+    assert not nonstandard_curve(0, None, wicks, [])          # closes only: a low is one trade
+    assert not nonstandard_curve(0, None, std, lp(range(91800, 94801, 300), 0.3))   # after the grades' window
+    assert nonstandard_curve(0, None, [], lp(range(0, 86401, 300), 0.3))                          # 5-minute only
+    two = [list(c) for c in std]
+    two[5][4] = two[9][4] = 0.3 * LAUNCH_PRICE
+    assert nonstandard_curve(0, None, two, [])                # exactly two closes are enough
+    day = lp(range(0, 54001, 60), 2.0)                        # 1-minute candles to hour 15, then the 5-minute tail
+    assert nonstandard_curve(0, None, day, lp(range(0, 54001, 300), 2.0) + lp(range(54300, 86401, 300), 0.3))
+    assert not nonstandard_curve(0, None, day, lp(range(0, 54001, 300), 0.3) + lp(range(54300, 86401, 300), 2.0))
+    last = [list(c) for c in day]
+    last[-1][4] = 0.3 * LAUNCH_PRICE                          # one stray last close, repeated by the 5-minute candle
+    tail = lp(range(0, 53701, 300), 2.0) + [[54000, 2.0 * LAUNCH_PRICE, 2.0 * LAUNCH_PRICE, 0.3 * LAUNCH_PRICE,
+                                             0.3 * LAUNCH_PRICE]]       # 54000-54300 straddles the 1-minute end
+    assert not nonstandard_curve(0, None, last, tail)
+    sold = lp(range(0, 481, 60), 5.0) + [[540, 10 * LAUNCH_PRICE, 14.7 * LAUNCH_PRICE, 8 * LAUNCH_PRICE,
+                                          9 * LAUNCH_PRICE]] + lp(range(600, 3601, 60), 0.8)
+    assert not nonstandard_curve(0, None, sold, [])           # graduation candle sold into (opens 10x, closes 9x)
+    five = lp([0], 1.0) + lp(range(300, 3601, 300), 0.8)
+    assert not nonstandard_curve(0, 750.0, [], five)          # a candle still open at migration isn't "before" it
+    assert nonstandard_curve(0, None, [], five)
+
+
+def test_grade5m_nonstandard_is_graded_never_a_runner():
+    d, s = mk_at(25.6 * 3600, trades_saved=1)
+    c1m = lp(range(0, 121, 60), 1.0) + lp(range(180, 3601, 60), 0.02)
+    c1m[10:12] = [[600, 0.02 * LAUNCH_PRICE, 0.5 * LAUNCH_PRICE, 0.02 * LAUNCH_PRICE, 0.4 * LAUNCH_PRICE],
+                  [660, 0.4 * LAUNCH_PRICE, 0.5 * LAUNCH_PRICE, 0.3 * LAUNCH_PRICE, 0.4 * LAUNCH_PRICE]]
+    s.put_candles1m("m", c1m)                                 # a "20x" from 0.02x launch, held on two candles
+    rows = lp(range(0, 86401, 300), 0.3)
+
+    class Http:
+        def get_json(self, url, params=None, timeout=20):
+            return 200, [{"timestamp": r[0] * 1000, "open": r[1], "high": r[2], "low": r[3], "close": r[4]}
+                         for r in rows]
+    assert grade(5, 0.0, c1m, rows)["runner"] == 1            # what the runner rule alone says
+    grade5m_job(s, Http(), "m")
+    assert s.coin("m")["graded"] == 3                         # 3 = non-standard curve: graded, never a runner
+    got = s.db.execute("SELECT runner, mins_to_10x, p24 FROM grades WHERE moment=5").fetchone()
+    assert tuple(got) == (0, None, 1.0)                       # its 24 h price counts at most break-even
+    assert s.db.execute("SELECT COUNT(*) FROM grades WHERE runner=1").fetchone()[0] == 0
+    s.close()
+
+
+def five_http(rows):
+    class Http:
+        def get_json(self, url, params=None, timeout=20):
+            return 200, [{"timestamp": r[0] * 1000, "open": r[1], "high": r[2], "low": r[3], "close": r[4]}
+                         for r in rows]
+    return Http()
+
+
+def test_grade5m_nonstandard_uses_the_coins_migration_time():
+    # a real run to 11x (never a 12x candle), then its pool at 0.7x: normal once migrated, so still a runner
+    c1m = lp(range(0, 241, 60), 1.0) + lp(range(300, 1141, 60), 11.0) + lp(range(1200, 3601, 60), 0.7)
+    rows = lp([0], 1.0) + lp(range(300, 901, 300), 11.0) + lp(range(1200, 86401, 300), 0.7)
+    for migrated, want in ((1200.0, 1), (None, 3)):
+        d, s = mk_at(25.6 * 3600, trades_saved=1, migrated=migrated)
+        s.put_candles1m("m", c1m)
+        grade5m_job(s, five_http(rows), "m")
+        assert s.coin("m")["graded"] == want
+        assert s.db.execute("SELECT MAX(runner) FROM grades").fetchone()[0] == (want == 1)
+        s.close()
+
+
+def test_grade5m_nonstandard_not_alertable_at_every_moment_stays_1():
+    # the lab reads only graded=1 as "not alertable" at a moment without a grade (dataset.label_for)
+    d, s = mk_at(25.6 * 3600, trades_saved=1)
+    c1m = lp(range(420, 3601, 60), 0.02)                      # first trade after the 5-minute moment
+    s.put_candles1m("m", c1m)
+    grade5m_job(s, five_http(lp(range(300, 86401, 300), 0.02)), "m")
+    assert s.coin("m")["graded"] == 1
+    assert [r[0] for r in s.db.execute("SELECT moment FROM grades ORDER BY moment")] == [10, 15, 30, 60]
+    assert tuple(s.db.execute("SELECT MAX(runner), MAX(p24) <= 1.0 FROM grades").fetchone()) == (0, 1)
+    s.close()
+
+
+def test_grade5m_untrusted_5m_list_cant_flag():
+    # the 5-minute list at a whole other (lower) level: unknown, as before -- only the 1-minute list may decide
+    d, s = mk_at(25.6 * 3600, trades_saved=1)
+    s.put_candles1m("m", lp(range(0, 3601, 60), 2.0))
+    grade5m_job(s, five_http(lp(range(0, 86401, 300), 0.01)), "m")
+    assert s.coin("m")["graded"] == 2
+    assert s.db.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0
     s.close()
 
 
