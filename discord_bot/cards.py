@@ -4,9 +4,11 @@ from discord_bot import texts
 from discord_bot.score import _f, buy_impact, market_numbers, rating, risk_flags, score
 
 
-def build(kind, mint, d, safety, safety_status, facts, now, notes=(), tracker=None, bundle=None, bundle_status=None):
+def build(kind, mint, d, safety, safety_status, facts, now, notes=(), tracker=None, bundle=None, bundle_status=None,
+          tuned=None):
     """-> (embed, meta). meta is what result tracking needs: reference price + MC, score and band.
-    bundle_status None: no launch-bundle check was made (no line on the card)."""
+    bundle_status None: no launch-bundle check was made (no line on the card). tuned: the self-tuner's settings
+    (tuner.load()); None: the rating's built-in cut points."""
     if d and not _f(d.get("liq")) and safety and _f(safety.get("liq_usd")):
         d = dict(d, liq=safety["liq_usd"])                  # DexScreener often lacks it for launch-style pools
     sc = score(d or {}, safety)
@@ -21,8 +23,9 @@ def build(kind, mint, d, safety, safety_status, facts, now, notes=(), tracker=No
          "impact": buy_impact(d, 100, (safety or {}).get("pool_quote_usd")) if d else None,
          "facts": facts, "tracker": tracker, "age_min": age_min, "now": now, "notes": list(notes),
          "bundle": bundle, "bundle_status": bundle_status,
-         "rating": rating(d, safety, age_min) if d else None}
+         "rating": rating(d, safety, age_min, good=(tuned or {}).get("good"), weak=(tuned or {}).get("weak"))
+         if d else None}
     rt = c["rating"]                                        # /stats groups posts by this key ("good"/"ok"/"weak", 24 Oct on)
     meta = {"ref_px": _f((d or {}).get("px")), "ref_mc": c["n"]["mc"], "score": None,
-            "band": rt["key"] if rt else "PARTIAL"}
+            "band": rt["key"] if rt else "PARTIAL", "vol_mc": rt["vol_mc"] if rt else None}
     return texts.coin_card(kind, mint, c), meta

@@ -147,7 +147,8 @@ def with_mc_line(desc, line):
 
 STATS_DESC = ("Every post counts, losses included. Shares are of posts whose 24 h is over. Market caps are checked every "
               "5 minutes, so short spikes between checks are missed.")
-BAND_NAMES = {"good": "Good (1h vol <= 0.70x MC, 24 Oct on)", "ok": "OK (24 Oct on)", "weak": "Weak (1h vol >= 1.60x MC, 24 Oct on)",
+BAND_NAMES = {"good": "Good (calm 1h volume vs MC, 24 Oct on)", "ok": "OK (24 Oct on)",
+              "weak": "Weak (frantic 1h volume vs MC, 24 Oct on)",       # cut points: self-tuned within limits
               "Strong": "rating 10 Strong (1-10, 20-24 Oct)", "Good": "rating 8-9 Good (1-10, 20-24 Oct)",
               "OK": "rating 4-7 OK (1-10, 20-24 Oct)", "Weak": "rating 1-3 Weak (1-10, 20-24 Oct)",
               "STRONG": "STRONG (75+, old score before 20 Oct)", "MIXED": "MIXED (50-74, old score)",

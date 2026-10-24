@@ -576,7 +576,7 @@ def main(test_mode=False):
         state, trackerdb = State(DATA / "state.db"), TrackerDB()
         runner = Runner(config, state, TrackerClient(), DexClient(), test_mode=test_mode,
                         safety=SafetyClient(), trackerdb=trackerdb, prices=PriceClient(),
-                        bundles=BundleClient(trackerdb, state))
+                        bundles=BundleClient(trackerdb, state), tuned_path=DATA / "tuned.json")
     except ValueError as e:
         raise ConfigError(str(e)) from None
     pid = DATA / "bot.pid"

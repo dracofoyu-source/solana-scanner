@@ -3,7 +3,7 @@ app.py only turns these decisions into Discord calls, so everything here is test
 
 Channels are known by id once app.py has found them by name at start (configure()), so renaming a channel later
 can't confuse the guard; until then -- or if #coin-scan can't be found -- the bot neither scans nor removes anything."""
-from discord_bot import cards, texts, tracking
+from discord_bot import cards, texts, tracking, tuner
 from discord_bot.handlers import Rules, decide, honeypot_hit
 from discord_bot.limits import PerKeyLimit, TtlCache
 from discord_bot.running import RunningQueue
@@ -15,6 +15,8 @@ SCANS_PER_MIN, SCAN_CACHE_S = 5, 60
 # Callouts are pickier than the extension's Running-now list (owner, 18 Oct: "it's giving coins which have already
 # surged then dropped"). Of 385 past posts with full price data, those under $25K went -50% before +50% about half the
 # time; from $25K it was about 1 in 3, in both halves of the record. Not posted while the price is falling hard right now.
+# Since the self-tuner (owner, 23 Oct: "Self-tune, with limits") this is the default: data/discord/tuned.json may move it
+# within $20K-$40K (tuner.py), read every round.
 CALL_MIN_MC = 25_000
 CALL_MIN_CHG_M5 = -10
 # Launch bundles (owner, 19 Oct: "some coins have VERY high bundle rate"). The 19 Oct evidence for skipping them was
@@ -57,12 +59,14 @@ def _f(x):
 
 class Runner:
     def __init__(self, config, state, tracker, dex, test_mode=False, safety=None, trackerdb=None, prices=None,
-                 bundles=None):
+                 bundles=None, tuned_path=None):
         if test_mode and not (config.test_channel and config.test_guard_channel):
             raise ValueError("test mode needs test_channel and test_guard_channel in discord_bot/config.json")
         self.config, self.state, self.tracker, self.dex, self.test_mode = config, state, tracker, dex, test_mode
         self.safety, self.trackerdb, self.prices = safety, trackerdb, prices     # None in tests that don't need them
         self.bundles = bundles                          # launch-bundle client; None: no bundle check or card line
+        self.tuned_path = tuned_path                    # the self-tuner's settings file; None: the built-in values
+        self.tuned = dict(tuner.DEFAULTS, min_mc=float(CALL_MIN_MC))
         self.bundle_tries = {}                          # mint -> rounds its launch couldn't be measured
         self.queue = RunningQueue(state)
         self.cache = TtlCache(SCAN_CACHE_S)
@@ -93,11 +97,14 @@ class Runner:
         or [("skip", None, None, mint, {"log": line})] for a coin left out for heavy launch bundles.
         The tracker's list says which coins to consider; each coin's numbers are re-checked live right before it is
         posted, and a coin that no longer qualifies is dropped (never post stale numbers)."""
+        if self.tuned_path is not None:
+            self.tuned = tuner.load(self.tuned_path)    # never raises: a bad file means the defaults
+        floor = self.tuned["min_mc"]
         coins = self.tracker.running()
         self.tracker_up = coins is not None
         if coins is None or not self.post_channel:
             return []
-        self.queue.offer([c for c in coins if (_f(c.get("mc")) or 0) >= CALL_MIN_MC], now)
+        self.queue.offer([c for c in coins if (_f(c.get("mc")) or 0) >= floor], now)
         c = self.queue.next_due(now)
         if c is None:
             return []
@@ -111,7 +118,7 @@ class Runner:
         mc = _f(fresh.get("mc")) or _f(fresh.get("fdv"))
         vol = _f((fresh.get("vol") or {}).get("h1"))
         m5 = _f((fresh.get("chg") or {}).get("m5"))
-        if chg is None or chg < RUN_MIN_RISE_PCT or (mc or 0) < max(RUN_MIN_MC, CALL_MIN_MC) \
+        if chg is None or chg < RUN_MIN_RISE_PCT or (mc or 0) < max(RUN_MIN_MC, floor) \
                 or (vol or 0) < RUN_MIN_VOL_H1 or (m5 is not None and m5 <= CALL_MIN_CHG_M5):
             self.queue.drop(c["mint"])                  # no longer running: not posted (it may come back later)
             return []
@@ -166,7 +173,7 @@ class Runner:
             out.append(("watch", None, None, c["mint"], {"log": "would skip " + line}))   # watch only: still posted
         facts = self.trackerdb.facts(c["mint"], now) if self.trackerdb else None
         embed, meta = cards.build("post", c["mint"], d, safety, status, facts, now, bundle=bundle,
-                                  bundle_status=b_status)
+                                  bundle_status=b_status, tuned=self.tuned)
         return [("post", self.post_channel, embed, c["mint"], meta)] + out   # the post first, then its log lines
 
     def accepted(self, mint, now, channel=None, message_id=None, meta=None):
@@ -176,6 +183,11 @@ class Runner:
         if message_id and meta and meta.get("ref_px"):
             self.state.add_tracked(str(message_id), mint, str(channel), now, meta["ref_px"], meta.get("ref_mc"),
                                    meta.get("score"), meta.get("band"))
+            if meta.get("vol_mc") is not None:      # what the self-tuner judges the Good / Weak cut points on
+                try:
+                    self.state.put(f"volmc:{message_id}", repr(round(meta["vol_mc"], 6)))
+                except Exception:
+                    pass                            # tracking still works; the tuner falls back to a snapshot
 
     def record(self):
         """/stats rows: only the posts in the channel the bot posts in now (dry-run posts stay out of the live record)."""
@@ -236,7 +248,7 @@ class Runner:
     def _scan(self, mint, now):
         self.counts["scans"] += 1
         return scan_info(mint, self.tracker, self.dex, self.cache, now, safety=self.safety, trackerdb=self.trackerdb,
-                         bundles=self.bundles)
+                         bundles=self.bundles, tuned=self.tuned)
 
     def status_line(self, now):
         up = {None: "unknown", True: "up", False: "offline"}[self.tracker_up]
