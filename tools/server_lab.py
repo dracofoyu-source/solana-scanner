@@ -1040,6 +1040,10 @@ class Tool:
     def practice_train(self, go=False):
         there = self.check_code()
         versions = check_libraries(laptop_versions(), there["versions"])
+        busy = self.server.busy_works()
+        if busy:                                       # a lab test's learn / check: never copy data next to it
+            raise Refused(f"a step of this tool still runs on the server ({', '.join(sorted(busy))}): the practice "
+                          "model waits for it; nothing was done (the next daily run trains as usual)")
         listing = self.server.remote("practice-versions", {"practice": PRACTICE})
         n, vid = next_version(listing["versions"], self.clock())
         return self._run("practice", lambda work: self._practice(work, go, n, vid, versions))

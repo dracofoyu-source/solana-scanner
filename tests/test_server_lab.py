@@ -374,6 +374,21 @@ def test_library_mismatch_refuses_practice():
         assert fake.actions == ["fingerprints"] and not (Path(d) / "laptop").exists()
 
 
+def test_practice_waits_while_a_lab_step_runs():
+    # the daily 7:30 retrain must not copy the server's data while a lab test's learn / check runs there (2 CPUs,
+    # ~2 GB free): it stops (exit 2 in the log) and tomorrow's run trains as usual
+    with tempfile.TemporaryDirectory() as d:
+        tool, fake, out, _ = make(d)
+        running = "server-lab-20261027-060000-test"
+        fake.unit_list = f"serverlab-{running}-check.service loaded active running /home/ubuntu/venv/bin/python -u\n"
+        for go in (False, True):
+            raises(lambda: tool.practice_train(go=go), words=f"still runs on the server ({running})")
+        assert fake.actions == ["fingerprints"] * 2 and not fake.units
+        assert not (fake.lab / "practice").exists() and not (Path(d) / "laptop").exists()
+        fake.unit_list = f"● serverlab-{running}-check.service loaded failed failed /home/ubuntu/venv/bin/python\n"
+        assert tool.practice_train(go=False) == 0                           # ended (even failed): it trains again
+
+
 def test_test_run_dry_run_changes_nothing():
     with tempfile.TemporaryDirectory() as d:
         tool, fake, out, _ = make(d)
