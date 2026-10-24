@@ -91,20 +91,20 @@ def score(d, safety):
             "emoji": LOOK[label][0], "color": LOOK[label][1], "reasons": reasons}
 
 
-# Honest 1-10 rating (owner, 20 Oct: "rate it what you think. almost all the coins have very high ratings and they dont
-# do good"). A small logistic model of "no dump" (a dump = -50% before +50%) fitted on the 607 oldest callouts with
-# their price history (research/callouts/rating_fit.py). Held out on the newest 289 posts at $25K+, dumps fell band by
-# band: Weak 51%, OK 34%, Good 31%, Strong 25% (2x: 38%, 42%, 59%, 50%); the old 0-100 score showed no order.
-# Bigger market cap, a younger coin, calmer 1 h volume (vs market cap) and fewer holders rate higher. Cut points: the
-# deciles of every $25K+ callout so far, so "Strong" (10) is about the best 10%.
+# Good / OK / Weak (owner OK, 23 Oct 19:00 UTC; replaces the 1-10 rating of 20-24 Oct): 1 h trading volume vs market
+# cap. Calm volume = fewer dumps. Held out on the newest 254 callouts at $25K+ (research/callouts/round4_rating.md):
+# Good (vol/MC <= 0.70) dumped first 33% and reached 2x 50%; OK 48% / 31%; Weak (>= 1.60) 65% / 38% -- the 1-10 model's
+# other inputs (age, holders, MC) had stopped helping. Missing volume or MC: OK. A launch-curve price nobody traded: Weak.
+RATING_GOOD_VOL_MC = 0.70
+RATING_WEAK_VOL_MC = 1.60
+RATING_LOOK = {"good": ("Good", "🟢", 0x2ECC71), "ok": ("OK", "🟡", 0xF1C40F),
+               "weak": ("Weak", "🔴", 0xE74C3C)}
+# Retired 1-10 model (20-24 Oct), kept only so research scripts can recompute old ratings.
 RATING_B = -5.139538012254321
 RATING_W = {"log_vol_mc": -0.33687225217218775, "log_age": -0.38723383444607073, "log_holders": -0.22572820422268028,
             "log_mc": 1.3916067855484662}
 RATING_CUTS = (0.48420582814431606, 0.5215117408213032, 0.5484838029374417, 0.5716862222181321, 0.5993800668374442,
                0.6273874783283508, 0.6511061216049264, 0.6875701818213356, 0.7300172067896551)
-RATING_LOOK = {"Strong": ("\U0001f7e2", 0x2ECC71), "Good": ("\U0001f7e2", 0x58D68D), "OK": ("\U0001f7e1", 0xF1C40F),
-               "Weak": ("\U0001f534", 0xE74C3C)}
-HOLDERS_UNKNOWN = 150                                       # the median callout, when the safety report has no count
 
 
 # Unbacked launch-curve prices (research/callouts, 21 Oct): a coin still on pump.fun's launch curve whose 1 h volume is
@@ -122,29 +122,19 @@ def unbacked(d):
     return (vol, mc) if vol < UNBACKED_VOL_MC * mc else None
 
 
-def rating_word(r):
-    return "Strong" if r >= 10 else "Good" if r >= 8 else "OK" if r >= 4 else "Weak"
-
-
-def rating(d, safety, age_min):
-    """-> {"rating": 1..10, "word", "emoji", "color", "p"} or None without a market cap. Missing volume, age or holders
-    fall back to a typical value (they then neither help nor hurt much)."""
+def rating(d, safety=None, age_min=None, good=None, weak=None):
+    """-> {"key": "good" | "ok" | "weak", "word", "emoji", "color", "vol_mc"}. `good` / `weak`: the cut points (default:
+    RATING_GOOD_VOL_MC / RATING_WEAK_VOL_MC). safety and age_min are no longer used (kept for callers)."""
+    good = RATING_GOOD_VOL_MC if good is None else good
+    weak = RATING_WEAK_VOL_MC if weak is None else weak
     n = market_numbers(d or {})
-    mc = n["mc"]
-    if not mc or mc <= 0:
-        return None
-    vol_mc = (n["turnover"] / 100) if n["turnover"] is not None else 1.0
-    age = age_min if age_min is not None and age_min > 0 else 6.0
-    holders = (safety or {}).get("holders")
-    holders = holders if isinstance(holders, int) and holders > 0 else HOLDERS_UNKNOWN
-    x = {"log_vol_mc": math.log10(min(max(vol_mc, 0.05), 50)), "log_age": math.log10(min(max(age, 1), 600)),
-         "log_holders": math.log10(min(max(holders, 10), 5000)), "log_mc": math.log10(min(max(mc, 5000), 2e6))}
-    p = 1 / (1 + math.exp(-(RATING_B + sum(RATING_W[k] * v for k, v in x.items()))))
-    r = 1 + sum(1 for c in RATING_CUTS if p >= c)
+    vol, mc = _get(d or {}, "vol", "h1"), n["mc"]
+    vol_mc = vol / mc if vol is not None and mc and mc > 0 else None
+    key = "ok" if vol_mc is None else "good" if vol_mc <= good else "weak" if vol_mc >= weak else "ok"
     if unbacked(d):
-        r = min(r, 3)                                       # a price nobody traded can't rate above Weak
-    word = rating_word(r)
-    return {"rating": r, "word": word, "emoji": RATING_LOOK[word][0], "color": RATING_LOOK[word][1], "p": p}
+        key = "weak"                                        # a price nobody traded can't rate above Weak
+    word, emoji, color = RATING_LOOK[key]
+    return {"key": key, "word": word, "emoji": emoji, "color": color, "vol_mc": vol_mc}
 
 
 def risk_flags(d, safety, facts, age_min, bundle=None):

@@ -29,7 +29,7 @@ def test_post_card_is_short():
     """Owner, 20 Oct: "most people dont read it. keep only necessary info": rating in the title, 4-6 short lines."""
     e, meta = build("post", PUMP, D, SAFE, "ok", FACTS, T, bundle={"wallets": 11, "supply_pct": 23.4, "sol": 8.0,
                                                                   "sol_noncreator": 7.0}, bundle_status="ok")
-    assert e["title"] == "Playground ($PLAY) · 🔴 3/10 Weak"
+    assert e["title"] == "Playground ($PLAY) · 🔴 Weak"                    # 1 h vol 2.25x MC: Weak
     # owner, 23 Oct: "add the old click to copy CA for pc users" (the box), the bare address above stays for phones
     assert e["fields"] == [("Contract address", f"```\n{PUMP}\n```")]
     assert e["footer"] == texts.LABEL_POST == "Not financial advice." and e["color"] == 0xE74C3C
@@ -48,14 +48,16 @@ def test_post_card_is_short():
     for kind in ("post", "scan"):                                              # owner: no prices anywhere, MC only
         txt = text_of(build(kind, PUMP, D, SAFE, "ok", FACTS, T)[0])
         assert "price" not in txt.lower() and "$0.0000" not in txt, txt
-    assert meta == {"ref_px": 0.00004724, "ref_mc": 47200.0, "score": 3, "band": "Weak"}
+    assert meta == {"ref_px": 0.00004724, "ref_mc": 47200.0, "score": None, "band": "weak"}
 
 
 def test_short_card_missing_parts_and_warnings():
     e, meta = build("post", PUMP, D, None, "busy", None, T)
     assert e["description"].split("\n") == ["MC $47.2K · Liq $17.8K · Age 15 min", "1h +1% · 1h vol $106.2K",
                                              "Safety: couldn't check"]
-    assert meta["band"] == "OK" and e["title"].endswith("5/10 OK")       # holders unknown: the typical value
+    assert meta["band"] == "weak" and e["title"].endswith("🔴 Weak")     # the rating doesn't need the safety report
+    calm, cm = build("post", PUMP, dict(D, vol={"h1": 20000}), None, "busy", None, T)
+    assert cm["band"] == "good" and calm["title"].endswith("🟢 Good") and "/10" not in calm["title"]
     bad, _ = build("post", PUMP, D, dict(SAFE, mint_off=False, lp_locked_pct=10, on_curve=False), "ok", FACTS, T,
                    bundle=None, bundle_status="busy")
     lines = bad["description"].split("\n")
@@ -72,26 +74,28 @@ def test_short_card_missing_parts_and_warnings():
 
 
 def test_rating_bands():
-    from discord_bot.score import RATING_CUTS, rating, rating_word
-    assert [rating_word(r) for r in range(1, 11)] == ["Weak"] * 3 + ["OK"] * 4 + ["Good"] * 2 + ["Strong"]
-    assert list(RATING_CUTS) == sorted(RATING_CUTS) and len(RATING_CUTS) == 9
-    big = dict(D, mc=400000, fdv=400000, vol={"h1": 80000})
-    small = dict(D, mc=26000, fdv=26000, vol={"h1": 200000})
-    hi, lo = rating(big, dict(SAFE, holders=60), 4), rating(small, dict(SAFE, holders=2000), 90)
-    assert hi["rating"] > lo["rating"] and hi["word"] in ("Good", "Strong") and lo["word"] == "Weak"
-    assert rating(dict(D, mc=None, fdv=None), SAFE, 5) is None
-    for mc in (5000, 25000, 60000, 2e6, 9e9):                          # every input in range gives 1..10
-        r = rating(dict(D, mc=mc, fdv=mc), SAFE, 3)["rating"]
-        assert 1 <= r <= 10
-    older = [rating(D, SAFE, a)["p"] for a in (2, 10, 60, 600)]
-    assert older == sorted(older, reverse=True)                       # older at the call -> lower
+    """Owner OK 23 Oct: Good / OK / Weak from 1 h volume vs market cap (Good <= 0.70, Weak >= 1.60, OK between)."""
+    from discord_bot.score import RATING_GOOD_VOL_MC, RATING_WEAK_VOL_MC, rating
+    assert (RATING_GOOD_VOL_MC, RATING_WEAK_VOL_MC) == (0.70, 1.60)
+    at = lambda v, mc=100000.0, **kw: rating(dict(D, mc=mc, fdv=mc, vol={"h1": v}, **kw))
+    assert [at(v)["word"] for v in (69999, 70000, 70001, 159999, 160000, 400000)] == \
+        ["Good", "Good", "OK", "OK", "Weak", "Weak"]                     # the cuts are inclusive at 0.70 and 1.60
+    assert [at(v)["key"] for v in (10000, 100000, 200000)] == ["good", "ok", "weak"]
+    assert at(10000)["emoji"] == "\U0001f7e2" and at(100000)["emoji"] == "\U0001f7e1" and at(200000)["emoji"] == "\U0001f534"
+    assert rating(dict(D, mc=None, fdv=None))["word"] == "OK"           # no market cap: OK
+    assert rating(dict(D, vol={}))["word"] == "OK"                       # no 1 h volume: OK
+    assert at(10000, dex="pumpfun")["word"] == "Weak"                    # a launch-curve price nobody traded: Weak
+    assert at(30000, dex="pumpfun")["word"] == "Good"                    # 0.30 of MC on the curve: backed, Good
+    one = dict(D, mc=100000.0, fdv=100000.0, vol={"h1": 100000})                                # cut points can be passed
+    assert rating(one, good=1.2)["word"] == "Good" and rating(one, weak=0.9)["word"] == "Weak"
+    assert abs(at(50000)["vol_mc"] - 0.5) < 1e-9
 
 
 def test_scan_card():
     e, meta = build("scan", PUMP, D, SAFE, "ok", {"seen": False}, T, notes=["graduated"],
                     tracker={"known": True, "peak_m5": 120, "last_h1": 300})
     f = dict(e["fields"])
-    assert e["title"] == "Playground ($PLAY) · 🔴 3/10 Weak" and e["footer"] == texts.LABEL_SCAN
+    assert e["title"] == "Playground ($PLAY) · 🔴 Weak" and e["footer"] == texts.LABEL_SCAN
     assert e["description"] == texts.DESC_RATING and "not a forecast" in e["description"]
     assert "Result tracking" not in f and f["Notes"] == "graduated" and "What stands out" not in f
     assert "Score breakdown" not in f and f["Contract address"] == f"```\n{PUMP}\n```"

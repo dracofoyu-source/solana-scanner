@@ -12,7 +12,9 @@ DAY_S = 86400
 TRACK_S = 300
 GRACE_S = 900          # a check later than 24 h + 15 min (PC asleep, bot off) is not the 24 h result
 SHOW_MOVE = 0.10       # edit the post when its MC moved 10% since the line was last written (fewer Discord edits)
-BANDS = ("Strong", "Good", "OK", "Weak", "STRONG", "MIXED", "WEAK", "PARTIAL")   # 1-10 rating from 20 Oct; old 0-100 bands before
+BANDS = ("good", "ok", "weak",                                   # Good/OK/Weak by 1 h volume vs MC, 24 Oct on
+         "Strong", "Good", "OK", "Weak",                             # the 1-10 rating, 20-24 Oct
+         "STRONG", "MIXED", "WEAK", "PARTIAL")                       # the old 0-100 score, before 20 Oct
 
 
 def check(row, px, now):

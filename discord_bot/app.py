@@ -515,7 +515,8 @@ class Bot(discord.Client):
                         self.problem("post", e)
                         continue
                     await self.blocking(self.runner.accepted, mint, now, ch.id, sent.id, meta)
-                    log(f"posted {mint} in #{ch.name} ({meta.get('band')} {meta.get('score')})")
+                    log(f"posted {mint} in #{ch.name} ({meta.get('band')}"
+                        f"{'' if meta.get('score') is None else ' ' + str(meta.get('score'))})")
                 for channel, message_id, line in await self.blocking(self.runner.track, now):
                     await self.edit_post(channel, message_id, line)
             except Exception as e:                     # a bug in one round must never stop the bot

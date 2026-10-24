@@ -547,14 +547,14 @@ def test_unbacked_only_for_curve_coins():
     finally:
         core.UNBACKED_SKIP = old
     assert post[0] == "post" and "⚠️ Price barely traded: 1h volume $5.0K vs MC $100.0K" in post[2]["description"]
-    assert post[4]["band"] == "Weak" and post[4]["score"] <= 3       # never rated above Weak
+    assert post[4]["band"] == "weak" and post[4]["score"] is None # never rated above Weak
 
 
 def test_scan_flags_an_unbacked_price_and_caps_the_rating():
     thin = scan_info(MINT, FakeTracker([]), CurveDex(3100.0, mc=166677.0), TtlCache(60), T,
                      bundles=FakeBundles((facts(10.0), "ok")))
     assert "• Price barely traded: 1h volume $3.1K vs MC $166.7K" in field(thin, "Risk flags")
-    assert thin["title"].endswith("Weak") and int(thin["title"].split("/10")[0].split()[-1]) <= 3
+    assert thin["title"].endswith("Weak") and "/10" not in thin["title"]
     fine = scan_info(MINT, FakeTracker([]), CurveDex(40000.0, mc=166677.0), TtlCache(60), T,
                      bundles=FakeBundles((facts(10.0), "ok")))
     assert "Price barely traded" not in (field(fine, "Risk flags") or "")
