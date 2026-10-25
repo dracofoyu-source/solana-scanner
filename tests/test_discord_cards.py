@@ -48,7 +48,8 @@ def test_post_card_is_short():
     for kind in ("post", "scan"):                                              # owner: no prices anywhere, MC only
         txt = text_of(build(kind, PUMP, D, SAFE, "ok", FACTS, T)[0])
         assert "price" not in txt.lower() and "$0.0000" not in txt, txt
-    assert meta == {"ref_px": 0.00004724, "ref_mc": 47200.0, "score": None, "band": "weak"}
+    assert meta == {"ref_px": 0.00004724, "ref_mc": 47200.0, "score": None, "band": "weak",
+                    "vol_mc": 106200 / 47200}                                   # what the self-tuner judges on
 
 
 def test_short_card_missing_parts_and_warnings():
