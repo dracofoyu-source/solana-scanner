@@ -118,7 +118,7 @@ def is_known_coin(addr, tracker):
     return bool(info and info.get("known") is True)
 
 
-def scan_info(mint, tracker, dex, cache, now, safety=None, trackerdb=None, bundles=None):
+def scan_info(mint, tracker, dex, cache, now, safety=None, trackerdb=None, bundles=None, tuned=None):
     cached = cache.get(mint, now)
     if cached is not None:
         return cached
@@ -144,6 +144,6 @@ def scan_info(mint, tracker, dex, cache, now, safety=None, trackerdb=None, bundl
     if not known and d is None and status == "missing" and t is not None:
         notes.append(texts.NOT_FOUND)
     embed, _ = cards.build("scan", mint, d, s, s_status, facts, now, notes=notes, tracker=t if known else None,
-                           bundle=b, bundle_status=b_status)
+                           bundle=b, bundle_status=b_status, tuned=tuned)
     cache.put(mint, embed, now)
     return embed
