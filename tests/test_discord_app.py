@@ -136,15 +136,15 @@ class NumbersDex(FakeDex):
 
 
 def test_runner_callouts_skip_small_and_falling_coins():
-    small = dict(coin(1), mc=24000)                                    # the list says under $25K: never queued
+    small = dict(coin(1), mc=19000)                                    # the list says under $20K: never queued
     d, r = runner([small])
     assert r.tick(T) == [] and len(r.queue) == 0
-    for dex in (NumbersDex(mc=24000.0), NumbersDex(m5=-10.0)):         # live check: shrank under $25K, or falling now
+    for dex in (NumbersDex(mc=19000.0), NumbersDex(m5=-10.0)):         # live check: shrank under $20K, or falling now
         d2, r2 = runner([coin(1)])
         r2.dex = dex
         assert r2.tick(T) == [] and len(r2.queue) == 0
     d3, r3 = runner([coin(1)])
-    r3.dex = NumbersDex(mc=25000.0, m5=-9.9)                           # right at the bar: posted
+    r3.dex = NumbersDex(mc=20000.0, m5=-9.9)                           # right at the bar: posted
     assert [a[0] for a in r3.tick(T)].count("post") == 1
 
 

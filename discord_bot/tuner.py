@@ -42,7 +42,7 @@ TRACKER_DATA = Path(os.environ.get("TRACKER_DATA") or ROOT / "data" / "v1")
 HEALTH = Path.home() / "candle" / "health" / "health_check.py"          # its --post sends a file to the owner's channel
 TUNER_ENABLED = True
 
-DEFAULTS = {"good": 0.70, "weak": 1.60, "min_mc": 25_000.0}            # score.RATING_*_VOL_MC, core.CALL_MIN_MC
+DEFAULTS = {"good": 0.70, "weak": 1.60, "min_mc": 20_000.0}            # score.RATING_*_VOL_MC, core.CALL_MIN_MC
 BOUNDS = {"good": (0.40, 1.00), "weak": (1.20, 2.50), "min_mc": (20_000.0, 40_000.0)}
 STEP = {"good": 0.10, "weak": 0.10, "min_mc": 2_500.0}
 MAX_STEPS = 2
