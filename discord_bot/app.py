@@ -12,7 +12,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from discord_bot import texts, tracking, verify
+from discord_bot import older, texts, tracking, verify
 from discord_bot.addresses import find_addresses
 from discord_bot.bundles import BundleClient
 from discord_bot.config import ConfigError, load_config, load_token
@@ -579,6 +579,8 @@ def main(test_mode=False):
                         bundles=BundleClient(trackerdb, state), tuned_path=DATA / "tuned.json")
     except ValueError as e:
         raise ConfigError(str(e)) from None
+    if not test_mode:               # the dry run shares data/discord: one shadow per data folder (review)
+        older.start(DATA, log)      # shadow only: its own thread, never posts (research/callouts/older_coins/DESIGN.md)
     pid = DATA / "bot.pid"
     pid.write_text(str(os.getpid()))
     try:

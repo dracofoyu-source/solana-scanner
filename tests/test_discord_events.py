@@ -422,6 +422,8 @@ def test_start_errors_plain():
     d = pathlib.Path(tempfile.mkdtemp())
     app.DATA = d
     app.load_config, app.load_token = (lambda: CONF), (lambda: "tok")
+    started = []
+    app.older.start = lambda data, log: started.append(data)      # no real shadow thread (network) in tests
     for exc, words in ((discord.LoginFailure("bad"), "token"),
                        (discord.PrivilegedIntentsRequired(None), "Message Content Intent")):
         app.Bot.run = lambda self, token, log_handler=None, e=exc: (_ for _ in ()).throw(e)
@@ -431,6 +433,7 @@ def test_start_errors_plain():
         except ConfigError as e:
             assert words in str(e), str(e)
         assert not (d / "bot.pid").exists()
+    assert started == [d, d]                                       # the shadow check starts with the bot
     try:
         bad = Config(channels=CONF.channels, premium_role="Premium")       # no test channels
         app.load_config = lambda: bad
