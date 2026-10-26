@@ -81,7 +81,7 @@ def shadow(d, net, logs=None):
 
 def lines(p):
     out = []
-    for x in (p.read_text().splitlines() if p.exists() else []):
+    for x in (p.read_text(encoding="utf-8", errors="replace").splitlines() if p.exists() else []):   # Linux: strict
         try:
             out.append(json.loads(x))
         except ValueError:
