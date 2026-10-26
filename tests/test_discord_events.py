@@ -735,7 +735,7 @@ def test_post_is_tracked_and_its_mc_line_is_edited():
     assert [m for m in sent if m.embed is not None] == [post] and post.edits == 1   # the post itself changed
     assert not [m for m in sent if m.reference is not None]                   # no replies
     first = post.embed.description.split("\n")[0]
-    assert first.startswith("MC $99.0K → $247.5K (+150%, best 2.5x) · Liq "), first
+    assert first.startswith("**MC $99.0K → $247.5K (+150%, best 2.5x)** · Liq "), first
     assert post.content == coin(1)["mint"] and [f.name for f in post.embed.fields] == ["Contract address"]
     assert tracked[0]["shown"] == 2.5 and tracked[0]["hit"] == "2"
 
@@ -1179,7 +1179,7 @@ def test_post_uses_fresh_numbers():
     d, r = make_runner([coin(1)], dex=FreshDex(h1=300.0, mc=99000.0))
     post = r.tick(T)[0]
     lines = post[2]["description"].split("\n")
-    assert lines[0].startswith("MC $99.0K") and "1h +300%" in post[2]["description"]
+    assert lines[0].startswith("**MC $99.0K**") and "1h +300%" in post[2]["description"]
     d2, r2 = make_runner([coin(1)], dex=FreshDex(h1=5.0))                    # no longer rising: dropped, not posted
     assert r2.tick(T) == [] and len(r2.queue) == 0
     d3, r3 = make_runner([coin(1)], dex=FreshDex(status="busy"))             # no budget: wait, keep it queued
