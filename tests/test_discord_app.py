@@ -3,6 +3,7 @@ import json
 import subprocess
 import tempfile
 from tests._t import run
+from discord_bot import guess, texts
 from discord_bot.config import ConfigError, load_config, load_token
 from discord_bot.core import Runner
 from discord_bot.handlers import Msg
@@ -97,11 +98,32 @@ def test_runner_tick_posts_and_spacing():
     first = r.tick(T)
     assert [a[0] for a in first] == ["post", "watch"] and first[0][:2] == ("post", "basic")   # + the holders log line
     assert first[0][3] == coin(1)["mint"]
-    assert first[0][2]["footer"] == "Not financial advice."                    # the short card (20 Oct)
+    assert first[0][2]["footer"] == texts.LABEL_NO_GUESS                       # the short card (20 Oct); no px: no guess
     r.accepted(first[0][3], T)
     assert r.tick(T + 60) == []
     second = r.tick(T + 120)
     assert second[0][3] == coin(2)["mint"]
+
+
+class PxDex(FakeDex):
+    def lookup(self, mint):
+        d, status = super().lookup(mint)
+        return dict(d, px=0.00003), status
+
+
+def test_accepted_logs_the_guess():
+    """26 Oct: the guess line each post showed, and its inputs, are kept (kv guess:<message_id>) to score it later."""
+    d, r = runner([coin(1)])
+    r.dex = PxDex()
+    post = [o for o in r.tick(T) if o[0] == "post"][0]
+    assert "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x" in post[2]["description"]   # 1 h +160%: hint group
+    r.accepted(post[3], T, channel="basic", message_id="m1", meta=post[4])
+    assert json.loads(r.state.get("guess:m1")) == {"group": "hint", "peak": 1.3, "one_in": 4, "h1": 160.0,
+                                                   "v": guess.VERSION,
+                                                   "line": "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x"}
+    assert r.state.get("volmc:m1") is not None                                   # the tuner's record is still kept
+    r.accepted(post[3], T, channel="basic", message_id="m2", meta=dict(post[4], guess=None))
+    assert r.state.get("guess:m2") is None                                       # no guess (e.g. no MC): nothing logged
 
 
 class NumbersDex(FakeDex):

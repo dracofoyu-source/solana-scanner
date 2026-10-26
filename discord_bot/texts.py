@@ -8,7 +8,8 @@ LABEL_SCAN = "Information, not a prediction. Not financial advice."
 DESC_SCORE = "Screen score of today's public numbers -- not a forecast, not proof of safety."   # before 20 Oct
 DESC_RATING = ("Rating from 1 h trading volume vs market cap: calm volume (Good) dumped less often on past callouts than "
                "frantic volume (Weak) -- not a forecast, not proof of safety.")
-LABEL_POST = "Not financial advice."
+LABEL_POST = "Guess = how past posts like this went, not a promise. Not financial advice."
+LABEL_NO_GUESS = "Not financial advice."                    # a post card without a guess line (no price to track)
 MAX_CARD_FLAGS = 4
 NO_FLAGS = "None found by this screen (that doesn't mean none exist)."
 NOTE_TRADES = "*Trade counts, not proof of separate people.*"
@@ -172,7 +173,8 @@ def stats_card(st):
     fields = [("Last 7 days", _stats_lines(st["week"])), ("All time", _stats_lines(st["all"]))]
     fields += [(f"Band: {BAND_NAMES[k]}", _stats_lines(b)) for k, b in st["bands"].items() if b["posts"]]
     return {"title": "Candle bot: the whole record", "description": STATS_DESC, "color": 0xF7931A, "fields": fields,
-            "footer": "Running-now posts are already moving -- not predictions. Not financial advice."}
+            "footer": "Running-now posts are already moving -- not predictions; their Guess line is how past posts "
+                      "like them went, not a promise. Not financial advice."}
 
 
 def _sol(x):
@@ -233,12 +235,15 @@ def short_card(mint, c):
                                  f"Dev holds {creator:.0f}%" if creator is not None else "Dev n/a"]))
     chg, vol = _num(((d or {}).get("chg") or {}).get("h1")), ((d or {}).get("vol") or {}).get("h1")
     lines.append(f"1h {pct(chg)} · 1h vol {money(vol)}")
+    if c.get("guess"):                                      # own line: tracking edits rewrite the first (MC) line
+        lines.append(c["guess"]["line"])
     lines.append(_safety_line(c["safety"]))
     flags = [x for x in c["flags"] if not x.startswith(("Mint authority is ON", "Freeze authority is ON"))]   # on Safety
     lines += [f"⚠️ {x}" for x in flags[:MAX_CARD_FLAGS]]
     rt = c.get("rating")
     return {"title": title[:256], "description": _cap("\n".join(lines), 4000), "color": rt["color"] if rt else None,
-            "fields": [("Contract address", f"```\n{mint}\n```")], "footer": LABEL_POST}
+            "fields": [("Contract address", f"```\n{mint}\n```")],
+            "footer": LABEL_POST if c.get("guess") else LABEL_NO_GUESS}
 
 
 def coin_card(kind, mint, c):

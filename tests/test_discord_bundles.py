@@ -469,7 +469,7 @@ def test_cards_stay_inside_discord_limits():
         assert line and len(line) <= 160                              # short enough for a phone
         if kind == "post":                                            # the short card: a few short lines
             assert [n for n, _ in e["fields"]] == ["Contract address"] and total <= 1300
-            assert len(e["description"].split("\n")) <= 9
+            assert len(e["description"].split("\n")) <= 10                # 26 Oct: + the guess line
             assert all(len(x) <= 110 for x in e["description"].split("\n"))
 
 
