@@ -11,7 +11,8 @@ from discord_bot import tuner
 from discord_bot.tuner import DAY, DEFAULTS, clamp, decide, grid, load
 
 NOW = 1_800_000_000.0
-D = dict(DEFAULTS)
+D = dict(DEFAULTS, min_mc=25000.0)          # the scenarios below start from a $25K floor
+F25 = [{"t": 0, "values": D}]              # a history saying the floor was $25K from the start
 
 
 def tmp():
@@ -21,17 +22,17 @@ def tmp():
 def test_settings_file_is_clamped_and_never_breaks():
     with tmp() as d:
         p = pathlib.Path(d) / "tuned.json"
-        assert load(p) == D                                                    # no file
+        assert load(p) == DEFAULTS                                                    # no file
         p.write_text("{not json")
-        assert load(p) == D
+        assert load(p) == DEFAULTS
         p.write_text(json.dumps({"values": {"good": 5, "weak": 0.1, "min_mc": 1e9}}))
-        assert load(p) == dict(D, min_mc=40000.0)                             # weak < good + 0.30 after clamping
+        assert load(p) == dict(DEFAULTS, min_mc=40000.0)                             # weak < good + 0.30 after clamping
         p.write_text(json.dumps({"values": {"good": 0.1, "weak": 9, "min_mc": 1}}))
         assert load(p) == {"good": 0.40, "weak": 2.50, "min_mc": 20000.0}
         p.write_text(json.dumps({"values": {"good": "nan", "weak": None, "min_mc": "x"}}))
-        assert load(p) == D
+        assert load(p) == DEFAULTS
         p.write_text(json.dumps({"values": {"good": 0.95, "weak": 1.1}}))    # 1.1 -> 1.20 < 0.95 + 0.30: both defaults
-        assert load(p) == D
+        assert load(p) == DEFAULTS
         p.write_text(json.dumps({"values": {"good": 0.9, "weak": 1.2, "min_mc": 30000}}))
         assert load(p) == {"good": 0.9, "weak": 1.2, "min_mc": 30000.0}
     assert DEFAULTS["good"] == 0.70 and DEFAULTS["weak"] == 1.60              # = score.RATING_*_VOL_MC
@@ -275,7 +276,7 @@ def test_gather_reads_as_of_now_and_finds_shadows():
             {"mint": "SHADpump", "interval": "5m", "fetched": ts + 26 * 3600, "candles": candles(ts, 1.2)},
             {"mint": "SHADpump", "interval": "5m", "fetched": now + 600, "candles": candles(ts, 9.0)},   # later: unseen
             {"mint": "SKIPpump", "interval": "5m", "fetched": ts + 26 * 3600, "candles": candles(ts, 1.2)}])
-        calls, n, st = tuner.gather(now, [d], pathlib.Path(d) / "state.db", [], channel="10")
+        calls, n, st = tuner.gather(now, [d], pathlib.Path(d) / "state.db", F25, channel="10")
         by = {c["mint"]: c for c in calls}
         assert n == 1 and set(by) == {"POSTpump", "SHADpump", "SKIPpump"}, by   # skipped after `now`: a shadow then
         assert by["POSTpump"]["kind"] == "post" and abs(by["POSTpump"]["vm"] - 0.5) < 1e-9 and by["POSTpump"]["x2"] == 1
@@ -289,13 +290,13 @@ def test_gather_reads_as_of_now_and_finds_shadows():
         db.execute("INSERT INTO kv VALUES('volmc:1', '1.9')")                 # the bot's own number wins over the snapshot
         db.commit()
         db.close()
-        calls3, _, st3 = tuner.gather(now, [d], pathlib.Path(d) / "state.db", [], channel="10")
+        calls3, _, st3 = tuner.gather(now, [d], pathlib.Path(d) / "state.db", F25, channel="10")
         assert {c["mint"]: c["vm"] for c in calls3}["POSTpump"] == 1.9 and st3["posts_with_bot_vm"] == 1
-        assert tuner.gather(now, [d], pathlib.Path(d) / "state.db", [], channel=None)[1] == 0   # never guess a channel
+        assert tuner.gather(now, [d], pathlib.Path(d) / "state.db", F25, channel=None)[1] == 0   # never guess a channel
         snap = pathlib.Path(d) / "snapshots" / f"{day(ts)}.jsonl.gz"           # a member cut off by a killed flush
         good = snap.read_bytes()
         snap.write_bytes(good[:len(good) // 2] + good)
-        tuner.gather(now, [d], pathlib.Path(d) / "state.db", [], channel="10")   # doesn't raise
+        tuner.gather(now, [d], pathlib.Path(d) / "state.db", F25, channel="10")   # doesn't raise
 
 
 def test_run_off_switch_and_files():
@@ -313,12 +314,12 @@ def test_run_off_switch_and_files():
             assert "off" in tuner.NOTE.read_text()
             tuner.OFF.unlink()
             rec = tuner.run(now=NOW, send=False)                               # no state.db: an error record + note
-            assert rec["action"] == "error" and "nothing changed" in tuner.NOTE.read_text() and rec["values"] == D
+            assert rec["action"] == "error" and "nothing changed" in tuner.NOTE.read_text() and rec["values"] == DEFAULTS
             sqlite3.connect(p / "state.db").executescript(
                 "CREATE TABLE tracked(message_id TEXT, mint TEXT, channel TEXT, posted REAL, ref_mc REAL);"
                 "CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);")
             rec = tuner.run(now=NOW, send=False)                               # no data at all: idle, values unchanged
-            assert rec["action"] == "idle" and not tuner.TUNED.exists() and rec["values"] == D, rec
+            assert rec["action"] == "idle" and not tuner.TUNED.exists() and rec["values"] == DEFAULTS, rec
             before = tuner.HISTORY.read_text()
             tuner.run(now=NOW, dry=True)                                       # dry: nothing written
             assert tuner.HISTORY.read_text() == before
@@ -347,7 +348,7 @@ def test_bot_uses_tuned_floor_and_cuts():
         r3_dir, r3 = make_runner([coin(3)], dex=FreshDex(mc=40000.0))
         r3.tuned_path = f
         out3 = [o for o in r3.tick(1_800_000_000.0) if o[0] == "post"]
-        assert out3 and out3[0][4]["band"] == "ok" and r3.tuned == D           # 1.25 with defaults 0.70/1.60: OK
+        assert out3 and out3[0][4]["band"] == "ok" and r3.tuned == DEFAULTS           # 1.25 with defaults 0.70/1.60: OK
         r3.accepted(out3[0][3], 1_800_000_000.0, channel="10", message_id="m9", meta=out3[0][4])
         assert float(r3.state.get("volmc:m9")) == 1.25                         # what the tuner will judge this post on
         dr.cleanup(), r2_dir.cleanup(), r3_dir.cleanup()

@@ -19,7 +19,9 @@ SCANS_PER_MIN, SCAN_CACHE_S = 5, 60
 # time; from $25K it was about 1 in 3, in both halves of the record. Not posted while the price is falling hard right now.
 # Since the self-tuner (owner, 23 Oct: "Self-tune, with limits") this is the default: data/discord/tuned.json may move it
 # within $20K-$40K (tuner.py), read every round.
-CALL_MIN_MC = 25_000
+# Owner, 26 Oct: "I want more coins" -- $20K (research/callouts/more_coins/REPORT.md: measured fairly, the whole
+# $20K+ set dumped first about as often as the $25K+ set, +1.3 points, and ~39 new coins a day).
+CALL_MIN_MC = 20_000
 CALL_MIN_CHG_M5 = -10
 # Launch bundles (owner, 19 Oct: "some coins have VERY high bundle rate"). The 19 Oct evidence for skipping them was
 # mostly a market-cap artifact (research/callouts/RESULTS.md, 20 Oct): measured fairly, >= 50%-bundled calls go +50%
