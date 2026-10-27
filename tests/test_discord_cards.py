@@ -2,7 +2,7 @@
 size limits, partial scores, posts vs scans."""
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from tests._t import run
-from discord_bot import texts
+from discord_bot import guess, texts
 from discord_bot.cards import build
 
 PUMP = "599h3tRUnep6PeQcEaUadosDyZk3uzs173f6h8NTpump"
@@ -32,14 +32,16 @@ def test_post_card_is_short():
     assert e["title"] == "Playground ($PLAY) · 🔴 Weak"                    # 1 h vol 2.25x MC: Weak
     # owner, 23 Oct: "add the old click to copy CA for pc users" (the box), the bare address above stays for phones
     assert e["fields"] == [("Contract address", f"```\n{PUMP}\n```")]
-    assert e["footer"] == texts.LABEL_POST == "Not financial advice." and e["color"] == 0xE74C3C
+    assert e["footer"] == texts.LABEL_POST == "Guess = how past posts like this went, not a promise. Not financial advice."
+    assert e["color"] == 0xE74C3C
     lines = e["description"].split("\n")
-    assert lines[:5] == ["MC $47.2K · Liq $17.8K · Age 15 min",
+    assert lines[:6] == ["MC $47.2K · Liq $17.8K · Age 15 min",
                          "Bundles: 23% of supply in launch blocks (11 wallets)",
                          "Holders 1,030 · Top 10 hold 21% · Dev holds 0%",
                          "1h +1% · 1h vol $106.2K",
+                         "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x",     # 1 h +1%: the hint group (26 Oct)
                          "Safety: ✅ mint off · freeze off · LP burned"]
-    assert lines[5:] == ["⚠️ Creator launched 9 coins in 24 h",
+    assert lines[6:] == ["⚠️ Creator launched 9 coins in 24 h",
                          "⚠️ 3 other coins used this name or ticker in the last hour (copycats)"]
     body = text_of(e)
     assert PUMP not in e["description"] and PUMP not in e["title"]          # only in its own box
@@ -49,13 +51,29 @@ def test_post_card_is_short():
         txt = text_of(build(kind, PUMP, D, SAFE, "ok", FACTS, T)[0])
         assert "price" not in txt.lower() and "$0.0000" not in txt, txt
     assert meta == {"ref_px": 0.00004724, "ref_mc": 47200.0, "score": None, "band": "weak",
-                    "vol_mc": 106200 / 47200}                                   # what the self-tuner judges on
+                    "vol_mc": 106200 / 47200,                                   # what the self-tuner judges on
+                    "guess": {"group": "hint", "peak": 1.3, "one_in": 4, "h1": 1.0, "v": guess.VERSION,
+                              "line": "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x"}}   # logged to score it
 
 
 def test_short_card_missing_parts_and_warnings():
     e, meta = build("post", PUMP, D, None, "busy", None, T)
     assert e["description"].split("\n") == ["MC $47.2K · Liq $17.8K · Age 15 min", "1h +1% · 1h vol $106.2K",
+                                             "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x",
                                              "Safety: couldn't check"]
+    hot, hm = build("post", PUMP, dict(D, chg={"m5": 5, "h1": 400}), None, "busy", None, T)   # under $50K, +400% in 1 h
+    assert "Guess: peaks ~1.1x · 1 in 6 posts like this reached 2x" in hot["description"].split("\n")
+    from discord_bot import cards as _cards                                  # a failing guess never stops the card
+    old = _cards.guess.for_post
+    _cards.guess.for_post = lambda *a: 1 / 0
+    try:
+        safe, sm = build("post", PUMP, D, SAFE, "ok", FACTS, T)
+        assert "guess" not in sm and not any(x.startswith("Guess:") for x in safe["description"].split("\n"))
+    finally:
+        _cards.guess.for_post = old
+    assert hm["guess"]["group"] == "plain"
+    nopx, npm = build("post", PUMP, dict(D, px=None), None, "busy", None, T)      # no price: not tracked, no guess
+    assert "Guess" not in nopx["description"] and "guess" not in npm and nopx["footer"] == texts.LABEL_NO_GUESS
     assert meta["band"] == "weak" and e["title"].endswith("🔴 Weak")     # the rating doesn't need the safety report
     calm, cm = build("post", PUMP, dict(D, vol={"h1": 20000}), None, "busy", None, T)
     assert cm["band"] == "good" and calm["title"].endswith("🟢 Good") and "/10" not in calm["title"]
@@ -99,6 +117,7 @@ def test_scan_card():
     assert e["title"] == "Playground ($PLAY) · 🔴 Weak" and e["footer"] == texts.LABEL_SCAN
     assert e["description"] == texts.DESC_RATING and "not a forecast" in e["description"]
     assert "Result tracking" not in f and f["Notes"] == "graduated" and "What stands out" not in f
+    assert "Guess" not in text_of(e) and "guess" not in meta     # scans can be any coin: the odds don't apply
     assert "Score breakdown" not in f and f["Contract address"] == f"```\n{PUMP}\n```"
     assert "Holders: 1,030" in f["Safety check"] and "3.2% / 21.0%" in f["Safety check"]
     assert "not seen" in f["Candle tracker"].lower() and "links not shown" in f["Socials"]

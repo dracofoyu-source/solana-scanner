@@ -3,6 +3,8 @@ app.py only turns these decisions into Discord calls, so everything here is test
 
 Channels are known by id once app.py has found them by name at start (configure()), so renaming a channel later
 can't confuse the guard; until then -- or if #coin-scan can't be found -- the bot neither scans nor removes anything."""
+import json
+
 from discord_bot import cards, texts, tracking, tuner
 from discord_bot.handlers import Rules, decide, honeypot_hit
 from discord_bot.limits import PerKeyLimit, TtlCache
@@ -188,6 +190,11 @@ class Runner:
                     self.state.put(f"volmc:{message_id}", repr(round(meta["vol_mc"], 6)))
                 except Exception:
                     pass                            # tracking still works; the tuner falls back to a snapshot
+            if meta.get("guess"):                   # the guess line shown and its inputs, to score it against "best"
+                try:
+                    self.state.put(f"guess:{message_id}", json.dumps(meta["guess"], separators=(",", ":")))
+                except Exception:
+                    pass
 
     def record(self):
         """/stats rows: only the posts in the channel the bot posts in now (dry-run posts stay out of the live record)."""
