@@ -35,11 +35,11 @@ def test_post_card_is_short():
     assert e["footer"] == texts.LABEL_POST == "Guess = how past posts like this went, not a promise. Not financial advice."
     assert e["color"] == 0xE74C3C
     lines = e["description"].split("\n")
-    assert lines[:6] == ["MC $47.2K · Liq $17.8K · Age 15 min",
+    assert lines[:6] == ["**MC $47.2K** · Liq $17.8K · Age 15 min",
                          "Bundles: 23% of supply in launch blocks (11 wallets)",
                          "Holders 1,030 · Top 10 hold 21% · Dev holds 0%",
                          "1h +1% · 1h vol $106.2K",
-                         "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x",     # 1 h +1%: the hint group (26 Oct)
+                         "**Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x**",   # 1 h +1%: hint (26 Oct), bold
                          "Safety: ✅ mint off · freeze off · LP burned"]
     assert lines[6:] == ["⚠️ Creator launched 9 coins in 24 h",
                          "⚠️ 3 other coins used this name or ticker in the last hour (copycats)"]
@@ -58,11 +58,11 @@ def test_post_card_is_short():
 
 def test_short_card_missing_parts_and_warnings():
     e, meta = build("post", PUMP, D, None, "busy", None, T)
-    assert e["description"].split("\n") == ["MC $47.2K · Liq $17.8K · Age 15 min", "1h +1% · 1h vol $106.2K",
-                                             "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x",
+    assert e["description"].split("\n") == ["**MC $47.2K** · Liq $17.8K · Age 15 min", "1h +1% · 1h vol $106.2K",
+                                             "**Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x**",
                                              "Safety: couldn't check"]
     hot, hm = build("post", PUMP, dict(D, chg={"m5": 5, "h1": 400}), None, "busy", None, T)   # under $50K, +400% in 1 h
-    assert "Guess: peaks ~1.1x · 1 in 6 posts like this reached 2x" in hot["description"].split("\n")
+    assert "**Guess: peaks ~1.1x · 1 in 6 posts like this reached 2x**" in hot["description"].split("\n")
     from discord_bot import cards as _cards                                  # a failing guess never stops the card
     old = _cards.guess.for_post
     _cards.guess.for_post = lambda *a: 1 / 0
@@ -89,7 +89,7 @@ def test_short_card_missing_parts_and_warnings():
     assert sum(1 for x in m["description"].split("\n") if x.startswith("⚠️")) == texts.MAX_CARD_FLAGS
     no_liq = dict(D, liq=None)                                                # DexScreener often has no liquidity here
     gap, _ = build("post", PUMP, no_liq, dict(SAFE, liq_usd=17800), "ok", FACTS, T)
-    assert gap["description"].startswith("MC $47.2K · Liq $17.8K")             # from the safety report
+    assert gap["description"].startswith("**MC $47.2K** · Liq $17.8K")         # from the safety report
 
 
 def test_rating_bands():

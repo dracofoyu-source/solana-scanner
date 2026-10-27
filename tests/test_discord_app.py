@@ -116,7 +116,7 @@ def test_accepted_logs_the_guess():
     d, r = runner([coin(1)])
     r.dex = PxDex()
     post = [o for o in r.tick(T) if o[0] == "post"][0]
-    assert "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x" in post[2]["description"]   # 1 h +160%: hint group
+    assert "**Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x**" in post[2]["description"]   # hint, bold
     r.accepted(post[3], T, channel="basic", message_id="m1", meta=post[4])
     assert json.loads(r.state.get("guess:m1")) == {"group": "hint", "peak": 1.3, "one_in": 4, "h1": 160.0,
                                                    "v": guess.VERSION,

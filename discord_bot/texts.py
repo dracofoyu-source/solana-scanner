@@ -136,14 +136,20 @@ def mc_day(ref_mc, last, best=None, fresh=True, late=False):
     return f"MC {change}{at24}" + (f" ({notes[2:]})" if notes else "")
 
 
+def bold(text):
+    """Discord bold (owner, 26 Oct: "Can you bold the MC and Guess"); a line that's already bold stays as it is."""
+    return text if text.startswith("**") and text.endswith("**") else f"**{text}**"
+
+
 def with_mc_line(desc, line):
-    """A post's card text with the market cap at the start of its first line ("MC $33.0K · Liq $8.3K · Age 20 min")
-    swapped for `line`; the rest of that line stays. A card without such a line (older posts) gets it on top."""
+    """A post's card text with the market cap at the start of its first line ("**MC $33.0K** · Liq $8.3K · Age 20 min")
+    swapped for `line`, bold; the rest of that line stays. Posts from before the bold (plain "MC ...") turn bold at
+    their next edit. A card without such a line (older posts) gets it on top."""
     desc = desc or ""
     first, _, rest = desc.partition("\n")
-    if first.startswith("MC "):
-        return " · ".join([line] + first.split(" · ")[1:]) + ("\n" + rest if rest else "")
-    return line + ("\n" + desc if desc else "")
+    if first.startswith(("MC ", "**MC ")):
+        return " · ".join([bold(line)] + first.split(" · ")[1:]) + ("\n" + rest if rest else "")
+    return bold(line) + ("\n" + desc if desc else "")
 
 
 STATS_DESC = ("Every post counts, losses included. Shares are of posts whose 24 h is over. Market caps are checked every "
@@ -222,7 +228,7 @@ def short_card(mint, c):
     name = clean_name((d or {}).get("name") or tr.get("name"), fallback="Unknown coin")
     sym = clean_name((d or {}).get("symbol") or tr.get("symbol"), cap=10, fallback="") or None
     title = (f"{name} (${sym})" if sym else name) + _rating_title(c)
-    lines = [f"MC {money(n['mc'])} · Liq {money(n['liq'])} · Age {age(c['age_min'])}"]
+    lines = [f"{bold('MC ' + money(n['mc']))} · Liq {money(n['liq'])} · Age {age(c['age_min'])}"]
     if c.get("bundle_status") is not None:
         b = c.get("bundle")
         lines.append(f"Bundles: {_num(b.get('supply_pct')) or 0:.0f}% of supply in launch blocks "
@@ -236,7 +242,7 @@ def short_card(mint, c):
     chg, vol = _num(((d or {}).get("chg") or {}).get("h1")), ((d or {}).get("vol") or {}).get("h1")
     lines.append(f"1h {pct(chg)} · 1h vol {money(vol)}")
     if c.get("guess"):                                      # own line: tracking edits rewrite the first (MC) line
-        lines.append(c["guess"]["line"])
+        lines.append(bold(c["guess"]["line"]))             # bold on the card only; kv guess:<id> keeps it plain
     lines.append(_safety_line(c["safety"]))
     flags = [x for x in c["flags"] if not x.startswith(("Mint authority is ON", "Freeze authority is ON"))]   # on Safety
     lines += [f"⚠️ {x}" for x in flags[:MAX_CARD_FLAGS]]

@@ -32,16 +32,20 @@ def test_hostile_names_cleaned():
 
 
 def test_mc_line_swaps_the_cards_market_cap():
-    """The post's first line "MC $33.0K · Liq $8.3K · Age 20 min": only its MC part changes, every later edit too."""
-    desc = "MC $33.0K · Liq $8.3K · Age 20 min\nBundles: 54% of supply in launch blocks (10 wallets)"
+    """The post's first line "**MC $33.0K** · Liq $8.3K · Age 20 min": only its MC part changes, every later edit too,
+    and it stays bold (owner, 26 Oct). A post from before the bold turns bold at its next edit."""
+    desc = "**MC $33.0K** · Liq $8.3K · Age 20 min\nBundles: 54% of supply in launch blocks (10 wallets)"
     once = texts.with_mc_line(desc, "MC $33.0K → $16.5K (-50%)")
-    assert once == ("MC $33.0K → $16.5K (-50%) · Liq $8.3K · Age 20 min\n"
+    assert once == ("**MC $33.0K → $16.5K (-50%)** · Liq $8.3K · Age 20 min\n"
                     "Bundles: 54% of supply in launch blocks (10 wallets)")
     twice = texts.with_mc_line(once, "MC $33.0K → $66.0K (+100%, best 2.0x)")
-    assert twice == ("MC $33.0K → $66.0K (+100%, best 2.0x) · Liq $8.3K · Age 20 min\n"
+    assert twice == ("**MC $33.0K → $66.0K (+100%, best 2.0x)** · Liq $8.3K · Age 20 min\n"
                      "Bundles: 54% of supply in launch blocks (10 wallets)")
-    assert texts.with_mc_line("An older card", "MC x") == "MC x\nAn older card"   # no MC line: put it on top
-    assert texts.with_mc_line("", "MC x") == texts.with_mc_line(None, "MC x") == "MC x"
+    old = texts.with_mc_line("MC $33.0K · Liq $8.3K · Age 20 min", "MC $33.0K → $16.5K (-50%)")
+    assert old == "**MC $33.0K → $16.5K (-50%)** · Liq $8.3K · Age 20 min"      # a pre-bold post: bold from now on
+    assert texts.with_mc_line("An older card", "MC x") == "**MC x**\nAn older card"   # no MC line: put it on top
+    assert texts.with_mc_line("", "MC x") == texts.with_mc_line(None, "MC x") == "**MC x**"
+    assert texts.bold("**x**") == "**x**" and texts.bold("x") == "**x**"           # never doubled
 
 
 def test_no_prices_anywhere():
