@@ -1,12 +1,13 @@
-"""Live launch feed: every new pump.fun coin + every graduation, from PumpPortal's free websocket."""
+"""Live launch feeds: every new pump.fun coin + every graduation, from PumpPortal's free websocket and (owner 26 Oct)
+PumpDev's, which sends the launches PumpPortal's free stream leaves out."""
 import json
 import threading
 import time
 
 from websockets.sync.client import connect
 
-from tracker.config import (GRADE1M_AGE_H, GRADE1M_DEADLINE_H, GRADE5M_AGE_H, INSTANT_SOL, SNAPSHOT_AGES_MIN,
-                            TRADE_AGES_MIN, TRADE_DEADLINE_S, TRADE_DELAY_S, WS_URL)
+from tracker.config import (GRADE1M_AGE_H, GRADE1M_DEADLINE_H, GRADE5M_AGE_H, INSTANT_SOL, PUMPDEV_WS, SNAPSHOT_AGES_MIN,
+                            SOL_MINT, TRADE_AGES_MIN, TRADE_DEADLINE_S, TRADE_DELAY_S, WS_URL)
 
 ALL_KINDS = ("dex", "trades", "grade1m", "grade5m")
 FEED_GAP_S = 60            # silence longer than this before a (re)connect is recorded as a gap
@@ -27,6 +28,29 @@ def parse_event(d, now):
     return "other", d
 
 
+def pumpdev_to_portal(d):
+    """One PumpDev message -> the same message in PumpPortal's shape (for parse_event), or None.
+
+    PumpDev sends quoteMint / quoteAmount / marketCapQuote instead of solAmount / marketCapSol. Only a SOL-quoted coin
+    has its amounts in SOL; other quotes (PUMP, xStocks, ...) leave them empty, so a non-SOL amount can't mark a coin
+    instant. create_pool on pumpswap is pump.fun's graduation, PumpPortal's 'migrate'."""
+    if not isinstance(d, dict):
+        return None
+    d = d["data"] if isinstance(d.get("data"), dict) else d
+    kind, mint = d.get("txType"), d.get("mint")
+    if not isinstance(mint, str) or not mint:
+        return None
+    if kind == "create":
+        sol = d.get("quoteMint") in (None, SOL_MINT)
+        return {"txType": "create", "mint": mint, "traderPublicKey": d.get("traderPublicKey"), "name": d.get("name"),
+                "symbol": d.get("symbol"), "uri": d.get("uri"), "initialBuy": d.get("initialBuy"),
+                "solAmount": d.get("quoteAmount") if sol else None,
+                "marketCapSol": d.get("marketCapQuote") if sol else None, "signature": d.get("signature")}
+    if kind == "create_pool" and d.get("source") in (None, "pumpswap"):
+        return {"txType": "migrate", "mint": mint, "pool": d.get("pool"), "signature": d.get("signature")}
+    return None
+
+
 def schedule_coin(store, coin, kinds=ALL_KINDS):
     created, mint = coin["created"], coin["mint"]
     if "dex" in kinds:
@@ -44,8 +68,10 @@ def schedule_coin(store, coin, kinds=ALL_KINDS):
 
 
 class Feed(threading.Thread):
-    def __init__(self, store, log=print):
-        super().__init__(daemon=True, name="feed")
+    URL, SUBSCRIBE, SOURCE, KINDS = WS_URL, ("subscribeNewToken", "subscribeMigration"), None, ALL_KINDS
+
+    def __init__(self, store, log=print, name="feed"):
+        super().__init__(daemon=True, name=name)
         self.store, self.log = store, log
         self.stats = {"created": 0, "migrated": 0, "reconnects": 0}
         self.stop = threading.Event()
@@ -63,11 +89,18 @@ class Feed(threading.Thread):
         if ev is None:
             return
         kind, row = ev
+        if self.SOURCE and kind in ("create", "migrate"):
+            row["source"] = self.SOURCE                  # which feed brought it (coins.source; 'live' = PumpPortal)
         if kind == "create":
             self.store.append("events", {**row, "ev": "create"}, now)
             if self.store.add_coin(row):
-                schedule_coin(self.store, row)
+                schedule_coin(self.store, row, self.KINDS)
                 self.stats["created"] += 1
+            elif self.SOURCE is None and self.store.adopt(row["mint"]):
+                # PumpDev had it first (snapshots only): PumpPortal sends it too, so it gets everything else now,
+                # timed from when it was first seen -- exactly as if PumpPortal alone had sent it
+                coin = self.store.coin(row["mint"])
+                schedule_coin(self.store, coin, tuple(k for k in ALL_KINDS if k not in PumpDevFeed.KINDS))
         elif kind == "migrate":
             self.store.append("events", {**row, "ev": "migrate"}, now)
             self.store.mark_migrated(row["mint"], now)
@@ -79,17 +112,37 @@ class Feed(threading.Thread):
         backoff = 2
         while not self.stop.is_set():
             try:
-                with connect(WS_URL, max_size=2 ** 22, open_timeout=20) as ws:
-                    ws.send(json.dumps({"method": "subscribeNewToken"}))
-                    ws.send(json.dumps({"method": "subscribeMigration"}))
+                with connect(self.URL, max_size=2 ** 22, open_timeout=20) as ws:
+                    for method in self.SUBSCRIBE:
+                        ws.send(json.dumps({"method": method}))
                     self.on_connected(time.time())
                     backoff = 2
-                    self.log("feed connected")
+                    self.log(f"{self.name} connected")
                     while not self.stop.is_set():
                         raw = ws.recv(timeout=180)       # no launch for 3 minutes = something is wrong
                         self.handle(json.loads(raw), time.time())
             except Exception as e:  # noqa: BLE001 -- keep recording whatever happens
                 self.stats["reconnects"] += 1
-                self.log(f"feed error {type(e).__name__}: {str(e)[:200]} -- reconnect in {backoff}s")
+                self.log(f"{self.name} error {type(e).__name__}: {str(e)[:200]} -- reconnect in {backoff}s")
                 self.stop.wait(backoff)
                 backoff = min(backoff * 2, 120)
+
+
+class PumpDevFeed(Feed):
+    """The second launch feed: the same storage and scheduling as Feed, from PumpDev's socket. A coin both feeds send
+    is stored once (whichever arrives first sets `created`); 'dup' counts the ones PumpPortal had already sent."""
+    URL, SUBSCRIBE, SOURCE, KINDS = PUMPDEV_WS, ("subscribeNewToken",), "pumpdev", ("dex",)
+
+    def __init__(self, store, log=print):
+        super().__init__(store, log=log, name="pumpdev")
+        self.stats = {"created": 0, "dup": 0, "migrated": 0, "reconnects": 0}
+
+    def handle(self, d, now):
+        self.last_msg = now
+        p = pumpdev_to_portal(d)
+        if p is None:
+            return
+        n = self.stats["created"]
+        super().handle(p, now)
+        if p["txType"] == "create" and self.stats["created"] == n:
+            self.stats["dup"] += 1

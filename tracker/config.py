@@ -15,6 +15,15 @@ DEX_PER_MIN, DEX_BURST = 15, 2
 DEX_LIST_PER_MIN, DEX_LIST_BURST = 3, 2
 
 WS_URL = "wss://pumpportal.fun/api/data"
+# A second launch feed (research/data_sources/tracker_feed/REPORT.md): PumpPortal's free socket sends only ~39% of
+# pump.fun launches (26 Oct, against the collector); PumpDev's free socket sends them all, in nearly the same shape.
+# Both run; a coin either one sends is stored once. A coin only PumpDev sends (coins.source = 'pumpdev') gets the
+# DexScreener snapshots only (so it can reach the Running list), no pump.fun trades or grades: the 26 Oct test showed
+# those would fill the pump.fun budget and drop ~14% of the 10-minute trade grabs. A coin PumpPortal also sends is
+# an ordinary coin ('live'), whichever feed was first. False = PumpPortal only.
+PUMPDEV_ON = True
+PUMPDEV_WS = "wss://pumpdev.io/ws"
+SOL_MINT = "So11111111111111111111111111111111111111112"
 DEX_URL = "https://api.dexscreener.com/tokens/v1/solana/"
 PUMP_TRADES = "https://swap-api.pump.fun/v2/coins/{mint}/trades"
 PUMP_CANDLES = "https://swap-api.pump.fun/v2/coins/{mint}/candles"
