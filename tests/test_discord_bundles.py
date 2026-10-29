@@ -3,7 +3,6 @@ a line on every card and scan, never wait, never stop posting when the source br
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import json
 import tempfile
-from datetime import datetime, timezone
 from tests._t import run
 from discord_bot import bundles as B
 from discord_bot import core
@@ -22,20 +21,17 @@ GOOD = {"guild": "Candle", "channels": {"basic": "basic", "premium": "premium", 
         "test_guard_channel": "bot-test-guard"}
 
 
-def iso(ts):
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-
-
 def tr(slot, typ="buy", user="w", sol=1.0, tok=10_000_000, ts=T - 1, pos=1):
-    return {"slotIndexId": f"{slot:012d}{pos:010d}", "type": typ, "userAddress": user, "amountSol": sol,
-            "baseAmount": tok, "timestamp": iso(ts)}
+    """A pump.fun website-API trade (the shape seen 29 Oct) in block `slot`."""
+    return {"ordinalKey": f"{slot}-{pos}-0-{int(ts * 1000)}", "blockId": str(slot), "txIndex": pos, "eventIndex": 0,
+            "blockTimeMs": int(ts * 1000), "legIndex": 0, "side": typ, "kind": "swap", "venue": "pump",
+            "trader": {"address": user}, "baseAmount": {"raw": str(round(tok * 10**6)), "decimals": 6},
+            "quoteAmount": {"raw": str(round(sol * 10**9)), "decimals": 9},
+            "quote": {"id": "11111111111111111111111111111111", "decimals": 9}, "valueNative": str(sol)}
 
 
 def page(trades, more=False, nxt=None):
-    pg = {"hasMore": more, "limit": 100}
-    if nxt:
-        pg["nextCursor"] = nxt
-    return 200, {"trades": trades, "pagination": pg}
+    return 200, {"trades": trades, "cursor": (nxt or "NEXT") if more else None, "source": "indexed"}
 
 
 class Resp:
@@ -103,25 +99,25 @@ def test_creator_without_launch_buy():
     assert f["wallets"] == f["wallets_noncreator"] == 2 and f["supply_pct"] == f["supply_pct_noncreator"] == 50.0
 
 
-def test_cursor_is_older_than_launch_plus_window():
-    assert B.cursor_for(T + 5) == "0" * 22 + "-" + str(int((T + 5) * 1000))
+def test_reads_from_the_creation_trade():
     c, _ = client([page([tr(S0, user=DEV, tok=50_000_000), tr(S0, user="a", tok=150_000_000)])])
     f, status = c.lookup(MINT, T)
     url, params = c.session.calls[0]
-    assert status == "ok" and MINT in url and params["cursor"] == B.cursor_for(T + B.WINDOW_S)
-    assert params["limit"] == 100 and params["minSolAmount"] == 0
+    assert status == "ok" and MINT in url and "frontend-api-v3.pump.fun" in url
+    assert params == {"limit": 100, "after": "0-0-0-0"}           # oldest first from the creation trade
     assert f["supply_pct"] == 20.0 and f["wallets_noncreator"] == 1
 
 
 # ---------------------------------------------------------------- paging, budget, errors
 def test_launch_over_two_pages_continues_next_lookup():
-    first = [tr(S0 + 1, user="b", tok=100_000_000)] * 1
-    c, clock = client([page(first, more=True, nxt="CURSOR2"), page([tr(S0, user="a", tok=300_000_000)])])
+    c, clock = client([page([tr(S0, user="a", tok=300_000_000)], more=True, nxt="CURSOR2"),
+                       page([tr(S0 + 1, user="b", tok=100_000_000), tr(S0 + 3, user="c", tok=50_000_000)],
+                            more=True, nxt="CURSOR3")])
     assert c.lookup(MINT, T) == (None, "busy")                    # first page read; never waits for the second
     clock.t += 3
-    f, status = c.lookup(MINT, T + 3)
-    assert status == "ok" and c.session.calls[1][1]["cursor"] == "CURSOR2"
-    assert f["supply_pct"] == 40.0 and f["launch_slot"] == S0
+    f, status = c.lookup(MINT, T + 3)                             # past the first 3 blocks: no third page needed
+    assert status == "ok" and c.session.calls[1][1] == {"limit": 100, "cursor": "CURSOR2"}
+    assert f["supply_pct"] == 40.0 and f["launch_slot"] == S0 and len(c.session.calls) == 2
 
 
 def test_five_page_limit():
@@ -164,16 +160,24 @@ def test_errors_and_unknown_coins():
     assert client([], launch=None)[0].lookup(MINT, T) == (None, "error")       # tracker database unreadable
 
 
-def test_late_first_trade_reads_again_with_a_later_cursor():
-    late = T + 4                                                 # first trade later than the tracker's launch time
-    c, clock = client([page([tr(S0, user="a", tok=100_000_000, ts=late)]),
-                       page([tr(S0, user="a", tok=100_000_000, ts=late), tr(S0 + 2, user="b", tok=400_000_000,
-                                                                              ts=late + 1)])])
-    assert c.lookup(MINT, T)[1] == "busy"
-    clock.t += 3
+def test_answers_not_from_the_index_are_errors():
+    bad = [(200, {"trades": [tr(S0)], "cursor": None, "source": "vendor"}),       # not pump.fun's own index
+           (200, {"trades": [tr(S0)], "source": "indexed"}),                     # no cursor key
+           (200, {"trades": [], "cursor": "C", "source": "indexed"}),            # empty page that says there is more
+           (410, {"message": "deprecated"}), (503, {"degraded_lanes": ["trade_api.list_trades"]})]
+    c, clock = client(bad)
+    for _ in bad:
+        assert c.lookup(MINT, T) == (None, "error")
+        clock.t += 31
+
+
+def test_non_swap_events_and_odd_sol_quotes():
+    usdc = dict(tr(S0, user="a", tok=100_000_000), quote={"id": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"},
+                valueNative="2.5")
+    other = dict(tr(S0, user="b"), kind="migrate")
+    c, _ = client([page([usdc, other])])
     f, status = c.lookup(MINT, T)
-    assert status == "ok" and c.session.calls[1][1]["cursor"] == B.cursor_for(late + B.WINDOW_S)
-    assert f["supply_pct"] == 50.0
+    assert status == "ok" and f["wallets"] == 1 and f["sol"] == 2.5 and f["supply_pct"] == 10.0
 
 
 def test_cache_survives_a_restart_and_is_never_refetched():
@@ -356,14 +360,15 @@ class BrokenState:
 
 
 def test_odd_answers_never_raise():
-    bad_slot = dict(tr(S0), slotIndexId="abc")
-    bad_sol = dict(tr(S0), amountSol="lots")
-    bad_time = dict(tr(S0), timestamp="yesterday")
-    c, clock = client([page([bad_slot]), page([bad_sol]), page([bad_time]), page(["not a trade"])])
-    for _ in range(4):
+    bad_slot = dict(tr(S0), blockId="abc")
+    bad_sol = dict(tr(S0), quoteAmount={"raw": "lots", "decimals": 9})
+    bad_time = dict(tr(S0), blockTimeMs="yesterday")
+    bad_side = dict(tr(S0), side="swap")
+    c, clock = client([page([bad_slot]), page([bad_sol]), page([bad_time]), page([bad_side]), page(["not a trade"])])
+    for _ in range(5):
         assert c.lookup(MINT, T) == (None, "error")
         clock.t += 31
-    assert c.partial == {} and len(c.session.calls) == 4
+    assert c.partial == {} and len(c.session.calls) == 5
 
 
 def test_short_timeout():

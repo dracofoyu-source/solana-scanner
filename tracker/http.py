@@ -26,6 +26,7 @@ class Http:
         self.log, self.clock = log, clock
         self.stats = collections.defaultdict(lambda: {"calls": 0, "s429": 0, "errors": 0, "bad_json": 0})
         self.logged = {}                               # (host, status) -> when it was last logged
+        self.last_headers = {}                         # the last answer's headers, lower-case names (e.g. x-degraded)
 
     def _odd_status(self, host, status):
         key = f"s{status}"
@@ -49,12 +50,14 @@ class Http:
                 elif not bucket.try_take():
                     return 0, None
             st["calls"] += 1
+            self.last_headers = {}
             try:
                 r = self.session.get(url, params=params, timeout=timeout)
             except requests.RequestException as e:
                 st["errors"] += 1
                 self.log(f"http error {host}: {type(e).__name__}: {str(e)[:120]}")
                 return 0, None
+            self.last_headers = {str(k).lower(): v for k, v in (getattr(r, "headers", None) or {}).items()}
             if r.status_code == 429:
                 st["s429"] += 1
                 try:

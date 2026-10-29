@@ -4,22 +4,42 @@ import json
 import tempfile
 from tests._t import run
 from tracker.store import Store
-from tracker.trades import fetch_new_trades, fetch_reason, gate, in_sample, program_code, save_trades, slot_key, trade_job
+from tracker.trades import (fetch_new_trades, fetch_reason, gate, in_sample, parse_trade, program_code, save_trades,
+                            slot_key, trade_job, v3_slot_key)
+
+BLOCK0 = 462_000_000                       # a 29 Oct-like slot: tr(n) is in block BLOCK0 + n
 
 
-def tr(slot, wallet="W", side="buy", ts=1792030000):
-    return {"slotIndexId": f"{slot:018d}0000", "timestamp": f"2026-10-15T01:{slot % 60:02d}:00.000Z", "userAddress": wallet,
-            "type": side, "amountSol": "0.5", "baseAmount": "1000.0", "priceSol": "0.0000000280", "program": "pump"}
+def key(n, tx=0):
+    return (BLOCK0 + n) * 10**6 + tx
+
+
+def tr(slot, wallet="W", side="buy", ts=1792030000, tx=0, event=3, venue="pump", **kw):
+    """A pump.fun website-API trade (the shape seen 29 Oct) in block BLOCK0 + slot."""
+    block = BLOCK0 + slot
+    t = {"ordinalKey": f"{block}-{tx}-{event}-{(ts + slot) * 1000}", "blockId": str(block), "txIndex": tx,
+         "eventIndex": event, "blockTimeMs": (ts + slot) * 1000, "txId": f"sig{slot}-{tx}-{event}", "legIndex": 0,
+         "late": False, "isBackfill": False, "side": side, "kind": "swap", "venue": venue,
+         "pool": {"chainId": "solana:x", "address": "P"}, "trader": {"address": wallet},
+         "baseAmount": {"raw": "1000000000", "decimals": 6}, "quoteAmount": {"raw": "500000000", "decimals": 9},
+         "quote": {"id": "11111111111111111111111111111111", "decimals": 9}, "priceQuote": "0.0000000280",
+         "valueNative": "0.5"}
+    t.update(kw)
+    return t
+
+
+def body(trades, cursor=None):
+    return {"trades": trades, "cursor": cursor, "source": "indexed", "aggregates": {}}
 
 
 class PagedHttp:
-    """pages: list of (trades newest-first, hasMore)."""
+    """pages: list of (trades newest-first, more)."""
     def __init__(self, pages): self.pages, self.calls = pages, []
     def get_json(self, url, params=None, timeout=20):
         self.calls.append(params)
         i = len(self.calls) - 1
         trades, more = self.pages[i]
-        return 200, {"trades": trades, "pagination": {"nextCursor": f"cur{i + 1}", "hasMore": more}}
+        return 200, body(trades, f"cur{i + 1}" if more else None)
 
 
 def coin(**kw):
@@ -45,10 +65,10 @@ def test_gate_cases():
 
 def test_fetch_stops_at_last_slot():
     h = PagedHttp([([tr(s) for s in range(10, 5, -1)], True), ([tr(s) for s in range(5, 0, -1)], True)])
-    trades, complete, pages = fetch_new_trades(h, "m", 3)
-    assert [slot_key(t["slotIndexId"]) for t in trades] == [4, 5, 6, 7, 8, 9, 10]
+    trades, complete, pages = fetch_new_trades(h, "m", key(3))
+    assert [t.row[6] for t in trades] == [key(s) for s in range(4, 11)]
     assert complete is True and pages == 2
-    assert h.calls[0]["cursor"] == "0" and h.calls[1]["cursor"] == "cur1"
+    assert h.calls == [{"limit": 100}, {"limit": 100, "cursor": "cur1"}]    # no old cursor "0" / minSolAmount
 
 
 def test_fetch_all_when_no_last_slot():
@@ -78,16 +98,20 @@ class RawHttp:
 
 
 def page(slots, more, cursor="c1"):
-    return 200, {"trades": [tr(s) for s in slots], "pagination": {"nextCursor": cursor, "hasMore": more}}
+    return 200, body([tr(s) for s in slots], cursor if more else None)
 
 
 def test_odd_pages_never_count_as_complete():   # practice-trader review 16 Oct: a hole must not look complete
     first = page(range(10, 5, -1), True)
-    odd = {"empty page that says there is more": (200, {"trades": [], "pagination": {"hasMore": True, "nextCursor": "c2"}}),
+    odd = {"empty page that says there is more": (200, body([], "c2")),
            "error body": (200, {"error": "internal"}),
-           "no pagination": (200, {"trades": [tr(5)]}),
-           "more but no cursor": (200, {"trades": [tr(5)], "pagination": {"hasMore": True}}),
-           "trades not a list": (200, {"trades": "x", "pagination": {"hasMore": False}})}
+           "no cursor key": (200, {"trades": [tr(5)], "source": "indexed"}),
+           "empty cursor": (200, body([tr(5)], "")),
+           "not pump.fun's own index": (200, {**body([tr(5)]), "source": "vendor"}),
+           "no source": (200, {"trades": [tr(5)], "cursor": None}),
+           "trades not a list": (200, {**body([]), "trades": "x"}),
+           "410 deprecated": (410, None),
+           "503 degraded lanes": (503, None)}
     for name, bad in odd.items():
         trades, complete, pages = fetch_new_trades(RawHttp([first, bad]), "m", None)
         assert complete is False and pages == 2, name
@@ -95,47 +119,112 @@ def test_odd_pages_never_count_as_complete():   # practice-trader review 16 Oct:
     assert complete is False and trades == []
 
 
-def test_trade_without_slot_or_time_is_a_bad_page():   # a key of 0 would stop the grab early, as if caught up
-    no_slot = dict(tr(4)); no_slot.pop("slotIndexId")
-    no_time = dict(tr(4)); no_time["timestamp"] = "yesterday"
-    for bad in (no_slot, no_time):
-        ans = (200, {"trades": [tr(9), bad], "pagination": {"hasMore": False}})
-        trades, complete, pages = fetch_new_trades(RawHttp([ans]), "m", 2)
+def test_trade_it_cannot_read_is_a_bad_page():   # a key of 0 would stop the grab early, as if caught up
+    no_block = dict(tr(4)); no_block.pop("blockId")
+    no_time = tr(4, blockTimeMs=0)
+    odd_side = tr(4, side="swap")
+    big_tx = tr(4, tx=10**6)                       # would no longer fit block x 1e6 + tx
+    no_amount = dict(tr(4)); no_amount.pop("baseAmount")
+    no_trader = dict(tr(4)); no_trader.pop("trader")
+    for bad in (no_block, no_time, odd_side, big_tx, no_amount, no_trader):
+        ans = (200, body([tr(9), bad]))
+        trades, complete, pages = fetch_new_trades(RawHttp([ans]), "m", key(2))
         assert complete is False and pages == 1
 
 
 def test_quiet_coin_page_is_complete():         # nothing new since the last grab: the answer starts at the known trade
-    trades, complete, pages = fetch_new_trades(RawHttp([page([7, 6], False)]), "m", 7)
+    trades, complete, pages = fetch_new_trades(RawHttp([page([7, 6], False)]), "m", key(7))
     assert trades == [] and complete is True and pages == 1
 
 
 def test_cut_short_answers_never_complete():    # pump.fun lists the whole history: these shapes mean a cut-short reply
-    empty = (200, {"trades": [], "pagination": {"hasMore": False}})
-    assert fetch_new_trades(RawHttp([empty]), "m", 7)[1] is False          # a top-up that never reached slot 7
+    empty = (200, body([]))
+    assert fetch_new_trades(RawHttp([empty]), "m", key(7))[1] is False     # a top-up that never reached slot 7
     assert fetch_new_trades(RawHttp([empty]), "m", None)[1] is False       # an empty first grab of a busy coin
-    assert fetch_new_trades(RawHttp([page([12, 11], False)]), "m", 7)[1] is False
+    assert fetch_new_trades(RawHttp([page([12, 11], False)]), "m", key(7))[1] is False
 
 
 def test_known_trade_found_before_other_checks():
-    no_slot = dict(tr(3)); no_slot.pop("slotIndexId")
-    ans = (200, {"trades": [tr(12), tr(9), no_slot], "pagination": {"hasMore": True}})
-    trades, complete, pages = fetch_new_trades(RawHttp([ans]), "m", 9)
-    assert complete is True and [slot_key(t["slotIndexId"]) for t in trades] == [12]
+    no_block = dict(tr(3)); no_block.pop("blockId")
+    ans = (200, body([tr(12), tr(9), no_block], "c1"))
+    trades, complete, pages = fetch_new_trades(RawHttp([ans]), "m", key(9))
+    assert complete is True and [t.row[6] for t in trades] == [key(12)]
 
 
 def test_save_trades_updates_coin():
     d, s = mk(clock=lambda: 1792030000.0)
-    rows = [tr(7, "A"), tr(8, "B", "sell"), tr(9, "A")]
+    rows = [parse_trade(t, "m") for t in (tr(7, "A"), tr(8, "B", "sell"), tr(9, "A"))]
     assert save_trades(s, "m", 2, rows, True, 1, 1792030000.0) == 3
     c = s.coin("m")
-    assert (c["last_slot"], c["trades_saved"], c["trade_fetches"]) == (9, 3, 1)
+    assert (c["last_slot"], c["trades_saved"], c["trade_fetches"]) == (key(9), 3, 1)
     s.flush()
     f = next((pathlib.Path(d.name) / "trades").glob("*.jsonl.gz"))
     row = json.loads(gzip.open(f, "rt", encoding="utf-8").readline())
     w = [t[1] for t in row["new"]]
     assert w[0] == w[2] != w[1]
-    assert row["new"][1][2] == "s" and row["new"][0][6] == "c" and row["new"][0][7] == 7
+    assert row["new"][1][2] == "s" and row["new"][0][6] == "c" and row["new"][0][7] == key(7)
+    assert row["src"] == "fe-v3" and list(row)[:7] == ["mint", "age", "fetched", "pages", "complete", "why", "new"]
     s.close()
+
+
+def test_real_website_trade_gives_the_old_row():
+    """A real 29 Oct website-API trade (3GbTr1f5..., its creation buy) -> the row the old list gave, field by field."""
+    t = {"ordinalKey": "462129369-207-3-1793116612000", "blockId": "462129369", "txIndex": 207, "eventIndex": 3,
+         "blockTimeMs": 1793116612000, "txId": "3ydc", "legIndex": 0, "late": False, "isBackfill": False,
+         "side": "buy", "kind": "swap", "venue": "pump", "pool": {"chainId": "solana:x", "address": "5koc"},
+         "trader": {"address": "D1Xz8GMudaNfJoaXfLSJsNJNkNVp4XEQCx5iQG7xYrHm"},
+         "baseAmount": {"raw": "17376518166910", "decimals": 6}, "quoteAmount": {"raw": "493827159", "decimals": 9},
+         "quote": {"id": "11111111111111111111111111111111", "decimals": 9}, "priceUsd": "0.0000029",
+         "priceQuote": "0.000000028887029972", "quotePriceUsd": "100.8", "valueUsd": "49.8", "valueNative": "0.493827159"}
+    p = parse_trade(t, "3GbT")
+    assert p.wallet == "D1Xz8GMudaNfJoaXfLSJsNJNkNVp4XEQCx5iQG7xYrHm"
+    assert p.row == [1793116612, "b", float("0.493827159"), float("17376518.16691"), float("0.000000028887029972"),
+                     "c", 462129369000207]
+    assert p.order == (462129369, 207, 3, 0)
+
+
+def test_website_key_equals_the_old_slot_index_prefix():
+    """The website API's cursor holds the old 26-digit id (block 12 + tx 6 + event 8): same first 18 digits."""
+    old = "00046215376400038700000003"
+    assert v3_slot_key({"blockId": "462153764", "txIndex": 387}) == slot_key(old) == 462153764000387
+    assert v3_slot_key({"blockId": "462153764", "txIndex": 0}) == slot_key("0004621537640000000000")
+
+
+def test_pumpswap_wrapped_sol_and_per_coin_wallet():
+    """PumpSwap trades quote wrapped SOL; the bot the old list showed as a per-coin token account gets one wallet per
+    coin, as the lab learned it."""
+    bot = "HTVZVEQMBsNanubDPTs3CxDAEGNFQHJY8c1441iy2S5r"
+    t = tr(5, wallet=bot, side="sell", venue="pump_amm",
+           quote={"id": "So11111111111111111111111111111111111111112", "decimals": 9},
+           quoteAmount={"raw": "9833509", "decimals": 9}, priceQuote="0.000000019501894272")
+    a, b = parse_trade(t, "mintA"), parse_trade(t, "mintB")
+    assert a.wallet == f"{bot}:mintA" != b.wallet == f"{bot}:mintB"
+    assert a.row[1:3] == ["s", 0.009833509] and a.row[5] == "a"
+    assert parse_trade(tr(5, wallet="Other"), "mintA").wallet == "Other"
+
+
+def test_odd_quotes_and_kinds():
+    usdc = tr(5, quote={"id": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "decimals": 6},
+              quoteAmount={"raw": "50000000", "decimals": 6}, valueNative="0.4", priceQuote="0.05")
+    p = parse_trade(usdc, "m")                     # a curve priced in USDC: its SOL value, and SOL per token from it
+    assert p.row[2] == 0.4 and abs(p.row[4] - 0.4 / 1000.0) < 1e-15
+    no_dec = tr(5, quoteAmount={"raw": "500000000"}, quote={"id": "11111111111111111111111111111111"})
+    assert parse_trade(no_dec, "m").row[2] == 0.5  # SOL without its decimals (seen on a Raydium-launched coin): 9
+    assert parse_trade(tr(5, kind="add_liquidity"), "m") is None
+    # a page of only a non-swap event still reads as a page; it saves nothing
+    trades, complete, _ = fetch_new_trades(RawHttp([(200, body([tr(5, kind="migrate")]))]), "m", None)
+    assert trades == [] and complete is False      # an empty first grab is still cut short
+
+
+def test_saved_in_tape_order_whatever_the_page_order():
+    """Events of one transaction share a key; they are saved by event (then leg), and a trade seen on two pages (the
+    list grew between calls) counts once."""
+    p1 = [tr(9, event=5, wallet="C"), tr(9, event=1, wallet="A"), tr(9, event=3, wallet="B"), tr(8)]
+    p2 = [tr(8), tr(7)]
+    trades, complete, pages = fetch_new_trades(PagedHttp([(p1, True), (p2, False)]), "m", None)
+    assert [t.order[2] for t in trades if t.row[6] == key(9)] == [1, 3, 5]
+    assert [t.wallet for t in trades][-3:] == ["A", "B", "C"]
+    assert len(trades) == 5 and complete is True and pages == 2
 
 
 def test_trade_job_low_disk():
@@ -167,14 +256,14 @@ def test_trade_job_error_midway_saves_nothing():
         def get_json(self, url, params=None, timeout=20):
             self.n += 1
             if self.n == 1:
-                return 200, {"trades": [tr(s) for s in range(10, 5, -1)], "pagination": {"nextCursor": "c1", "hasMore": True}}
+                return 200, body([tr(s) for s in range(10, 5, -1)], "c1")
             return 0, None
     d, s = mk(clock=lambda: 5000.0)
-    s.update_coin("m", last_m5=50, last_slot=2)
+    s.update_coin("m", last_m5=50, last_slot=key(2))
     s.schedule("m", "trades", 10, 1.0, deadline=6000.0)
     trade_job(s, HalfBad(), "m", 10)
     c = s.coin("m")
-    assert c["last_slot"] == 2 and c["trades_saved"] == 0      # nothing lost: the retry starts from slot 2
+    assert c["last_slot"] == key(2) and c["trades_saved"] == 0  # nothing lost: the retry starts from slot 2
     assert tuple(s.db.execute("SELECT state, due FROM checkpoints").fetchone()) == (0, 5060.0)   # retried in 60 s
     s.close()
 
@@ -186,11 +275,14 @@ def test_slot_key_handles_both_id_formats():
     assert slot_key("00045695242800069100030304") < slot_key("0004572166510008620000")
 
 
-def test_save_trades_with_26_digit_ids():
+def test_save_trades_keeps_old_and_new_keys_comparable():
+    """A coin with an old-list grab (last_slot from a slotIndexId) topped up from the website API: one key scale."""
     d, s = mk()
-    t = {**tr(1), "slotIndexId": "00045695242800069100030304"}
-    assert save_trades(s, "m", 2, [t], True, 1, 1792030000.0) == 1        # no OverflowError
-    assert s.coin("m")["last_slot"] == 456952428000691
+    s.update_coin("m", last_slot=slot_key("00046200000500000300000001"))     # block 462000005, tx 3
+    t = parse_trade(tr(5, tx=4), "m")                                        # same block, a later transaction
+    assert t.row[6] > s.coin("m")["last_slot"]
+    assert save_trades(s, "m", 60, [t], True, 1, 1792030000.0) == 1        # no OverflowError
+    assert s.coin("m")["last_slot"] == key(5, tx=4)
     s.close()
 
 
@@ -338,8 +430,7 @@ def test_first_download_failure_past_the_top_up_cap_is_retried():
             if self.calls == self.fail:
                 return 429, None
             i = self.calls - 1
-            return 200, {"trades": [tr(10**6 - 2 * i), tr(10**6 - 2 * i - 1)],
-                         "pagination": {"nextCursor": f"c{i + 1}", "hasMore": True}}
+            return 200, body([tr(10**6 - 2 * i), tr(10**6 - 2 * i - 1)], f"c{i + 1}")
     bad = (TRADE_MAX_PAGES + TRADE_MAX_PAGES_FIRST) // 2
     d, s = mk(clock=lambda: 5000.0)
     s.update_coin("m", last_m5=500, m5_at10=500, peak_at10=500)

@@ -16,8 +16,20 @@ DEX_LIST_PER_MIN, DEX_LIST_BURST = 3, 2
 
 WS_URL = "wss://pumpportal.fun/api/data"
 DEX_URL = "https://api.dexscreener.com/tokens/v1/solana/"
-PUMP_TRADES = "https://swap-api.pump.fun/v2/coins/{mint}/trades"
-PUMP_CANDLES = "https://swap-api.pump.fun/v2/coins/{mint}/candles"
+# pump.fun's website API (owner 29 Oct). The old swap-api.pump.fun/v2 trades + candles answer 410 "deprecated" since
+# 28 Oct 2026 03:06 EDT; these are what pump.fun's own site reads now (research/pumpfun-410: 5,530/5,530 saved trades
+# and 42/42 runner labels the same). No key; x-ratelimit-limit 600 a minute per IP.
+PUMP_CHAIN = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+PUMP_TRADES = "https://frontend-api-v3.pump.fun/trades/" + PUMP_CHAIN + "/{mint}"
+PUMP_CANDLES = "https://frontend-api-v3.pump.fun/candles/" + PUMP_CHAIN + "/{mint}"
+SOL_QUOTES = ("11111111111111111111111111111111",              # SOL on the bonding curve
+              "So11111111111111111111111111111111111111112")    # wrapped SOL on PumpSwap
+# Wallets the old trade list gave as a different address in every coin (their per-coin token account) and the new
+# one gives as the real wallet: saved as "<wallet>:<mint>", so the lab's wallet clues stay as they were learned.
+# Seen 29 Oct: a PumpSwap bot (the transaction signer), new in v3, 21 of a graduated coin's first 100 PumpSwap trades.
+PUMP_PER_COIN_WALLETS = ("HTVZVEQMBsNanubDPTs3CxDAEGNFQHJY8c1441iy2S5r",)
+CANDLE_COUNT = 300                # bars per call (the API answers 400 above 300; the old one gave 1,000)
+CANDLE_MAX_PAGES = {"1m": 5, "5m": 3}   # launch..15 h <= 901 one-minute bars (4 pages); ..25.5 h <= 307 five-minute (2)
 
 SNAPSHOT_AGES_MIN = [1, 2, 3, 5, 10, 15, 30, 60, 120, 240, 480, 1440]
 BATCH_WAIT_S = 20                 # a DexScreener batch waits at most this long to fill up to 30 coins
@@ -65,7 +77,10 @@ HORIZON_H = 24
 FLUSH_S = 20
 MIN_FREE_GB = 5
 AUDIT_EVERY_DAYS, AUDIT_N = 7, 200
-PRIO = {"grade1m": 0, "grade5m": 0, "trades": 1, "audit": 3}   # grading must never starve behind trades
+PRIO = {"grade1m": 0, "grade5m": 0, "trades": 1, "grade_late": 2, "audit": 3}   # grading must never starve behind trades
+# ...except a 24 h grade already this many hours overdue (a backlog after an outage, like 28-29 Oct): it waits behind the
+# live 10/60-minute trade downloads, whose 15/30-minute deadlines would otherwise expire into new holes
+GRADE_LATE_H = 2
 # GMGN's X tracker (owner 17 Oct: "integrate X calls into the coin tracker"): tweets that mention a coin, from GMGN's
 # own public feed (no sign-in; it refuses Python's default identity, so it gets a browser one, like Candle's holder
 # map).
