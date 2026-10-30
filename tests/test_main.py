@@ -337,6 +337,17 @@ def test_sleep_jump_records_gap():
     t.store.close()
 
 
+def test_the_pumpdev_feed_is_wired_in_and_revived_with_its_counters():
+    d, t = mk(1000.0)
+    assert "pumpdev={'created': 0, 'dup': 0, 'migrated': 0, 'reconnects': 0}" in t.status_line()
+    t.pumpdev.stats["created"] = 5
+    new = t._new_thread("pumpdev")                       # what check_threads builds if the thread died (not started:
+    assert type(new).__name__ == "PumpDevFeed" and new.name == "pumpdev"   # tests never open PumpDev's socket)
+    assert new.stats is t.pumpdev.stats and new.stats["created"] == 5
+    assert type(t._new_thread("feed")).__name__ == "Feed" and type(t._new_thread("snapshotter")).__name__ == "Snapshotter"
+    t.store.close()
+
+
 def test_the_x_feed_is_wired_in_and_revived_with_its_memory():
     import requests
 

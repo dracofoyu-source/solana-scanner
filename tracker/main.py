@@ -15,8 +15,8 @@ from urllib.parse import urlsplit
 from tracker.api import ApiThread, RunningCache, dex_fetcher
 from tracker.config import (API_PORT, AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_LIST_BURST, DEX_LIST_PER_MIN,
                             DEX_PER_MIN, FLUSH_S, GRADE5M_AGE_H, GRADE_LATE_H, PRIO, PUMP_BURST, PUMP_CANDLES,
-                            PUMP_PER_MIN, PUMP_TRADES, TRADE_AGES_MIN)
-from tracker.feed import Feed
+                            PUMP_PER_MIN, PUMP_TRADES, PUMPDEV_ON, TRADE_AGES_MIN)
+from tracker.feed import Feed, PumpDevFeed
 from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job, is_candidate
 from tracker.http import Http
 from tracker.jobs import Job, JobQueue, Worker
@@ -53,6 +53,7 @@ class Tracker:
         self.dex_http = http or Http(self.buckets, log=log)
         self.queue = JobQueue(clock=clock)
         self.feed = Feed(self.store, log=log)
+        self.pumpdev = PumpDevFeed(self.store, log=log)     # the launches PumpPortal's free stream leaves out
         self.snapshotter = Snapshotter(self.store, self.dex_http, log=log)
         # GMGN's public lists, recorded for later clues (owner 17 Oct): X tweets that name a coin, smart-money trades,
         # Telegram calls. Each has its own session.
@@ -231,7 +232,8 @@ class Tracker:
             new = GMGN_FEEDS[name](self.store, session=self.gmgn_sessions[name], log=log)
             new.stats, new.seen = old.stats, old.seen           # same counters, and nothing saved twice
             return new
-        new = Feed(self.store, log=log) if name == "feed" else Snapshotter(self.store, self.dex_http, log=log)
+        new = {"feed": lambda: Feed(self.store, log=log), "pumpdev": lambda: PumpDevFeed(self.store, log=log)}.get(
+            name, lambda: Snapshotter(self.store, self.dex_http, log=log))()
         new.stats = old.stats
         return new
 
@@ -257,7 +259,7 @@ class Tracker:
         revived += f" api={'up' if self.api.stats['up'] else 'down'} running={self.running.stats}"
         live = f" live={self.live.status_text(self.clock())}" if self.live else \
             (f" live=off: {self.live_off}" if self.live_off else "")
-        line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} x={self.xfeed.stats} "
+        line = (f"status feed={self.feed.stats} pumpdev={self.pumpdev.stats} snaps={self.snapshotter.stats} x={self.xfeed.stats} "
                 f"smart={self.smartfeed.stats} tg={self.tgfeed.stats} pump={dict(pump)}{revived} "
                 f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
                 f"{grades} free_gb={free:.1f}{live}")
@@ -288,7 +290,8 @@ class Tracker:
                 self._drop_live(f"{type(e).__name__}: {str(e)[:200]}")
         if (self.dir / "STOP").exists():
             # stop writers first, then flush + close
-            for t in (self.feed, self.snapshotter, self.xfeed, self.smartfeed, self.tgfeed, self.worker, self.api):
+            for t in (self.feed, self.pumpdev, self.snapshotter, self.xfeed, self.smartfeed, self.tgfeed, self.worker,
+                      self.api):
                 t.stop.set()
             for t in (self.snapshotter, self.worker, self.api):   # not GMGN's: a request in flight may take 15 s
                 if t.is_alive():
@@ -311,6 +314,8 @@ class Tracker:
         if self.start_threads:
             for name in ("feed", "snapshotter", "xfeed", "smartfeed", "tgfeed", "worker", "api"):
                 self.start_thread(name)
+            if PUMPDEV_ON:
+                self.start_thread("pumpdev")
         self.start_live()
         while not self.tick(self.clock()):
             time.sleep(2)

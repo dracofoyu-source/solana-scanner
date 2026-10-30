@@ -106,6 +106,12 @@ class Store:
                 pass
 
     # ------------------------------------------------------------------ coins
+    def adopt(self, mint):
+        """PumpPortal sent a coin PumpDev had sent first: it's an ordinary coin from now on. True if it changed."""
+        with self.lock:
+            return self.db.execute("UPDATE coins SET source='live' WHERE mint=? AND source='pumpdev'",
+                                   (mint,)).rowcount == 1
+
     def add_coin(self, row):
         cols = [c for c in COIN_COLS if c in row]
         with self.lock:

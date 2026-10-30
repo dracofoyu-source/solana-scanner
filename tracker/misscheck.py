@@ -301,8 +301,9 @@ def _ro(path):
     return db
 
 
+# coins only the second feed (PumpDev) sent are left out: the Helius credits go on the same coins as before it
 UNWATCHED = ("FROM coins WHERE created >= ? AND created <= ? AND migrated IS NULL AND COALESCE(trades_saved,0)=0 "
-             "AND COALESCE(x2_seen,0)=0 AND COALESCE(instant,0)=0")
+             "AND COALESCE(x2_seen,0)=0 AND COALESCE(instant,0)=0 AND COALESCE(source,'live') != 'pumpdev'")
 
 
 # ---------------------------------------------------------------- the loop
