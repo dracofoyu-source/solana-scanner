@@ -1,6 +1,7 @@
 """Result tracking and /stats (discord_bot/tracking.py, state.py's tracked table, sources.PriceClient, Runner.track):
 milestones once each, the -50% drop, the 24 h result, honest stats over every post."""
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import pathlib
 import tempfile
 from tests._t import run
 from discord_bot import texts, tracking
@@ -239,6 +240,96 @@ def test_price_client_batches():
         raise AssertionError("more than 30")
     except ValueError:
         pass
+
+
+class Routes:
+    """DexScreener stand-in: answers by URL kind, and counts the calls."""
+    def __init__(self, batch, token_pairs=None, pools=None):
+        self.batch, self.token_pairs, self.pools, self.urls = batch, token_pairs or {}, pools or {}, []
+
+    def get(self, url, timeout=None):
+        self.urls.append(url)
+        if "/token-pairs/" in url:
+            return Resp(200, self.token_pairs.get(url.rsplit("/", 1)[1], []))
+        if "/latest/dex/pairs/" in url:
+            return Resp(200, {"pairs": [self.pools[a] for a in url.rsplit("/", 1)[1].split(",") if a in self.pools]})
+        return Resp(200, self.batch)
+
+
+def dpair(mint, px, vol, dex, addr, liq=1000):
+    return {"baseToken": {"address": mint}, "priceUsd": str(px), "volume": {"h1": vol}, "dexId": dex,
+            "pairAddress": addr, "liquidity": {"usd": liq}}
+
+
+def test_graduated_coin_on_a_frozen_curve_pair_is_priced_from_its_pool():
+    # 29 Oct, live: the batch answer gave the dead curve pair at the graduation price (4.12e-5); the coin's own pairs
+    # list has the live pumpswap pool at 2.0e-6, plus stray pools: an empty meteora one and a thin one
+    curve = dpair("G", 4.12e-5, 950.0, "pumpfun", "CURVE")         # minutes after graduation: last hour's volume still
+    pool = dpair("G", 2.0e-6, 310.5, "pumpswap", "POOL")
+    stray = dpair("G", 5.2e-5, 0, "meteora", "STRAY", liq=12)
+    thin = dpair("G", 9e-6, 4000, "raydium", "THIN", liq=200)
+    s = Routes([curve, pair("A", 1.0)], token_pairs={"G": [stray, thin, pool, curve]},
+               pools={"POOL": dict(pool, priceUsd="1.5e-6")})
+    clock = Clock()
+    pc = PriceClient(session=s, clock=clock)
+    assert pc.prices(["G", "A"]) == {"G": 4.12e-5, "A": 1.0}             # not known to have graduated: as before
+    assert pc.prices(["G", "A"], graduated={"G"}) == {"G": 2.0e-6, "A": 1.0}
+    assert pc.pools["G"][0] == "POOL" and sum("/token-pairs/" in u for u in s.urls) == 1
+    clock.t += 300
+    assert pc.prices(["G", "A"], graduated={"G"}) == {"G": 1.5e-6, "A": 1.0}   # next round: its pool, one batched call
+    assert sum("/token-pairs/" in u for u in s.urls) == 1 and s.urls[-1].endswith("/POOL")
+    clock.t += 1800
+    pc.prices(["G"], graduated={"G"})
+    assert sum("/token-pairs/" in u for u in s.urls) == 2                       # the pool is looked up again in 30 min
+
+
+def test_a_graduated_coin_is_left_out_rather_than_given_the_frozen_price():
+    curve = dpair("G", 4.12e-5, 0, "pumpfun", "CURVE")
+    pc = PriceClient(per_min=1, burst=1, session=Routes([curve], token_pairs={"G": []}), clock=Clock())
+    assert pc.prices(["G"], graduated={"G"}) == {}                              # no budget for the lookup: next round
+    pc = PriceClient(session=Routes([curve], token_pairs={"G": [curve]}), clock=Clock())
+    assert pc.prices(["G"], graduated={"G"}) == {}                              # no real pool found: next round
+
+
+def test_a_quiet_coin_still_on_its_curve_is_looked_up_rarely_and_keeps_its_price():
+    curve = dpair("Q", 3e-6, 0, "pumpfun", "CURVE")                    # no volume for an hour, not graduated
+    s = Routes([curve], token_pairs={"Q": [curve]})
+    clock = Clock()
+    pc = PriceClient(session=s, clock=clock)
+    assert pc.prices(["Q"]) == {"Q": 3e-6}                                     # no pool: the curve price, as before
+    clock.t += 300
+    assert pc.prices(["Q"]) == {"Q": 3e-6} and sum("/token-pairs/" in u for u in s.urls) == 1
+    clock.t += 1800
+    pc.prices(["Q"])
+    assert sum("/token-pairs/" in u for u in s.urls) == 2                       # looked at again after 30 minutes
+    clock.t += 1800 + 86400
+    pc.prices(["A"])                                                          # nothing suspect: no lookups
+    assert pc.pools["Q"] and len(pc.pools) == 1
+    pc.prices(["Q"])
+    assert len(pc.pools) == 1                                                 # old entries are dropped as it goes
+
+
+def test_frozen_lookups_are_capped_and_never_cost_the_price_round():
+    mints = [f"F{i}" for i in range(6)]
+    s = Routes([dpair(m, 4e-5, 0, "pumpfun", "C" + m) for m in mints],
+               token_pairs={m: [dpair(m, 2e-6, 5, "pumpswap", "P" + m)] for m in mints})
+    pc = PriceClient(session=s, clock=Clock())
+    got = pc.prices(mints, graduated=set(mints))
+    assert sum("/token-pairs/" in u for u in s.urls) == 3                       # STUCK_LOOKUPS a round
+    assert got == {m: 2e-6 for m in mints[:3]}                                  # the other 3 wait for the next round
+
+
+def test_tracker_db_knows_which_coins_graduated():
+    import sqlite3
+    from discord_bot.trackerdb import TrackerDB
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    path = pathlib.Path(d.name) / "tracker.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE coins(mint TEXT PRIMARY KEY, created REAL, creator TEXT, name TEXT, symbol TEXT, migrated REAL)")
+    db.executemany("INSERT INTO coins VALUES(?,?,?,?,?,?)", [("A", 1, "c", "a", "a", 5.0), ("B", 1, "c", "b", "b", None)])
+    db.commit(); db.close()
+    assert TrackerDB(path).graduated(["A", "B", "C"]) == {"A"}
+    assert TrackerDB(pathlib.Path(d.name) / "missing.db").graduated(["A"]) == set() and TrackerDB(path).graduated([]) == set()
 
 
 if __name__ == "__main__": run(globals())
