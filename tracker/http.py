@@ -37,10 +37,17 @@ class Http:
             self.logged[(host, status)] = now
             self.log(f"http {status} {host} (counted as {key}; logged at most every {STATUS_LOG_S // 60} min)")
 
+    def lane(self, url):
+        """A host can be split into lanes with their own budgets, keyed "<host>/<first path part>" (pump.fun's trades
+        vs its candles, 30 Oct): the lane when it has a bucket, else the host. Stats are kept per lane too."""
+        u = urlsplit(url)
+        key = f"{u.netloc}/{u.path.lstrip('/').split('/', 1)[0]}"
+        return key if key in self.buckets else u.netloc
+
     def get_json(self, url, params=None, timeout=20, max_tries=MAX_TRIES, wait=True):
         """Returns (status, data). status 0 = network error (or, with wait=False, no request budget free right now);
         data None when the body isn't JSON."""
-        host = urlsplit(url).netloc
+        host = self.lane(url)
         bucket = self.buckets.get(host)
         st = self.stats[host]
         for _ in range(max_tries):

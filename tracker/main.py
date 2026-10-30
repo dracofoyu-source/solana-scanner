@@ -1,4 +1,5 @@
-"""The tracker process: feed + snapshots + one pump.fun worker, driven by checkpoints saved in SQLite.
+"""The tracker process: feed + snapshots + two pump.fun workers (trade downloads; grades), driven by checkpoints saved
+in SQLite.
 
 Start: start_tracker.ps1 (or `python -m tracker.main`). Stop: stop_tracker.ps1 (creates data/v1/STOP).
 Watch-only: no wallet, no keys, never trades.
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 from tracker.api import ApiThread, RunningCache, dex_fetcher
 from tracker.config import (API_PORT, AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_LIST_BURST, DEX_LIST_PER_MIN,
                             DEX_PER_MIN, FLUSH_S, GRADE5M_AGE_H, GRADE_LATE_H, PRIO, PUMP_BURST, PUMP_CANDLES,
-                            PUMP_PER_MIN, PUMP_TRADES, TRADE_AGES_MIN)
+                            PUMP_PER_MIN, PUMP_TRADES, PUMP_TRADES_BURST, PUMP_TRADES_PER_MIN, TRADE_AGES_MIN)
 from tracker.feed import Feed
 from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job, is_candidate
 from tracker.http import Http
@@ -28,9 +29,11 @@ from tracker.tgfeed import TgFeed
 from tracker.trades import decided_now, fetch_reason, trade_job
 from tracker.xfeed import XFeed
 
-# the pump.fun budget is keyed by the URLs' own host: a host without a bucket would have no limit at all (29 Oct switch)
+# the pump.fun budget is keyed by the URLs' own host: a host without a bucket would have no limit at all (29 Oct switch).
+# Its trade list has a lane of its own (Http.lane, 30 Oct); the candles (and any other pump.fun path) use the host's.
 PUMP_HOST, DEX_HOST = urlsplit(PUMP_TRADES).netloc, "api.dexscreener.com"
-assert urlsplit(PUMP_CANDLES).netloc == PUMP_HOST, "trades and candles must share the one pump.fun budget"
+PUMP_TRADES_LANE = PUMP_HOST + "/" + urlsplit(PUMP_TRADES).path.lstrip("/").split("/", 1)[0]
+assert urlsplit(PUMP_CANDLES).netloc == PUMP_HOST, "the candles must use the pump.fun host's budget"
 PUMP_KINDS = ("grade1m", "trades", "grade5m")
 GMGN_FEEDS = {"xfeed": XFeed, "smartfeed": SmartFeed, "tgfeed": TgFeed}   # recorders of GMGN's public lists
 
@@ -46,12 +49,16 @@ class Tracker:
         self.clock = clock
         self.store = Store(self.dir, clock=clock, disk_free_gb=disk_free_gb)
         self.buckets = {PUMP_HOST: TokenBucket(PUMP_PER_MIN, PUMP_BURST),
+                        PUMP_TRADES_LANE: TokenBucket(PUMP_TRADES_PER_MIN, PUMP_TRADES_BURST),
                         DEX_HOST: TokenBucket(DEX_PER_MIN, DEX_BURST, on_demand_per_min=DEX_LIST_PER_MIN,
                                               on_demand_burst=DEX_LIST_BURST)}
         # one Http per thread (sessions aren't thread-safe), all sharing the same per-host buckets
         self.http = http or Http(self.buckets, log=log)
         self.dex_http = http or Http(self.buckets, log=log)
+        self.trade_http = http or Http(self.buckets, log=log)
+        # two queues, one worker each: grades wait on pump.fun's small candle budget, trade downloads on their own lane
         self.queue = JobQueue(clock=clock)
+        self.trade_queue = JobQueue(clock=clock)
         self.feed = Feed(self.store, log=log)
         self.snapshotter = Snapshotter(self.store, self.dex_http, log=log)
         # GMGN's public lists, recorded for later clues (owner 17 Oct): X tweets that name a coin, smart-money trades,
@@ -61,6 +68,7 @@ class Tracker:
         self.smartfeed = SmartFeed(self.store, session=smart_session, log=log, data_dir=self.dir)
         self.tgfeed = TgFeed(self.store, session=tg_session, log=log, data_dir=self.dir)
         self.worker = Worker(self.queue, log=log)
+        self.trade_worker = Worker(self.trade_queue, log=log, name="pump-trades")
         self.api_port = api_port
         # the running list's DexScreener calls use the same bucket (a 429 pauses both) but only its on-demand
         # allowance, so they never take the snapshots' calls and the snapshots never starve the list
@@ -167,13 +175,13 @@ class Tracker:
                         self.store.finish(m, kind, age, 3)
                         continue
                 if kind == "trades":
-                    fn = functools.partial(trade_job, self.store, self.http, m, age)
-                elif kind == "grade1m":
-                    fn = functools.partial(grade1m_job, self.store, self.http, m)
+                    fn = functools.partial(trade_job, self.store, self.trade_http, m, age)
+                    self.trade_queue.put(self._job(kind, m, age, r["due"], r["deadline"], fn))
                 else:
-                    fn = functools.partial(grade5m_job, self.store, self.http, m)
-                self.queue.put(self._job(kind, m, age, r["due"], r["deadline"], fn,
-                                         prio=self._grade_prio(kind, coin, now)))
+                    job = grade1m_job if kind == "grade1m" else grade5m_job
+                    fn = functools.partial(job, self.store, self.http, m)
+                    self.queue.put(self._job(kind, m, age, r["due"], r["deadline"], fn,
+                                             prio=self._grade_prio(kind, coin, now)))
                 added += 1
         last = self.store.meta_get("last_audit")
         if last is None:
@@ -227,6 +235,10 @@ class Tracker:
             new = Worker(self.queue, log=log)
             new.done, new.crashed = old.done, old.crashed       # keep the counters across the restart
             return new
+        if name == "trade_worker":
+            new = Worker(self.trade_queue, log=log, name="pump-trades")
+            new.done, new.crashed = old.done, old.crashed       # keep the counters across the restart
+            return new
         if name in GMGN_FEEDS:
             new = GMGN_FEEDS[name](self.store, session=self.gmgn_sessions[name], log=log)
             new.stats, new.seen = old.stats, old.seen           # same counters, and nothing saved twice
@@ -249,7 +261,17 @@ class Tracker:
                 log(f"thread {name} had stopped -- restarted ({self.revived[name]} so far)")
 
     def status_line(self):
-        pump = self.http.stats.get(PUMP_HOST, {}) if isinstance(self.http, Http) else {}
+        lanes = {}                                          # both workers' calls, per lane (candles = the host's budget)
+        if isinstance(self.http, Http):
+            for name, key in (("candles", PUMP_HOST), ("trades", PUMP_TRADES_LANE)):
+                lanes[name] = {}
+                for h in (self.http, self.trade_http):
+                    for k, v in h.stats.get(key, {}).items():
+                        lanes[name][k] = lanes[name].get(k, 0) + v
+        pump = {}                                           # the two lanes added up, as the line always showed
+        for lane in lanes.values():
+            for k, v in lane.items():
+                pump[k] = pump.get(k, 0) + v
         free = self.store.disk_free_gb()
         n, oldest = self.store.backlog(("grade1m", "grade5m"), self.clock())
         grades = f"grade_backlog={n}" + (f" (oldest {(self.clock() - oldest) / 60:.0f} min)" if n else "")
@@ -258,8 +280,10 @@ class Tracker:
         live = f" live={self.live.status_text(self.clock())}" if self.live else \
             (f" live=off: {self.live_off}" if self.live_off else "")
         line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} x={self.xfeed.stats} "
-                f"smart={self.smartfeed.stats} tg={self.tgfeed.stats} pump={dict(pump)}{revived} "
-                f"done={dict(self.worker.done)} dropped={dict(self.queue.dropped)} queue={self.queue.qsize()} "
+                f"smart={self.smartfeed.stats} tg={self.tgfeed.stats} pump={dict(pump)} pump_lanes={lanes}{revived} "
+                f"done={dict(self.worker.done + self.trade_worker.done)} "
+                f"dropped={dict(self.queue.dropped + self.trade_queue.dropped)} "
+                f"queue={self.queue.qsize()} trade_queue={self.trade_queue.qsize()} "
                 f"{grades} free_gb={free:.1f}{live}")
         return line + ("" if self.store.disk_ok() else " LOW DISK -- trades/candles paused")
 
@@ -288,9 +312,11 @@ class Tracker:
                 self._drop_live(f"{type(e).__name__}: {str(e)[:200]}")
         if (self.dir / "STOP").exists():
             # stop writers first, then flush + close
-            for t in (self.feed, self.snapshotter, self.xfeed, self.smartfeed, self.tgfeed, self.worker, self.api):
+            for t in (self.feed, self.snapshotter, self.xfeed, self.smartfeed, self.tgfeed, self.worker,
+                      self.trade_worker, self.api):
                 t.stop.set()
-            for t in (self.snapshotter, self.worker, self.api):   # not GMGN's: a request in flight may take 15 s
+            # not GMGN's: a request in flight may take 15 s
+            for t in (self.snapshotter, self.worker, self.trade_worker, self.api):
                 if t.is_alive():
                     t.join(timeout=10)
             if self.live:
@@ -309,7 +335,7 @@ class Tracker:
         log(f"tracker start pid={os.getpid()} data={self.dir} requeued={requeued} retired={self.retired}")
         (self.dir / "tracker.pid").write_text(str(os.getpid()))
         if self.start_threads:
-            for name in ("feed", "snapshotter", "xfeed", "smartfeed", "tgfeed", "worker", "api"):
+            for name in ("feed", "snapshotter", "xfeed", "smartfeed", "tgfeed", "worker", "trade_worker", "api"):
                 self.start_thread(name)
         self.start_live()
         while not self.tick(self.clock()):

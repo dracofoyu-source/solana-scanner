@@ -7,6 +7,7 @@ import time
 import urllib.request
 from tests._t import run
 from tracker.feed import schedule_coin
+from tracker.http import Http
 from tracker.main import Tracker
 
 def no_practice(why):                     # no practice version is making practice picks, and why not
@@ -32,8 +33,9 @@ def mk(now, **kw):
 
 def drain(t):
     n = 0
-    while (job := t.queue.get(0)) is not None:
-        job.fn(); n += 1
+    for q in (t.trade_queue, t.queue):
+        while (job := q.get(0)) is not None:
+            job.fn(); n += 1
     return n
 
 
@@ -182,7 +184,7 @@ def test_sleep_backlog_drops_expired_trade_jobs():
         added += n; passes += 1
     assert added == 100 * 2 and passes == 1          # 2 trade checkpoints each; non-candidate grade1m settled directly
     ran = drain(t)
-    assert ran == 0 and t.queue.dropped["trades"] == 200
+    assert ran == 0 and t.trade_queue.dropped["trades"] == 200
     st = dict(t.store.db.execute("SELECT kind, GROUP_CONCAT(DISTINCT state) FROM checkpoints "
                                  "WHERE kind IN ('trades','grade1m') GROUP BY kind").fetchall())
     assert st == {"trades": "4", "grade1m": "3"}  # grade1m settled without a download (non-candidates = 3)
@@ -246,7 +248,7 @@ def test_trades_younger_age_first_then_newest():
         t.store.schedule(mint, "trades", age, due, deadline=now + 600)
     t.schedule_pump(now)
     order = []
-    while (job := t.queue.get(0)) is not None:
+    while (job := t.trade_queue.get(0)) is not None:
         order.append(job.fn.args[2])
     assert order == ["C", "B", "D", "A"]
     t.store.close()
@@ -262,8 +264,11 @@ def test_grades_not_starved_by_trades():
         t.store.add_coin({"mint": f"t{i}", "created": now - 120, "last_m5": 40})   # busy: a download is due
         t.store.schedule(f"t{i}", "trades", 2, now - 10, deadline=now + 300)
     t.schedule_pump(now)
-    assert t.queue.qsize() == 51                             # the trade jobs really compete
+    # 30 Oct: trade downloads have their own queue and worker (pump.fun's trade list has its own budget), so a grade
+    # never waits behind them -- and they never wait behind the grades' slow candle calls
+    assert t.queue.qsize() == 1 and t.trade_queue.qsize() == 50
     assert t.queue.get(0).kind == "grade5m"
+    assert {t.trade_queue.get(0).kind for _ in range(50)} == {"trades"}
     t.store.close()
 
 
@@ -277,25 +282,44 @@ def test_overdue_grades_wait_behind_live_trade_downloads():
     t.store.add_coin({"mint": "t0", "created": now - 700, "last_m5": 40})
     t.store.schedule("t0", "trades", 10, now - 10, deadline=now + 900)
     t.schedule_pump(now)
-    assert [t.queue.get(0).kind for _ in range(2)] == ["trades", "grade5m"]
+    assert t.trade_queue.get(0).kind == "trades"             # its own queue (30 Oct): it never waits behind a grade
     t.store.add_coin({"mint": "ontime", "created": now - 26 * 3600, "trades_saved": 3})  # 30 min after its due time
     t.store.schedule("ontime", "grade5m", 25.5 * 60, now - 1800)
-    t.store.add_coin({"mint": "t1", "created": now - 700, "last_m5": 40})
-    t.store.schedule("t1", "trades", 10, now - 10, deadline=now + 900)
     t.schedule_pump(now)
-    assert t.queue.get(0).kind == "grade5m"
+    assert [t.queue.get(0).fn.args[2] for _ in range(2)] == ["ontime", "late"]   # an on-time grade goes first
     t.store.close()
 
 
 def test_pump_budget_covers_the_website_api_host():
-    """A host without a bucket has no limit at all: both pump.fun URLs must share the one bucket (29 Oct switch)."""
-    from urllib.parse import urlsplit
-    from tracker.config import PUMP_CANDLES, PUMP_TRADES
-    from tracker.main import PUMP_HOST
+    """A host without a bucket has no limit at all (29 Oct switch). 30 Oct: the trade list has a lane of its own; the
+    candles keep the host's budget (PUMP_PER_MIN, which live_context's timing bound also reads)."""
+    from tracker.config import PUMP_CANDLES, PUMP_PER_MIN, PUMP_TRADES, PUMP_TRADES_PER_MIN
+    from tracker.main import PUMP_HOST, PUMP_TRADES_LANE
     d, t = mk(1.0)
-    assert PUMP_HOST == "frontend-api-v3.pump.fun"
-    for url in (PUMP_TRADES, PUMP_CANDLES):
-        assert t.buckets.get(urlsplit(url).netloc) is t.buckets[PUMP_HOST]
+    h = Http(t.buckets)
+    assert PUMP_HOST == "frontend-api-v3.pump.fun" and PUMP_TRADES_LANE == "frontend-api-v3.pump.fun/trades"
+    assert h.lane(PUMP_TRADES.format(mint="M")) == PUMP_TRADES_LANE
+    assert h.lane(PUMP_CANDLES.format(mint="M")) == PUMP_HOST
+    assert h.lane("https://frontend-api-v3.pump.fun/coins/M") == PUMP_HOST          # anything else: the host's
+    assert t.buckets[PUMP_HOST].rate * 60 == PUMP_PER_MIN
+    assert t.buckets[PUMP_TRADES_LANE].rate * 60 == PUMP_TRADES_PER_MIN
+    t.store.close()
+
+
+def test_trade_downloads_use_their_own_worker_and_session():
+    """30 Oct: a grade waiting on the candles' budget must not hold up a 10-minute trade download."""
+    now = 100000.0
+    d, t = mk(now)
+    t.store.add_coin({"mint": "b", "created": now - 700, "last_m5": 40})
+    t.store.schedule("b", "trades", 10, now - 10, deadline=now + 900)
+    t.store.add_coin({"mint": "g", "created": now - 26 * 3600, "trades_saved": 3})
+    t.store.schedule("g", "grade5m", 25.5 * 60, now - 60)
+    t.trade_http = object()                                  # tell the two sessions apart (mk gives both one fake)
+    assert t.schedule_pump(now) == 2
+    trade, grade = t.trade_queue.get(0), t.queue.get(0)
+    assert trade.fn.args[1] is t.trade_http and grade.fn.args[1] is t.http
+    assert t.trade_worker.name == "pump-trades" and t.trade_worker.queue is t.trade_queue
+    assert "trade_queue=0" in t.status_line()
     t.store.close()
 
 
@@ -426,6 +450,13 @@ def test_dead_thread_is_revived():
     t.check_threads()
     assert t.worker is not old and t.worker.is_alive() and t.revived["worker"] == 1
     t.worker.stop.set(); t.worker.join(5)
+    t.start_thread("trade_worker")
+    old = t.trade_worker
+    old.stop.set(); old.join(5)
+    t.check_threads()
+    assert t.trade_worker is not old and t.trade_worker.is_alive() and t.revived["trade_worker"] == 1
+    assert t.trade_worker.queue is t.trade_queue and t.trade_worker.done is old.done
+    t.trade_worker.stop.set(); t.trade_worker.join(5)
     t.store.close()
 
 
@@ -522,12 +553,12 @@ def test_trade_jobs_needing_no_download_are_settled_when_scheduled():
     t.store.schedule("gone", "trades", 10, now - 5, deadline=now + 900)    # checkpoint without its coin
     assert t.schedule_pump(now) == 3
     queued = set()
-    while (job := t.queue.get(0)) is not None:
+    while (job := t.trade_queue.get(0)) is not None:
         queued.add(job.fn.args[2])
     assert queued == {"busy10", "nosnap", "busy60"}
     st = dict(t.store.db.execute("SELECT mint, state FROM checkpoints WHERE kind='trades'").fetchall())
     assert {m for m, v in st.items() if v == 3} == {"quiet10", "inst", "quiet60", "gone"}
-    assert t.queue.dropped["trades"] == 0
+    assert t.trade_queue.dropped["trades"] == 0
     t.store.close()
 
 

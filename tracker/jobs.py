@@ -1,4 +1,5 @@
-"""Priority queue of pump.fun jobs (1-minute grading, then trades, then 5-minute grading, then audits) + the single worker that runs them."""
+"""Priority queue of pump.fun jobs + the worker that runs one queue (since 30 Oct the tracker has two: trade downloads;
+grades and audits)."""
 import collections
 import heapq
 import threading
@@ -62,8 +63,8 @@ class JobQueue:
 
 
 class Worker(threading.Thread):
-    def __init__(self, queue, log=print):
-        super().__init__(daemon=True, name="pump-worker")
+    def __init__(self, queue, log=print, name="pump-worker"):
+        super().__init__(daemon=True, name=name)
         self.queue, self.log = queue, log
         self.stop = threading.Event()
         self.done = collections.Counter()

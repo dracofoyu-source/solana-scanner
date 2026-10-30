@@ -8,6 +8,11 @@ DB_PATH = DATA_DIR / "tracker.db"
 
 # Politeness budgets (shared IP with Candle's bot). pump.fun's edge blocks for 60 s after ~25 fast calls.
 PUMP_PER_MIN, PUMP_BURST = 20, 1      # strict 3 s spacing: bursts of 3 drew a 429 on 15 Oct
+# 30 Oct, pump.fun's website API: its candles share a small per-IP budget (7 fast calls drew a 429 "retry-after 4",
+# while x-ratelimit-remaining still said 599; at 20 a minute ~10% are refused) but its trade list doesn't (30 calls back
+# to back: all 200). So the trade list gets its own lane and worker: candle 429s and slow grades can't hold up the
+# live 10/60-minute trade downloads. PUMP_PER_MIN above stays the candles' budget (and live_context's timing bound).
+PUMP_TRADES_PER_MIN, PUMP_TRADES_BURST = 60, 2
 DEX_PER_MIN, DEX_BURST = 15, 2
 # The "Running now" list's on-demand calls (2 per refresh, at most one refresh a minute) get their own allowance on
 # top, so they never take the snapshots' calls. 17 Oct: sharing the 15 failed ~40% of refreshes; carving 2 out of the

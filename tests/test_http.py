@@ -69,6 +69,22 @@ def test_network_error():
     assert h.stats["x.test"]["errors"] == 1
 
 
+def test_a_lane_has_its_own_bucket_and_stats():
+    """30 Oct: "<host>/<first path part>" with a bucket of its own is a lane (pump.fun's trade list); other paths on
+    the host use the host's bucket. A 429 in one lane doesn't pause the other."""
+    lane, host = FakeBucket(), FakeBucket()
+    s = FakeSession([Resp(429, "x", {"Retry-After": "4"}), Resp(200, "[]", data=[]), Resp(200, "[]", data=[])])
+    h = Http({"x.test": host, "x.test/trades": lane}, session=s, log=lambda *a: None)
+    assert h.lane("https://x.test/trades/chain/M?limit=1") == "x.test/trades"
+    assert h.lane("https://x.test/candles/chain/M") == "x.test" and h.lane("https://x.test/") == "x.test"
+    assert h.lane("https://x.test/tradesX/M") == "x.test"
+    assert h.get_json("https://x.test/candles/chain/M") == (200, [])
+    assert host.blocks == [6] and host.waits == 2 and lane.waits == 0
+    assert h.get_json("https://x.test/trades/chain/M") == (200, [])
+    assert lane.waits == 1 and lane.blocks == []
+    assert h.stats["x.test"]["s429"] == 1 and h.stats["x.test/trades"]["calls"] == 1
+
+
 def test_host_without_bucket_not_limited():
     h, b, s = make([Resp(200, "[]", data=[])])
     assert h.get_json("https://other.test/p") == (200, [])
