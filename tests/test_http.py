@@ -115,4 +115,13 @@ def test_other_statuses_counted_and_logged_at_most_every_10_minutes():
     assert h.stats["x.test"]["errors"] == 0 and h.stats["x.test"]["bad_json"] == 0
 
 
+def test_last_answer_headers_are_kept_lower_case():
+    """Grading reads pump.fun's X-Degraded flag from here (29 Oct switch); what get_json returns is unchanged."""
+    h, b, s = make([Resp(200, headers={"X-Degraded": "trade_api", "x-ratelimit-remaining": "599"}, data={"a": 1}),
+                    requests.ConnectionError("down")])
+    assert h.get_json("https://x.test/a") == (200, {"a": 1})
+    assert h.last_headers == {"x-degraded": "trade_api", "x-ratelimit-remaining": "599"}
+    assert h.get_json("https://x.test/a") == (0, None) and h.last_headers == {}   # no answer: no stale headers
+
+
 if __name__ == "__main__": run(globals())

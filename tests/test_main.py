@@ -267,6 +267,38 @@ def test_grades_not_starved_by_trades():
     t.store.close()
 
 
+def test_overdue_grades_wait_behind_live_trade_downloads():
+    """29 Oct: after an outage ~1,800 24 h grades are overdue at once; they must not starve the live 10-minute trade
+    downloads (whose deadlines would expire into new holes). A grade on time still goes first."""
+    now = 400000.0
+    d, t = mk(now)
+    t.store.add_coin({"mint": "late", "created": now - 40 * 3600, "trades_saved": 3})     # 14.5 h overdue
+    t.store.schedule("late", "grade5m", 25.5 * 60, now - 14.5 * 3600)
+    t.store.add_coin({"mint": "t0", "created": now - 700, "last_m5": 40})
+    t.store.schedule("t0", "trades", 10, now - 10, deadline=now + 900)
+    t.schedule_pump(now)
+    assert [t.queue.get(0).kind for _ in range(2)] == ["trades", "grade5m"]
+    t.store.add_coin({"mint": "ontime", "created": now - 26 * 3600, "trades_saved": 3})  # 30 min after its due time
+    t.store.schedule("ontime", "grade5m", 25.5 * 60, now - 1800)
+    t.store.add_coin({"mint": "t1", "created": now - 700, "last_m5": 40})
+    t.store.schedule("t1", "trades", 10, now - 10, deadline=now + 900)
+    t.schedule_pump(now)
+    assert t.queue.get(0).kind == "grade5m"
+    t.store.close()
+
+
+def test_pump_budget_covers_the_website_api_host():
+    """A host without a bucket has no limit at all: both pump.fun URLs must share the one bucket (29 Oct switch)."""
+    from urllib.parse import urlsplit
+    from tracker.config import PUMP_CANDLES, PUMP_TRADES
+    from tracker.main import PUMP_HOST
+    d, t = mk(1.0)
+    assert PUMP_HOST == "frontend-api-v3.pump.fun"
+    for url in (PUMP_TRADES, PUMP_CANDLES):
+        assert t.buckets.get(urlsplit(url).netloc) is t.buckets[PUMP_HOST]
+    t.store.close()
+
+
 def test_non_candidate_grades_finished_without_queue():
     now = 200000.0
     d, t = mk(now)

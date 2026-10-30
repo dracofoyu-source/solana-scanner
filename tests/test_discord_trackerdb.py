@@ -56,4 +56,16 @@ def test_launch_for_the_bundle_check():
     assert TrackerDB(pathlib.Path(tempfile.mkdtemp()) / "nope.db").launch("ME") is None
 
 
+def test_initial_buy():
+    path = pathlib.Path(tempfile.mkdtemp()) / "tracker.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE coins(mint TEXT PRIMARY KEY, created REAL, creator TEXT, initial_buy REAL)")
+    db.executemany("INSERT INTO coins VALUES(?,?,?,?)", [("A", T, "d", 35209187.471), ("B", T, "d", None)])
+    db.commit()
+    db.close()
+    t = TrackerDB(path)
+    assert t.initial_buy("A") == 35209187.471 and t.initial_buy("B") is None and t.initial_buy("X") is None
+    assert TrackerDB(pathlib.Path(tempfile.mkdtemp()) / "nope.db").initial_buy("A") is None
+
+
 if __name__ == "__main__": run(globals())

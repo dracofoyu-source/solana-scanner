@@ -10,10 +10,12 @@ import os
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from tracker.api import ApiThread, RunningCache, dex_fetcher
 from tracker.config import (API_PORT, AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_LIST_BURST, DEX_LIST_PER_MIN,
-                            DEX_PER_MIN, FLUSH_S, PRIO, PUMP_BURST, PUMP_PER_MIN, TRADE_AGES_MIN)
+                            DEX_PER_MIN, FLUSH_S, GRADE5M_AGE_H, GRADE_LATE_H, PRIO, PUMP_BURST, PUMP_CANDLES,
+                            PUMP_PER_MIN, PUMP_TRADES, TRADE_AGES_MIN)
 from tracker.feed import Feed
 from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job, is_candidate
 from tracker.http import Http
@@ -26,7 +28,9 @@ from tracker.tgfeed import TgFeed
 from tracker.trades import decided_now, fetch_reason, trade_job
 from tracker.xfeed import XFeed
 
-PUMP_HOST, DEX_HOST = "swap-api.pump.fun", "api.dexscreener.com"
+# the pump.fun budget is keyed by the URLs' own host: a host without a bucket would have no limit at all (29 Oct switch)
+PUMP_HOST, DEX_HOST = urlsplit(PUMP_TRADES).netloc, "api.dexscreener.com"
+assert urlsplit(PUMP_CANDLES).netloc == PUMP_HOST, "trades and candles must share the one pump.fun budget"
 PUMP_KINDS = ("grade1m", "trades", "grade5m")
 GMGN_FEEDS = {"xfeed": XFeed, "smartfeed": SmartFeed, "tgfeed": TgFeed}   # recorders of GMGN's public lists
 
@@ -132,9 +136,16 @@ class Tracker:
         recently due -- under overload the stale ones expire instead of starving the fresh ones. Grades: by due."""
         return age * 1e10 - due if kind == "trades" else due
 
-    def _job(self, kind, mint, age, due, deadline, fn):
-        return Job(PRIO[kind], self._order(kind, age, due), next(self.seq), kind=kind, fn=fn, deadline=deadline,
-                   on_drop=functools.partial(self.store.finish, mint, kind, age, 4))
+    def _job(self, kind, mint, age, due, deadline, fn, prio=None):
+        return Job(PRIO[kind] if prio is None else prio, self._order(kind, age, due), next(self.seq), kind=kind, fn=fn,
+                   deadline=deadline, on_drop=functools.partial(self.store.finish, mint, kind, age, 4))
+
+    @staticmethod
+    def _grade_prio(kind, coin, now):
+        """A 24 h grade hours overdue (a backlog after an outage) waits behind the live trade downloads."""
+        if kind == "grade5m" and coin is not None and now > coin["created"] + (GRADE5M_AGE_H + GRADE_LATE_H) * 3600:
+            return PRIO["grade_late"]
+        return None
 
     def schedule_pump(self, now):
         added = 0
@@ -161,7 +172,8 @@ class Tracker:
                     fn = functools.partial(grade1m_job, self.store, self.http, m)
                 else:
                     fn = functools.partial(grade5m_job, self.store, self.http, m)
-                self.queue.put(self._job(kind, m, age, r["due"], r["deadline"], fn))
+                self.queue.put(self._job(kind, m, age, r["due"], r["deadline"], fn,
+                                         prio=self._grade_prio(kind, coin, now)))
                 added += 1
         last = self.store.meta_get("last_audit")
         if last is None:

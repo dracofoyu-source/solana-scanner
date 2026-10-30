@@ -1,19 +1,26 @@
 """24-hour grades from pump.fun candles: did the coin 10x after an alert at each decision moment?
 
-pump.fun returns only the latest 1,000 candles, so 1-minute candles are fetched at ~15 h (they still reach back to
-launch) and 5-minute candles at 24.5 h for the rest of the day. Candles are (ts_seconds, open, high, low, close), in SOL.
+1-minute candles are fetched at ~15 h and 5-minute candles at 25.5 h for the rest of the day (the old list returned only
+the latest 1,000 candles; the method stays). Candles are (ts_seconds, open, high, low, close), in SOL.
+
+Since 29 Oct 2026 they come from pump.fun's website API (config.PUMP_CANDLES; the old list answers 410): at most 300
+bars a call, paged back to launch, each list cut where the old one ended (1m at 15 h, 5m at 25.5 h). Re-grading 7
+coins from it gave the same runner label at 42/42 moments (research/pumpfun-410).
 """
 import bisect
 import math
 import random
 import time
 
-from tracker.config import (GRADE1M_AGE_H, GRADE5M_AGE_H, GRADE_GIVE_UP_H, GRADE_RETRY_S, HORIZON_H, LAUNCH_PRICE,
-                            MOMENTS_MIN, NONSTD_ANY_X, NONSTD_GRAD_HIGH_X, NONSTD_GRAD_X, NONSTD_MIN_CANDLES,
-                            NONSTD_PRE_X,
-                            PRICE_LISTS_MAX_DIFF, PUMP_CANDLES, RUNNER_MULT, RUNNER_WICK_MAX)
+from tracker.config import (CANDLE_COUNT, CANDLE_MAX_PAGES, GRADE1M_AGE_H, GRADE5M_AGE_H, GRADE_GIVE_UP_H,
+                            GRADE_RETRY_S, HORIZON_H, LAUNCH_PRICE, MOMENTS_MIN, NONSTD_ANY_X, NONSTD_GRAD_HIGH_X,
+                            NONSTD_GRAD_X, NONSTD_MIN_CANDLES, NONSTD_PRE_X, PRICE_LISTS_MAX_DIFF, PUMP_CANDLES,
+                            RUNNER_MULT, RUNNER_WICK_MAX)
 
 AUDIT_MAX_AGE_H = 72
+WIDTH_S = {"1m": 60, "5m": 300}
+CUT_H = {"1m": GRADE1M_AGE_H, "5m": GRADE5M_AGE_H}     # where each list ends: the old method (1m to 15 h, then 5m)
+SRC = "fe-v3"
 
 
 def is_candidate(coin):
@@ -95,16 +102,84 @@ def grade(moment_min, created, c1m, c5m, horizon_s=HORIZON_H * 3600):
             "coarse": coarse}
 
 
-def _fetch(store, http, coin, interval):
-    status, rows = http.get_json(PUMP_CANDLES.format(mint=coin["mint"]),
-                                 params={"interval": interval, "limit": 1000, "currency": "SOL",
-                                         "createdTs": int((coin["created"] - 120) * 1000)})
-    if status != 200 or not isinstance(rows, list):
+def parse_bars(rows):
+    """Website-API bars -> (ts_s, open, high, low, close), sorted: the same rules as parse_candles (high/low rebuilt
+    from open and close when missing; no time, open or close: left out). Two bars of one minute (two pools) are one."""
+    out = {}
+    for r in sorted(rows, key=lambda r: _num(r.get("openTimeMs")) or 0):
+        ts, o, c = _num(r.get("openTimeMs")), _num(r.get("open")), _num(r.get("close"))
+        if ts is None or o is None or c is None:
+            continue
+        h, lo = _num(r.get("high")), _num(r.get("low"))
+        b = (ts / 1000, o, max(o, c) if h is None else max(h, o, c), min(o, c) if lo is None else min(lo, o, c), c)
+        a = out.get(b[0])
+        out[b[0]] = b if a is None else (a[0], a[1], max(a[2], b[2]), min(a[3], b[3]), b[4])
+    return [out[k] for k in sorted(out)]
+
+
+def fetch_bars(http, coin, res, cut_s):
+    """(bars, None) from launch to the bar holding cut_s, or (None, why) = retry later, never grade.
+
+    Pages of at most 300 bars, newest page first, each `to` 1-999 ms inside the wanted bar so a retry is a new URL
+    (closed windows are cached at pump.fun's edge for up to an hour). Retry, never data: any non-200, an answer not
+    from pump.fun's own index (source != "indexed") or flagged X-Degraded, an odd bar, an empty page that says older
+    bars exist, a page that doesn't move back, the page cap before launch, an unfinished bar inside the window."""
+    w = WIDTH_S[res]
+    start = coin["created"] - 120                      # where the old list started (its createdTs)
+    to_ms = (int(cut_s // w) * w + w) * 1000 - 1 - random.randrange(999)
+    raw, prev = [], None
+    for _ in range(CANDLE_MAX_PAGES[res]):
+        st, d = http.get_json(PUMP_CANDLES.format(mint=coin["mint"]),
+                              params={"res": res, "count": CANDLE_COUNT, "measure": "price_native", "to": to_ms})
+        if st != 200 or not isinstance(d, dict) or not isinstance(d.get("candles"), list):
+            return None, f"http {st}"
+        if "x-degraded" in (getattr(http, "last_headers", None) or {}):
+            return None, "degraded"
+        if d.get("source") != "indexed":
+            return None, f"source {d.get('source')!r}"
+        page = d["candles"]
+        if not all(isinstance(r, dict) and type(r.get("openTimeMs")) is int for r in page):
+            return None, "odd bar"
+        if not page:
+            if d.get("hasOlder"):
+                return None, "empty page with older bars"
+            break
+        oldest = min(r["openTimeMs"] for r in page)
+        if prev is not None and oldest >= prev:
+            return None, "page did not move back"
+        raw += page
+        if d.get("hasOlder") is not True or oldest <= start * 1000:
+            break
+        prev, to_ms = oldest, oldest - 1 - random.randrange(999)
+    else:
+        return None, "page cap before launch"
+    newest = max((r["openTimeMs"] for r in raw), default=None)
+    if any(r.get("final") is False and r["openTimeMs"] != newest for r in raw):
+        return None, "unfinished bar inside the window"
+    lo_ms, hi_ms = (start - w) * 1000, cut_s * 1000
+    return parse_bars([r for r in raw if r.get("final") is not False and lo_ms < r["openTimeMs"] <= hi_ms]), None
+
+
+def traded(coin):
+    """Did this coin trade at all? Then an empty bar list is an unknown coin to pump.fun's index, not a quiet one."""
+    return is_candidate(coin) or (coin.get("sol_amount") or 0) > 0
+
+
+def _fetch(store, http, coin, interval, cut_s=None):
+    """Candles [[ts_s, o, h, l, c], ...] from launch to the cut (default: where the old list ended), or None = retry
+    later. Never raises: a crashed job is a permanent "dropped", so an odd answer of any shape is just None."""
+    cut_s = coin["created"] + CUT_H[interval] * 3600 if cut_s is None else cut_s
+    try:
+        bars, _why = fetch_bars(http, coin, interval, cut_s)
+    except Exception:  # noqa: BLE001
+        bars = None
+    if bars is None or (not bars and traded(coin)):    # never a "not alertable" label from an empty answer
         return None
-    candles = [list(c) for c in parse_candles(rows)]
+    candles = [list(c) for c in bars]
     if store.disk_ok():                                # low disk: still grade, just don't keep the raw candles
+        # "until": where the list ends (the old list reached its fetch time; a late fetch here stops at the cut)
         store.append("candles", {"mint": coin["mint"], "interval": interval, "fetched": time.time(),
-                                 "candles": candles})
+                                 "candles": candles, "src": SRC, "until": cut_s})
     return candles
 
 
@@ -204,6 +279,16 @@ def grade5m_job(store, http, mint):
         store.drop_candles1m(mint)
         return
     now = store.clock()
+    c1m = store.get_candles1m(mint)
+    if c1m is None:
+        # the 15 h fetch failed or never ran (28-29 Oct outage: ~1,440 coins): the website API keeps days of 1-minute
+        # bars, so get them now, cut at 15 h as always; on the last try the grade goes coarse (5-minute only), as before
+        c1m = _fetch(store, http, c, "1m")
+        if c1m is not None:
+            store.put_candles1m(mint, c1m)
+        elif now + GRADE_RETRY_S < c["created"] + GRADE_GIVE_UP_H * 3600:
+            store.reschedule(mint, "grade5m", GRADE5M_AGE_H * 60, now + GRADE_RETRY_S)
+            return
     c5m = _fetch(store, http, c, "5m")
     if c5m is None:
         if now < c["created"] + GRADE_GIVE_UP_H * 3600:
@@ -212,7 +297,7 @@ def grade5m_job(store, http, mint):
             _finish(store, mint, "grade5m", 4)
             store.drop_candles1m(mint)
         return
-    c1m = store.get_candles1m(mint) or []
+    c1m = c1m or []
     incomplete = truncated(c["created"], c1m, c5m) or price_lists_disagree(c1m, c5m)
     odd = nonstandard_curve(c["created"], c.get("migrated"), c1m, [] if incomplete else c5m)   # untrusted 5m: not used
     if incomplete and not odd:

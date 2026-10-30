@@ -354,4 +354,12 @@ def test_bot_uses_tuned_floor_and_cuts():
         dr.cleanup(), r2_dir.cleanup(), r3_dir.cleanup()
 
 
+def test_known_up_to_reads_where_the_list_ends():
+    """A late fetch since the 29 Oct switch stops at the tracker's cut: a call isn't 'covered' past it."""
+    assert tuner.known_up_to({"fetched": 500.0}) == 500.0                        # old records: their fetch time
+    assert tuner.known_up_to({"fetched": 500.0, "until": 300.0}) == 300.0
+    assert tuner.known_up_to({"fetched": 200.0, "until": 300.0}) == 200.0
+    assert tuner.known_up_to({"fetched": 500.0, "until": "x"}) == 500.0
+
+
 if __name__ == "__main__": run(globals())

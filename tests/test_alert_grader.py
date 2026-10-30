@@ -16,8 +16,13 @@ def five_min(start, prices, step=300):
     return [(start + i * step, p, p, p, p) for i, p in enumerate(prices)]
 
 
-def pump_rows(candles):
-    return [{"timestamp": int(c[0] * 1000), "open": c[1], "high": c[2], "low": c[3], "close": c[4]} for c in candles]
+def pump_page(candles, params):
+    """pump.fun's website candles API answering `params` over these candles (newest `count` up to `to`, oldest first)."""
+    upto = [c for c in candles if c[0] * 1000 <= params["to"]]
+    page = upto[-params["count"]:]
+    return 200, {"candles": [{"openTimeMs": int(c[0] * 1000), "open": str(c[1]), "high": str(c[2]), "low": str(c[3]),
+                              "close": str(c[4]), "final": True} for c in page],
+                 "hasOlder": len(upto) > len(page), "source": "indexed"}
 
 
 def add(store, book, mint, candidate=True, ck_state=0, try_id="H10a@T2", alert_age=125):
@@ -83,8 +88,8 @@ def test_a_coin_the_tracker_skipped_gets_its_own_fetch():
 
         class Http:
             def get_json(self, url, params=None, **k):
-                assert params["interval"] == "5m"
-                return 200, pump_rows(c5)
+                assert params["res"] == "5m"
+                return pump_page(c5, params)
         g = AlertGrader(book, store, d, http=Http(), log=lambda m: None)
         assert g.grade_due(T + GRADE_AFTER_S + 1) == 1
         a = book.recent()[0]
@@ -100,9 +105,9 @@ def test_a_coin_that_became_a_candidate_late_is_fetched_by_us():
     calls = []
 
     class Http:
-        def get_json(self, *a, **k):
+        def get_json(self, url, params=None, **k):
             calls.append(1)
-            return 200, pump_rows(five_min(T, [1.0] * 300))
+            return pump_page(five_min(T, [1.0] * 300), params)
     g = AlertGrader(book, store, d, http=Http(), log=lambda m: None)
     assert g.grade_due(T + 31 * 3600) == 1 and calls == [1]
 
@@ -117,14 +122,13 @@ def test_one_bad_coin_never_stops_the_others():
 
     class Http:
         def get_json(self, url, params=None, **k):
-            if "BAD" in url:
-                return 200, [[1, 2, 3]]                          # not candle objects: parse_candles raises
-            return 200, pump_rows(five_min(T, [1.0] * 300))
+            if "BAD" in url:                                     # not bar objects: a failed try, never a crash
+                return 200, {"candles": [[1, 2, 3]], "hasOlder": False, "source": "indexed"}
+            return pump_page(five_min(T, [1.0] * 300), params)
     g = AlertGrader(book, store, d, http=Http(), log=logs.append)
-    assert g.grade_due(T + GRADE_AFTER_S + 1) == 1               # GOOD graded although BAD (first) raised
+    assert g.grade_due(T + GRADE_AFTER_S + 1) == 1               # GOOD graded although BAD (first) failed
     by = {a["mint"]: a for a in book.recent()}
-    assert by["GOOD"]["runner"] == 0 and by["BAD"]["graded_ts"] is None and g.errors == 1
-    assert any("grading BAD" in m and "AttributeError" in m for m in logs)
+    assert by["GOOD"]["runner"] == 0 and by["BAD"]["graded_ts"] is None and g.tries["BAD"] == 1
     for i in range(MAX_OWN_TRIES):                               # past the give-up time and 3 failed tries: given up
         g.grade_due(T + GIVE_UP_S + 600 * i)
     assert {a["mint"]: a for a in book.recent()}["BAD"]["grade_note"] == "no price data"

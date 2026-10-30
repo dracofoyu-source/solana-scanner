@@ -1,11 +1,11 @@
 """Launch bundles: how much of a coin's supply was bought in its first 3 blocks (the creation slot and the next two),
 measured right before a post or scan (owner, 19 Oct: "some coins have VERY high bundle rate").
 
-pump.fun's trade list is newest-first, but its cursor "<slotIndexId>-<timestamp ms>" means "trades older than this".
-A cursor with slot zero and a time a few seconds after launch returns the coin's FIRST trades in one call, however busy
-the coin has been since (research/bundles/calltime/NOTES.md). The launch time and creator come from the tracker's
-database (read-only). Same definitions as research/bundles/build_dataset.py, checked equal on 5 coins: slot = first 18
-digits of slotIndexId // 1e6, s0 = the oldest trade's slot, buys with slot - s0 <= 2, supply 1,000,000,000.
+Since 29 Oct 2026 the trades come from pump.fun's website API (tracker.config.PUMP_TRADES; the old list answers 410):
+`after=0-0-0-0` lists a coin's trades oldest first from its creation trade, however busy it has been since, and each
+answer's cursor continues from there. The launch time and creator come from the tracker's database (read-only). Same
+definitions as research/bundles/build_dataset.py: slot = the trade's block, s0 = the oldest trade's slot, buys with
+slot - s0 <= 2, supply 1,000,000,000.
 
 Its own budget (2 calls a minute, 3 s apart), separate from the tracker's. One call per lookup: a launch spread over
 several pages is continued at the next lookup (status "busy" until then), so a lookup never waits. Launch bundles never
@@ -14,14 +14,13 @@ import time
 
 import requests
 
-from tracker.config import PUMP_TRADES
+from tracker.config import PUMP_TRADES, SOL_QUOTES
 from tracker.limiter import TokenBucket
 
 SUPPLY = 1_000_000_000
 LAUNCH_SLOTS = 2                  # slots s0, s0+1, s0+2: "the first 3 blocks"
-WINDOW_S = 5                      # cursor this long after the tracker's launch time (first trades are ~1 s before it)
-COVER_S = 2                       # the window must reach this far past the first trade (3 slots are ~1.2 s)
 MAX_PAGES = 5
+FIRST = "0-0-0-0"                 # `after` this: the list starts at the coin's creation trade
 TIMEOUT = (3, 6)                  # connect, read: one call can't hold the round (or a scan) for more than ~9 s
 PARTIAL_KEEP_S = 900              # an unfinished multi-page measurement is forgotten after this
 HEAVY_PCT = 50                    # risk flag on cards from here (the skip threshold itself is in core.py)
@@ -29,50 +28,69 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 
 
 def slot_of(t):
-    return int(str(t.get("slotIndexId") or "0")[:18]) // 10**6
+    return int(t.get("blockId") or 0)
 
 
-def cursor_for(ts):
-    """The pump.fun cursor meaning "trades older than ts" (seconds)."""
-    return "0" * 22 + "-" + str(int(ts * 1000))
+def _wallet(t):
+    return (t.get("trader") or {}).get("address")
 
 
-def _ts(iso):
-    from datetime import datetime
-    return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+def _sol(t):
+    if (t.get("quote") or {}).get("id") in SOL_QUOTES:
+        q = t["quoteAmount"]
+        return int(q["raw"]) / 10 ** int(q.get("decimals", 9))
+    return float(t.get("valueNative") or 0)            # a curve priced in USDC & co: its SOL value
+
+
+def _tokens(t):
+    a = t["baseAmount"]
+    return int(a["raw"]) / 10 ** int(a["decimals"])
 
 
 def compute(trades, creator):
-    """Trades from the coin's first one onward (any order) -> the launch-bundle facts, or None without trades.
-    A creator who made no launch buy simply isn't among the buyers."""
+    """Website-API trades from the coin's first one onward (any order) -> the launch-bundle facts, or None without
+    trades. A creator who made no launch buy simply isn't among the buyers."""
     if not trades:
         return None
     s0 = min(slot_of(t) for t in trades)
-    buys = [t for t in trades if t.get("type") == "buy" and slot_of(t) - s0 <= LAUNCH_SLOTS]
-    non = [t for t in buys if t.get("userAddress") != creator]
-    sol = lambda ts: sum(float(t.get("amountSol") or 0) for t in ts)
-    tok = lambda ts: sum(float(t.get("baseAmount") or 0) for t in ts)
-    return {"wallets": len({t.get("userAddress") for t in buys}),
-            "wallets_noncreator": len({t.get("userAddress") for t in non}),
+    buys = [t for t in trades if t.get("side") == "buy" and slot_of(t) - s0 <= LAUNCH_SLOTS]
+    non = [t for t in buys if _wallet(t) != creator]
+    sol = lambda ts: sum(_sol(t) for t in ts)
+    tok = lambda ts: sum(_tokens(t) for t in ts)
+    return {"wallets": len({_wallet(t) for t in buys}),
+            "wallets_noncreator": len({_wallet(t) for t in non}),
             "sol": round(sol(buys), 3), "sol_noncreator": round(sol(non), 3),
             "supply_pct": round(tok(buys) / SUPPLY * 100, 2), "supply_pct_noncreator": round(tok(non) / SUPPLY * 100, 2),
             "launch_slot": s0}
 
 
 def _page(status, d):
-    """(trades, has_more, next_cursor) for a real page, else None (strict, like tracker/trades.py: an odd page is an
+    """(swap trades, next_cursor or None) for a real page, else None (strict, like tracker/trades.py: an odd page is an
     error, never a quiet "no bundle")."""
     if status != 200 or not isinstance(d, dict) or not isinstance(d.get("trades"), list):
         return None
-    pg = d.get("pagination")
-    if not isinstance(pg, dict) or not isinstance(pg.get("hasMore"), bool):
+    if d.get("source") != "indexed" or "cursor" not in d:
         return None
+    nxt = d["cursor"]
+    if nxt is not None and not (isinstance(nxt, str) and nxt):
+        return None
+    if nxt is not None and not d["trades"]:
+        return None
+    swaps = []
     for t in d["trades"]:
-        if not isinstance(t, dict) or slot_of(t) <= 0 or not t.get("timestamp"):
+        if not isinstance(t, dict):
             return None
-    if pg["hasMore"] and not pg.get("nextCursor"):
-        return None
-    return d["trades"], pg["hasMore"], pg.get("nextCursor")
+        if t.get("kind", "swap") != "swap":
+            continue
+        try:
+            ok = slot_of(t) > 0 and int(t["blockTimeMs"]) > 0 and t["side"] in ("buy", "sell") and _wallet(t) \
+                and _sol(t) >= 0 and _tokens(t) >= 0
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+        if not ok:
+            return None
+        swaps.append(t)
+    return swaps, nxt
 
 
 class BundleClient:
@@ -127,14 +145,15 @@ class BundleClient:
                 return None, "error"                    # tracker database unreadable right now
             if launch is False:
                 return None, "unknown"
-            created, creator = launch
-            p = {"cursor": cursor_for(created + WINDOW_S), "until": created + WINDOW_S, "trades": [], "pages": 0,
-                 "creator": creator, "started": now, "widened": False}
+            _created, creator = launch
+            first_buy = getattr(self.trackerdb, "initial_buy", None)
+            p = {"cursor": None, "trades": [], "pages": 0, "creator": creator, "started": now,
+                 "initial_buy": first_buy(mint) if first_buy else None}
         if not self._may_call():
             return None, "busy"
+        params = {"limit": 100, "after": FIRST} if p["cursor"] is None else {"limit": 100, "cursor": p["cursor"]}
         try:
-            r = self.session.get(PUMP_TRADES.format(mint=mint), timeout=TIMEOUT,
-                                 params={"limit": 100, "cursor": p["cursor"], "minSolAmount": 0},
+            r = self.session.get(PUMP_TRADES.format(mint=mint), timeout=TIMEOUT, params=params,
                                  headers={"User-Agent": UA, "Accept": "application/json"})
         except (requests.RequestException, OSError):
             return None, "error"
@@ -148,10 +167,12 @@ class BundleClient:
         if got is None:
             self.partial.pop(mint, None)
             return None, "error"
-        page, more, nxt = got
+        page, nxt = got
         p["trades"] += page
         p["pages"] += 1
-        if more:
+        s0 = min((slot_of(t) for t in p["trades"]), default=None)
+        past_launch = s0 is not None and max((slot_of(t) for t in page), default=0) > s0 + LAUNCH_SLOTS
+        if nxt is not None and not past_launch:
             if p["pages"] >= MAX_PAGES:
                 self.partial.pop(mint, None)            # a launch window this busy isn't read any further
                 return None, "error"
@@ -160,13 +181,11 @@ class BundleClient:
             return None, "busy"                         # the next page at the next lookup
         self.partial.pop(mint, None)
         if not p["trades"]:
-            return None, "error"                        # no trade before launch + a few s: launch time looks wrong
-        first = min(_ts(t["timestamp"]) for t in p["trades"])
-        if first + COVER_S > p["until"] and not p["widened"]:
-            # the first trade came late against the tracker's launch time: read again with a later cursor
-            self.partial[mint] = dict(p, cursor=cursor_for(first + WINDOW_S), until=first + WINDOW_S, trades=[],
-                                      pages=0, widened=True)
-            return None, "busy"
+            return None, "error"                        # no trade at all: an answer to distrust
+        ib = p.get("initial_buy")
+        if ib and ib > 0 and not any(t.get("side") == "buy" and abs(_tokens(t) - ib) <= 1e-6 * ib for t in p["trades"]):
+            return None, "error"                        # the list lacks the creation block (29 Oct: ~15% of coins):
+                                                        # no facts rather than a launch measured from the wrong block
         facts = compute(p["trades"], p["creator"])
         self.known[mint] = facts
         if self.state is not None:

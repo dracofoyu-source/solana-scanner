@@ -1,11 +1,39 @@
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import gzip
+import json
 import random
 import tempfile
 from tests._t import run
 from tracker.config import LAUNCH_PRICE
-from tracker.grader import (audit_job, audit_mints, grade, grade1m_job, grade5m_job, is_candidate, nonstandard_curve,
-                            parse_candles, price_lists_disagree)
+from tracker.grader import (_fetch, audit_job, audit_mints, grade, grade1m_job, grade5m_job, is_candidate,
+                            nonstandard_curve, parse_bars, parse_candles, price_lists_disagree, truncated)
 from tracker.store import Store
+
+
+class V3Http:
+    """pump.fun's website candles API (29 Oct) over rows [ts_s, o, h, l, c]: at most `count` bars ending at the bar that
+    holds `to`, oldest first, hasOlder while older bars exist, source "indexed"."""
+    def __init__(self, rows, source="indexed", headers=None, status=200, extra=None):
+        self.rows, self.calls, self.source, self.status = sorted(rows), [], source, status
+        self.last_headers, self.extra = headers or {}, extra or {}
+    def get_json(self, url, params=None, timeout=20):
+        self.calls.append(params)
+        if self.status != 200:
+            return self.status, None
+        upto = [r for r in self.rows if r[0] * 1000 <= params["to"]]
+        page = upto[-params["count"]:]
+        bars = [{"openTimeMs": int(r[0] * 1000), "open": str(r[1]), "high": str(r[2]), "low": str(r[3]),
+                 "close": str(r[4]), "volumeUsd": "1", "trades": 1, "final": True, "isCorrection": False,
+                 "pool": {"chainId": "solana:x", "address": "P"}} for r in page]
+        return 200, {"candles": bars, "hasOlder": len(upto) > len(page), "source": self.source, **self.extra}
+
+
+def CandleHttp(ts_list):                            # the old tests' flat candles at price 1, now from the website API
+    return V3Http([[t, 1, 1, 1, 1] for t in ts_list])
+
+
+def five_http(rows):
+    return V3Http(rows)
 
 
 def flat(ts_list, price=1.0):
@@ -128,13 +156,6 @@ def test_is_candidate():
     assert not is_candidate(base)
 
 
-class CandleHttp:
-    def __init__(self, ts_list): self.ts, self.calls = ts_list, []
-    def get_json(self, url, params=None, timeout=20):
-        self.calls.append(params)
-        return 200, [{"timestamp": t * 1000, "open": "1", "high": "1", "low": "1", "close": "1"} for t in self.ts]
-
-
 def mk(**coin):
     d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
     s = Store(pathlib.Path(d.name))
@@ -147,7 +168,9 @@ def test_grade1m_job_caches_candles():
     s.schedule("m", "grade1m", 900, 54000.0)
     h = CandleHttp(range(0, 3601, 60))
     grade1m_job(s, h, "m")
-    assert h.calls[0]["interval"] == "1m" and h.calls[0]["limit"] == 1000 and h.calls[0]["currency"] == "SOL"
+    p = h.calls[0]
+    assert (p["res"], p["count"], p["measure"]) == ("1m", 300, "price_native")
+    assert 54000 * 1000 < p["to"] < 54060 * 1000              # inside the bar holding 15 h: where the old list ended
     assert len(s.get_candles1m("m")) == 61
     assert s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 2
     s.close()
@@ -231,11 +254,22 @@ def test_grade5m_gives_up_after_80h():
     s.close()
 
 
-def test_grade5m_truncated_marks_incomplete():
-    d, s = mk_at(90 * 3600.0, trades_saved=1)       # no 1m cache, and 5m candles no longer reach launch
-    grade5m_job(s, CandleHttp(range(4 * 3600, 4 * 3600 + 1000 * 300, 300)), "m")
-    assert s.coin("m")["graded"] == 2               # 2 = incomplete history: unknown, NOT "not a runner"
-    assert s.db.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0
+def test_truncated_still_flags_old_saved_lists():
+    """The old list's 1,000-candle limit: saved pre-29 Oct lists (alert grader, regrade) still go through it; a website
+    list never has 1,000 bars, so it never fires there."""
+    old5 = flat(range(4 * 3600, 4 * 3600 + 1000 * 300, 300))
+    assert truncated(0, [], old5) and not truncated(0, flat(range(0, 3601, 60)), old5[:999])
+
+
+def test_grade5m_page_cap_before_launch_is_retried_never_graded():
+    """A website list that still has older bars after the page cap (3 full pages, launch not reached): retried, never
+    'incomplete', never a grade."""
+    d, s = mk_at(25.6 * 3600, trades_saved=1)
+    s.put_candles1m("m", flat(range(0, 3601, 60)))
+    h = V3Http([[t, 1, 1, 1, 1] for t in range(600, 91801, 60)])   # more bars than 3 pages hold, none at launch
+    grade5m_job(s, h, "m")
+    assert len(h.calls) == 3                                       # CANDLE_MAX_PAGES["5m"]
+    assert s.coin("m")["graded"] == 0 and s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 0
     s.close()
 
 
@@ -243,12 +277,7 @@ def test_grade5m_price_lists_disagree_marks_incomplete():
     d, s = mk_at(25.6 * 3600, trades_saved=1)
     s.put_candles1m("m", flat(range(0, 3601, 60)))
     rows = [[t, 86.0, 86.0, 86.0, 86.0] for t in range(0, 86401, 300)]   # a whole other price level
-
-    class Http:
-        def get_json(self, url, params=None, timeout=20):
-            return 200, [{"timestamp": r[0] * 1000, "open": r[1], "high": r[2], "low": r[3], "close": r[4]}
-                         for r in rows]
-    grade5m_job(s, Http(), "m")
+    grade5m_job(s, V3Http(rows), "m")
     assert s.coin("m")["graded"] == 2               # unknown, NOT "did not run" and NOT a 86x runner
     assert s.db.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0
     assert s.get_candles1m("m") is None
@@ -306,26 +335,13 @@ def test_grade5m_nonstandard_is_graded_never_a_runner():
                   [660, 0.4 * LAUNCH_PRICE, 0.5 * LAUNCH_PRICE, 0.3 * LAUNCH_PRICE, 0.4 * LAUNCH_PRICE]]
     s.put_candles1m("m", c1m)                                 # a "20x" from 0.02x launch, held on two candles
     rows = lp(range(0, 86401, 300), 0.3)
-
-    class Http:
-        def get_json(self, url, params=None, timeout=20):
-            return 200, [{"timestamp": r[0] * 1000, "open": r[1], "high": r[2], "low": r[3], "close": r[4]}
-                         for r in rows]
     assert grade(5, 0.0, c1m, rows)["runner"] == 1            # what the runner rule alone says
-    grade5m_job(s, Http(), "m")
+    grade5m_job(s, V3Http(rows), "m")
     assert s.coin("m")["graded"] == 3                         # 3 = non-standard curve: graded, never a runner
     got = s.db.execute("SELECT runner, mins_to_10x, p24 FROM grades WHERE moment=5").fetchone()
     assert tuple(got) == (0, None, 1.0)                       # its 24 h price counts at most break-even
     assert s.db.execute("SELECT COUNT(*) FROM grades WHERE runner=1").fetchone()[0] == 0
     s.close()
-
-
-def five_http(rows):
-    class Http:
-        def get_json(self, url, params=None, timeout=20):
-            return 200, [{"timestamp": r[0] * 1000, "open": r[1], "high": r[2], "low": r[3], "close": r[4]}
-                         for r in rows]
-    return Http()
 
 
 def test_grade5m_nonstandard_uses_the_coins_migration_time():
@@ -370,6 +386,159 @@ def test_grade5m_low_disk_still_grades():
     assert s.db.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 6
     s.flush()
     assert not list((pathlib.Path(d.name) / "candles").glob("*.gz"))   # raw candles skipped when disk is low
+    s.close()
+
+
+# ---------------------------------------------------------------- pump.fun's website API (29 Oct switch)
+def test_parse_bars():
+    rows = [{"openTimeMs": 120000, "open": "1", "high": "3", "low": "0.5", "close": "2", "pool": {"address": "P"}},
+            {"openTimeMs": 60000, "open": "2", "high": None, "low": None, "close": "3"},
+            {"openTimeMs": None, "open": "1", "high": "1", "low": "1", "close": "1"},
+            {"openTimeMs": 180000, "open": None, "high": "5", "low": "1", "close": "4"}]
+    assert parse_bars(rows) == [(60.0, 2.0, 3.0, 2.0, 3.0), (120.0, 1.0, 3.0, 0.5, 2.0)]
+    two_pools = [{"openTimeMs": 60000, "open": "1", "high": "2", "low": "1", "close": "2"},
+                 {"openTimeMs": 60000, "open": "2", "high": "5", "low": "0.5", "close": "4"}]
+    assert parse_bars(two_pools) == [(60.0, 1.0, 5.0, 0.5, 4.0)]          # one minute is one candle
+
+
+def test_fetch_pages_back_to_launch_and_cuts_where_the_old_list_ended():
+    coin = {"mint": "m", "created": 0.0, "trades_saved": 1}
+    h = CandleHttp(range(0, 30 * 3600, 60))                    # 30 h of 1-minute bars
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    s = Store(pathlib.Path(d.name))
+    c1m = _fetch(s, h, coin, "1m")
+    assert [c[0] for c in c1m] == list(range(0, 54001, 60))    # launch .. the bar holding 15 h (901 bars)
+    assert len(h.calls) == 4                                   # 300 + 300 + 300 + 1
+    for a, b in zip(h.calls, h.calls[1:]):                     # each page asks for the minute before the last one's
+        assert b["to"] < a["to"] and (a["to"] - b["to"]) >= 300 * 60 * 1000 - 1000
+    h5 = CandleHttp(range(0, 30 * 3600, 300))
+    c5m = _fetch(s, h5, coin, "5m")
+    assert c5m[0][0] == 0 and c5m[-1][0] == 91800 and len(h5.calls) == 2   # .. 25.5 h
+    s.flush()
+    recs = [json.loads(x) for x in gzip.open(next((pathlib.Path(d.name) / "candles").glob("*.gz")), "rt")]
+    assert [list(r)[:4] for r in recs] == [["mint", "interval", "fetched", "candles"]] * 2
+    assert recs[0]["src"] == "fe-v3" and all(len(c) == 5 for c in recs[0]["candles"])   # the tuner reads 5 numbers
+    s.close()
+
+
+def test_answers_that_mean_retry_later():
+    """Any of these is None (retry later, never a grade), writes no candle record and never raises."""
+    coin = {"mint": "m", "created": 0.0, "trades_saved": 1}
+    rows = [[t, 1, 1, 1, 1] for t in range(0, 3601, 60)]
+    cases = {f"http {st}": V3Http(rows, status=st) for st in (0, 400, 403, 404, 410, 429, 503)}
+    cases["not pump.fun's own index"] = V3Http(rows, source="vendor")
+    cases["no source"] = V3Http(rows, source=None)
+    cases["degraded"] = V3Http(rows, headers={"x-degraded": "trade_api"})
+
+    class Shape(V3Http):
+        def __init__(self, fn): super().__init__(rows); self.fn = fn
+        def get_json(self, url, params=None, timeout=20):
+            return self.fn(*super().get_json(url, params))
+    cases["candles not a list"] = Shape(lambda st, d: (st, {**d, "candles": "x"}))
+    cases["a bar not an object"] = Shape(lambda st, d: (st, {**d, "candles": [[1, 2, 3]]}))
+    cases["a bar's time as text"] = Shape(lambda st, d: (st, {**d, "candles": [{**d["candles"][0], "openTimeMs": "60000"}]}))
+    cases["empty page that says older bars exist"] = Shape(lambda st, d: (st, {**d, "candles": [], "hasOlder": True}))
+    cases["unfinished bar inside"] = Shape(lambda st, d: (st, {**d, "candles": [dict(b, final=b["openTimeMs"] != 600000)
+                                                                               for b in d["candles"]]}))
+    cases["empty for a coin that traded"] = V3Http([])
+    cases["a body that isn't JSON"] = Shape(lambda st, d: (200, None))
+    for name, h in cases.items():
+        d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        s = Store(pathlib.Path(d.name))
+        assert _fetch(s, h, coin, "1m") is None, name
+        s.flush()
+        assert not list((pathlib.Path(d.name) / "candles").glob("*.gz")), name
+        s.close()
+
+
+def test_page_that_does_not_move_back_is_retried():
+    class Stuck(V3Http):
+        def get_json(self, url, params=None, timeout=20):
+            st, d = super().get_json(url, {**params, "to": 54000 * 1000})   # ignores `to`: the same page again
+            return st, d
+    h = Stuck([[t, 1, 1, 1, 1] for t in range(0, 54001, 60)])
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    s = Store(pathlib.Path(d.name))
+    assert _fetch(s, h, {"mint": "m", "created": 0.0, "trades_saved": 1}, "1m") is None and len(h.calls) == 2
+    s.close()
+
+
+def test_newest_unfinished_bar_dropped_and_quiet_coin_empty_is_ok():
+    class Live(V3Http):
+        def get_json(self, url, params=None, timeout=20):
+            st, d = super().get_json(url, params)
+            d["candles"][-1]["final"] = False                       # the still-open newest bar
+            return st, d
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    s = Store(pathlib.Path(d.name))
+    got = _fetch(s, Live([[t, 1, 1, 1, 1] for t in range(0, 601, 60)]), {"mint": "m", "created": 0.0, "trades_saved": 1}, "1m")
+    assert [c[0] for c in got] == list(range(0, 541, 60))
+    # an audit coin that never traded (no launch buy, not a candidate): an empty list is its real answer
+    assert _fetch(s, V3Http([]), {"mint": "q", "created": 0.0, "sol_amount": 0}, "5m") == []
+    assert _fetch(s, V3Http([]), {"mint": "q", "created": 0.0, "sol_amount": 0.5}, "5m") is None
+    s.close()
+
+
+def test_odd_answer_shapes_never_raise():
+    class Boom:
+        def get_json(self, url, params=None, timeout=20):
+            raise RuntimeError("odd")
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    s = Store(pathlib.Path(d.name))
+    assert _fetch(s, Boom(), {"mint": "m", "created": 0.0, "trades_saved": 1}, "5m") is None
+    s.close()
+
+
+def test_grade5m_fetches_missing_1m():
+    """The 15 h fetch failed (28-29 Oct outage) or never ran: the 25.5 h job gets the 1-minute bars itself, so the grade
+    is fine (coarse=0), not 5-minute only."""
+    d, s = mk_at(30 * 3600, trades_saved=1)
+    h = V3Http([[t, 1, 1, 1, 1] for t in range(0, 54001, 60)] + [[t, 1, 1, 1, 1] for t in range(0, 86401, 300)])
+
+    class Split(V3Http):                                       # one list per resolution, like the real API
+        def get_json(self, url, params=None, timeout=20):
+            self.rows = one if params["res"] == "1m" else five
+            return super().get_json(url, params)
+    one = [[t, 1, 1, 1, 1] for t in range(0, 54001, 60)]
+    five = [[t, 1, 1, 1, 1] for t in range(0, 86401, 300)]
+    h = Split([])
+    grade5m_job(s, h, "m")
+    assert [c["res"] for c in h.calls] == ["1m"] * 4 + ["5m"]
+    assert s.db.execute("SELECT COUNT(*) FROM grades WHERE coarse=0").fetchone()[0] == 6
+    assert s.coin("m")["graded"] == 1 and s.get_candles1m("m") is None
+    s.close()
+
+
+def test_grade5m_missing_1m_failure_retries_without_5m_call():
+    d, s = mk_at(30 * 3600, trades_saved=1)
+    h = V3Http([], status=503)
+    grade5m_job(s, h, "m")
+    assert [c["res"] for c in h.calls] == ["1m"]               # no 5-minute call spent
+    state, due = s.db.execute("SELECT state, due FROM checkpoints").fetchone()
+    assert state == 0 and abs(due - (30 * 3600 + 1200)) < 1 and s.coin("m")["graded"] == 0
+    s.close()
+
+
+def test_grade5m_last_try_goes_coarse_without_1m():
+    class FiveOnly(V3Http):
+        def get_json(self, url, params=None, timeout=20):
+            return (503, None) if params["res"] == "1m" else super().get_json(url, params)
+    d, s = mk_at(79.8 * 3600, trades_saved=1)                  # the next retry would be past the 80 h give-up
+    grade5m_job(s, FiveOnly([[t, 1, 1, 1, 1] for t in range(0, 86401, 300)]), "m")
+    assert s.db.execute("SELECT COUNT(*), MIN(coarse) FROM grades").fetchone()[0:2] == (6, 1)
+    assert s.coin("m")["graded"] == 1
+    s.close()
+
+
+def test_candle_record_says_where_its_list_ends():
+    """A late fetch stops at the cut (15 h / 25.5 h), not at its fetch time like the old list: the record says so, for
+    readers that take 'fetched' as 'known up to' (the Discord self-tuner)."""
+    d, s = mk_at(60 * 3600, trades_saved=1)
+    s.put_candles1m("m", flat(range(0, 3601, 60)))
+    grade5m_job(s, CandleHttp(range(0, 50 * 3600, 300)), "m")
+    s.flush()
+    rec = json.loads(next(gzip.open(next((pathlib.Path(d.name) / "candles").glob("*.gz")), "rt")))
+    assert rec["until"] == 25.5 * 3600 and rec["candles"][-1][0] == 91800
     s.close()
 
 

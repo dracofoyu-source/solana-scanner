@@ -304,6 +304,13 @@ def note(rec):
 
 
 # ------------------------------------------------------------------ price outcome of one call (as outcomes.py)
+def known_up_to(rec):
+    """Until when a candle record's prices are known: its fetch time, or where its list ends when it says so ("until":
+    since the 29 Oct switch to pump.fun's website API a late fetch stops at the tracker's cut, 15 h / 25.5 h)."""
+    until = rec.get("until")
+    return min(rec["fetched"], until) if isinstance(until, (int, float)) else rec["fetched"]
+
+
 def outcome(c1, c5, t):
     """-> {"dump": 0/1, "x2": 0/1} when the call's 24 h is covered by candles, else None."""
     one, five = (c1 or (0, []))[1], (c5 or (0, []))[1]
@@ -492,8 +499,9 @@ def gather(now, dirs, state_db, history, channel=None, instant=None):
                     or o["fetched"] > now:
                 continue
             slot = c1 if o.get("interval") == "1m" else c5 if o.get("interval") == "5m" else None
-            if slot is not None and (m not in slot or o["fetched"] >= slot[m][0]):
-                slot[m] = (o["fetched"], [tuple(x) for x in o["candles"] if isinstance(x, list) and len(x) == 5])
+            if slot is not None and (m not in slot or o["fetched"] >= slot[m][2]):
+                slot[m] = (known_up_to(o), [tuple(x) for x in o["candles"] if isinstance(x, list) and len(x) == 5],
+                           o["fetched"])
     calls = []
     for t, m, mc, vm in posts:
         o = outcome(c1.get(m), c5.get(m), t)

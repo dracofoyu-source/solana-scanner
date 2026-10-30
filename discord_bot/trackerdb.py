@@ -37,6 +37,23 @@ class TrackerDB:
         except (TypeError, ValueError):
             return None                                 # an odd row: unreadable, not "never seen"
 
+    def initial_buy(self, mint):
+        """Tokens the creator bought at launch (the new-coin feed's initialBuy); None when unknown or unreadable."""
+        if not self.path.exists():
+            return None
+        try:
+            db = self._ro()
+            try:
+                c = db.execute("SELECT initial_buy FROM coins WHERE mint=?", (mint,)).fetchone()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return None
+        try:
+            return float(c["initial_buy"]) if c is not None and c["initial_buy"] is not None else None
+        except (TypeError, ValueError):
+            return None
+
     def facts(self, mint, now):
         """{"seen": False} for a coin the tracker never saw; None when the database can't be read."""
         if not self.path.exists():
