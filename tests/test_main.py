@@ -292,8 +292,10 @@ def test_overdue_grades_wait_behind_live_trade_downloads():
 
 def test_pump_budget_covers_the_website_api_host():
     """A host without a bucket has no limit at all (29 Oct switch). 30 Oct: the trade list has a lane of its own; the
-    candles keep the host's budget (PUMP_PER_MIN, which live_context's timing bound also reads)."""
-    from tracker.config import PUMP_CANDLES, PUMP_PER_MIN, PUMP_TRADES, PUMP_TRADES_PER_MIN
+    candles keep the host's bucket, paced by their own PUMP_CANDLE_PER_MIN (PUMP_PER_MIN stays live_context's timing
+    bound only)."""
+    from tracker.config import (PUMP_BURST, PUMP_CANDLE_PER_MIN, PUMP_CANDLES, PUMP_PER_MIN, PUMP_TRADES,
+                                PUMP_TRADES_PER_MIN)
     from tracker.main import PUMP_HOST, PUMP_TRADES_LANE
     d, t = mk(1.0)
     h = Http(t.buckets)
@@ -301,7 +303,8 @@ def test_pump_budget_covers_the_website_api_host():
     assert h.lane(PUMP_TRADES.format(mint="M")) == PUMP_TRADES_LANE
     assert h.lane(PUMP_CANDLES.format(mint="M")) == PUMP_HOST
     assert h.lane("https://frontend-api-v3.pump.fun/coins/M") == PUMP_HOST          # anything else: the host's
-    assert t.buckets[PUMP_HOST].rate * 60 == PUMP_PER_MIN
+    assert abs(t.buckets[PUMP_HOST].rate * 60 - PUMP_CANDLE_PER_MIN) < 1e-9 and t.buckets[PUMP_HOST].burst == PUMP_BURST
+    assert PUMP_CANDLE_PER_MIN < PUMP_PER_MIN                    # 30 Oct: the candles wanted ~7 s apart
     assert t.buckets[PUMP_TRADES_LANE].rate * 60 == PUMP_TRADES_PER_MIN
     t.store.close()
 

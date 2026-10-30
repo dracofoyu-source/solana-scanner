@@ -50,6 +50,30 @@ def test_429_then_ok():
     assert h.stats["x.test"]["s429"] == 1
 
 
+def test_429_retry_goes_at_retry_after_plus_2_and_the_next_call_a_full_interval_later():
+    """30 Oct, the real bucket (candle lane, 8/min = 7.5 s): the refused call is retried exactly Retry-After + 2 s
+    later, not a whole interval after that; the following call keeps the full 7.5 s after the retry."""
+    from tracker.limiter import TokenBucket
+
+    class Clock:
+        t = 1000.0
+        def now(self): return self.t
+        def sleep(self, s): self.t += s
+    c = Clock()
+    times = []
+
+    class TimedSession(FakeSession):
+        def get(self, url, params=None, timeout=None):
+            times.append(c.t)
+            return super().get(url, params, timeout)
+    s = TimedSession([Resp(429, "x", {"Retry-After": "4"}), Resp(200, "[]", data=[]), Resp(200, "[]", data=[])])
+    h = Http({"x.test": TokenBucket(8, 1, clock=c.now, sleep=c.sleep)}, session=s, log=lambda *a: None)
+    assert h.get_json("https://x.test/candles/m") == (200, [])
+    assert h.get_json("https://x.test/candles/n") == (200, [])
+    assert times == [1000.0, 1006.0, 1013.5]          # the call, its retry at 4 + 2 s, the next call 7.5 s later
+    assert h.stats["x.test"]["s429"] == 1 and h.stats["x.test"]["calls"] == 3
+
+
 def test_html_page_is_not_json():
     h, b, s = make([Resp(200, "<!doctype html><html>...")])
     assert h.get_json("https://x.test/p") == (200, None)

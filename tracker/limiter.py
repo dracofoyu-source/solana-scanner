@@ -59,8 +59,12 @@ class TokenBucket:
             return False
 
     def block_for(self, seconds):
-        """After a 429: no requests for `seconds`, then start again from an empty bucket (both allowances)."""
+        """After a 429: no requests for `seconds`; then exactly one waiting call may go at once (normally the retry of
+        the refused one, as the server asked), and every call after it a full interval later. Bursts start again from
+        empty and the on-demand allowance from zero. (Until 30 Oct the bucket restarted empty, so the retry waited a
+        whole extra interval: at 20/min the candle lane fell into a steady 429-every-other-call loop.)"""
         with self.lock:
             self.blocked_until = max(self.blocked_until, self.clock() + seconds)
-            self.tokens = self.od_tokens = 0.0
+            self.tokens = min(float(self.burst), 1.0)
+            self.od_tokens = 0.0
             self.last = self.blocked_until

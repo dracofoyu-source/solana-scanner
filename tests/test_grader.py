@@ -6,7 +6,7 @@ import tempfile
 from tests._t import run
 from tracker.config import LAUNCH_PRICE
 from tracker.grader import (_fetch, audit_job, audit_mints, grade, grade1m_job, grade5m_job, is_candidate,
-                            nonstandard_curve, parse_bars, parse_candles, price_lists_disagree, truncated)
+                            nonstandard_curve, parse_bars, parse_candles, passing, price_lists_disagree, truncated)
 from tracker.store import Store
 
 
@@ -246,9 +246,43 @@ def test_grade5m_failure_retries_later():
 
 
 def test_grade5m_gives_up_after_80h():
+    """A real "no data" answer (pump.fun's index has no bars for a coin that traded) past 80 h: gives up as always."""
     d, s = mk_at(81 * 3600.0, trades_saved=1)
     s.put_candles1m("m", flat(range(0, 3601, 60)))
-    grade5m_job(s, FailHttp(), "m")
+    grade5m_job(s, V3Http([]), "m")
+    assert s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 4
+    assert s.get_candles1m("m") is None
+    s.close()
+
+
+def test_passing_failures():
+    """30 Oct: only failures about the moment (429s after Http's tries, a timeout or lost connection = status 0, 5xx)
+    earn retries past GRADE_GIVE_UP_H; anything about the coin or the answer doesn't."""
+    for why in ("http 429", "http 0", "http 500", "http 503"):
+        assert passing(why), why
+    for why in ("http 404", "http 400", "http 200", "empty for a coin that traded", "degraded", "source 'x'",
+                "odd bar", "page cap before launch", "error KeyError", "", None):
+        assert not passing(why), why
+
+
+def test_grade5m_passing_failure_past_80h_is_retried_until_the_cap():
+    """30 Oct backlog: three 429s (Http's tries), a timeout or a 5xx past 80 h is retried 20 min later, not dropped,
+    and the coin's 1-minute candles are kept."""
+    for status in (429, 0, 503):
+        now = 81 * 3600.0
+        d, s = mk_at(now, trades_saved=1)
+        s.put_candles1m("m", flat(range(0, 3601, 60)))
+        grade5m_job(s, V3Http([], status=status), "m")
+        state, due = s.db.execute("SELECT state, due FROM checkpoints").fetchone()
+        assert state == 0 and abs(due - (now + 1200)) < 1, status
+        assert s.get_candles1m("m") is not None and s.coin("m")["graded"] == 0
+        s.close()
+
+
+def test_grade5m_passing_failure_past_the_168h_cap_gives_up():
+    d, s = mk_at(168.5 * 3600, trades_saved=1)
+    s.put_candles1m("m", flat(range(0, 3601, 60)))
+    grade5m_job(s, V3Http([], status=429), "m")
     assert s.db.execute("SELECT state FROM checkpoints").fetchone()[0] == 4
     assert s.get_candles1m("m") is None
     s.close()
@@ -520,13 +554,37 @@ def test_grade5m_missing_1m_failure_retries_without_5m_call():
 
 
 def test_grade5m_last_try_goes_coarse_without_1m():
-    class FiveOnly(V3Http):
+    class FiveOnly(V3Http):                                    # 1m: a real refusal (404), not a passing one
         def get_json(self, url, params=None, timeout=20):
-            return (503, None) if params["res"] == "1m" else super().get_json(url, params)
+            return (404, None) if params["res"] == "1m" else super().get_json(url, params)
     d, s = mk_at(79.8 * 3600, trades_saved=1)                  # the next retry would be past the 80 h give-up
     grade5m_job(s, FiveOnly([[t, 1, 1, 1, 1] for t in range(0, 86401, 300)]), "m")
     assert s.db.execute("SELECT COUNT(*), MIN(coarse) FROM grades").fetchone()[0:2] == (6, 1)
     assert s.coin("m")["graded"] == 1
+    s.close()
+
+
+def test_grade5m_missing_1m_passing_failure_near_80h_is_retried_not_coarse():
+    """30 Oct: the coarse 5-minute-only fallback is for a coin whose 1m list can't be had, not for a 429 moment."""
+    for status in (429, 0, 503):
+        now = 79.8 * 3600
+        d, s = mk_at(now, trades_saved=1)
+        h = V3Http([[t, 1, 1, 1, 1] for t in range(0, 86401, 300)], status=status)
+        grade5m_job(s, h, "m")
+        assert [c["res"] for c in h.calls] == ["1m"], status     # no 5-minute call, no coarse grade
+        state, due = s.db.execute("SELECT state, due FROM checkpoints").fetchone()
+        assert state == 0 and abs(due - (now + 1200)) < 1 and s.coin("m")["graded"] == 0
+        assert s.db.execute("SELECT COUNT(*) FROM grades").fetchone()[0] == 0
+        s.close()
+
+
+def test_fetch_why_reports_the_reason_and_stays_optional():
+    d, s = mk(trades_saved=1)
+    why = []
+    assert _fetch(s, V3Http([], status=429), s.coin("m"), "5m", why=why) is None and why == ["http 429"]
+    why = []
+    assert _fetch(s, V3Http([]), s.coin("m"), "5m", why=why) is None and why == ["empty for a coin that traded"]
+    assert _fetch(s, V3Http([], status=429), s.coin("m"), "5m") is None     # the alert grader's call: no why
     s.close()
 
 

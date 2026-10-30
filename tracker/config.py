@@ -9,10 +9,13 @@ DB_PATH = DATA_DIR / "tracker.db"
 # Politeness budgets (shared IP with Candle's bot). pump.fun's edge blocks for 60 s after ~25 fast calls.
 PUMP_PER_MIN, PUMP_BURST = 20, 1      # strict 3 s spacing: bursts of 3 drew a 429 on 15 Oct
 # 30 Oct, pump.fun's website API: its candles share a small per-IP budget (7 fast calls drew a 429 "retry-after 4",
-# while x-ratelimit-remaining still said 599; at 20 a minute ~10% are refused) but its trade list doesn't (30 calls back
-# to back: all 200). So the trade list gets its own lane and worker: candle 429s and slow grades can't hold up the
-# live 10/60-minute trade downloads. PUMP_PER_MIN above stays the candles' budget (and live_context's timing bound).
+# while x-ratelimit-remaining still said 599) but its trade list doesn't (30 calls back to back: all 200). So the
+# trade list gets its own lane and worker: candle 429s and slow grades can't hold up the live 10/60-minute trade
+# downloads. PUMP_PER_MIN above stays live_context's timing bound (and its tests); the candles have their own budget:
 PUMP_TRADES_PER_MIN, PUMP_TRADES_BURST = 60, 2
+# 30 Oct 12:04-12:44 UTC, live: /candles at 3 s spacing (20 a minute) answered 429 "Retry-After 4" to 45-47% of the
+# calls, about every other call, so it wants them ~7 s apart. 8 a minute = 7.5 s. (Burst stays PUMP_BURST = 1.)
+PUMP_CANDLE_PER_MIN = 8
 DEX_PER_MIN, DEX_BURST = 15, 2
 # The "Running now" list's on-demand calls (2 per refresh, at most one refresh a minute) get their own allowance on
 # top, so they never take the snapshots' calls. 17 Oct: sharing the 15 failed ~40% of refreshes; carving 2 out of the
@@ -61,6 +64,10 @@ GRADE1M_AGE_H, GRADE1M_DEADLINE_H = 15, 16.5   # the API only returns the latest
 GRADE5M_AGE_H = 25.5             # 24 h after the latest (60-min) alert + margin
 GRADE_RETRY_S = 1200             # a failed 24 h candle fetch is retried 20 min later...
 GRADE_GIVE_UP_H = 80             # ...until here (5-min candles reach back ~83 h)
+# ...except when it failed only for a passing reason (429s, a timeout / lost connection, a 5xx): then it keeps being
+# retried until this many hours after launch (the website API keeps days of history; 30 Oct backlog after the 410
+# outage). Grader only: GRADE_GIVE_UP_H stays what the lab's clues and labels read (it is in lab.CLUE_CONSTANTS).
+GRADE_RETRY_CAP_H = 168
 MOMENTS_MIN = [2, 5, 10, 15, 30, 60]
 RUNNER_MULT = 10
 RUNNER_WICK_MAX = 3               # a candle's top counts at most 3x its own open/close (owner, 20 Oct: 10x must be held)

@@ -285,6 +285,20 @@ def test_real_data_guard():
         assert "7 days" in str(e)
 
 
+def test_candle_pace_settings_are_not_clue_settings():
+    """30 Oct candle pace fix: the new grader / budget settings must not move the clue fingerprint (frozen at
+    88b9e838.. since 19 Oct): they aren't CLUE_CONSTANTS, and changing them leaves clue_code_sha256 the same."""
+    from tracker import config
+    assert "GRADE_RETRY_CAP_H" not in lab.CLUE_CONSTANTS and "PUMP_CANDLE_PER_MIN" not in lab.CLUE_CONSTANTS
+    before = lab.clue_code_sha256()
+    old = config.GRADE_RETRY_CAP_H, config.PUMP_CANDLE_PER_MIN
+    try:
+        config.GRADE_RETRY_CAP_H, config.PUMP_CANDLE_PER_MIN = 999, 1
+        assert lab.clue_code_sha256() == before
+    finally:
+        config.GRADE_RETRY_CAP_H, config.PUMP_CANDLE_PER_MIN = old
+
+
 def test_looks_are_logged():
     d, root = _lab_dir()
     ds = _synth_file(root, seed=24, days=8, per_day=1200)

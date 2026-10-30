@@ -81,6 +81,25 @@ def test_a_candidate_waits_for_the_tracker_then_gets_three_tries():
     assert book.recent()[0]["grade_note"] == "no price data" and book.recent()[0]["runner"] is None
 
 
+def test_429s_take_the_same_path_as_any_failed_fetch():
+    """30 Oct: grader._fetch learned to report why it failed (an optional list) and the tracker's own 24 h job now
+    retries 429s past 80 h; the alert grader calls _fetch without it and keeps today's rule: its own tries, then
+    "no price data" once past GIVE_UP_S with MAX_OWN_TRIES spent."""
+    d, store, book = setup(with_candles=False)
+    calls = []
+
+    class Http:
+        def get_json(self, *a, **k):
+            calls.append(1)
+            return 429, None                                     # Http's answer after its own 3 tries
+    g = AlertGrader(book, store, d, http=Http(), log=lambda m: None)
+    assert g.grade_due(T + GRADE_AFTER_S + 1) == 0 and calls == []
+    assert g.grade_due(T + 81 * 3600) == 0 and len(calls) == 1
+    assert g.grade_due(T + GIVE_UP_S) == 0 and len(calls) == 2
+    assert g.grade_due(T + GIVE_UP_S + 600) == 1 and len(calls) == MAX_OWN_TRIES
+    assert book.recent()[0]["grade_note"] == "no price data" and book.recent()[0]["runner"] is None
+
+
 def test_a_coin_the_tracker_skipped_gets_its_own_fetch():
     for ck_state in (3, None):                                   # skipped as not a candidate / no checkpoint row
         d, store, book = setup(candidate=False, with_candles=False, ck_state=ck_state)

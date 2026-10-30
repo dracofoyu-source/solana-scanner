@@ -13,9 +13,9 @@ import random
 import time
 
 from tracker.config import (CANDLE_COUNT, CANDLE_MAX_PAGES, GRADE1M_AGE_H, GRADE5M_AGE_H, GRADE_GIVE_UP_H,
-                            GRADE_RETRY_S, HORIZON_H, LAUNCH_PRICE, MOMENTS_MIN, NONSTD_ANY_X, NONSTD_GRAD_HIGH_X,
-                            NONSTD_GRAD_X, NONSTD_MIN_CANDLES, NONSTD_PRE_X, PRICE_LISTS_MAX_DIFF, PUMP_CANDLES,
-                            RUNNER_MULT, RUNNER_WICK_MAX)
+                            GRADE_RETRY_CAP_H, GRADE_RETRY_S, HORIZON_H, LAUNCH_PRICE, MOMENTS_MIN, NONSTD_ANY_X,
+                            NONSTD_GRAD_HIGH_X, NONSTD_GRAD_X, NONSTD_MIN_CANDLES, NONSTD_PRE_X, PRICE_LISTS_MAX_DIFF,
+                            PUMP_CANDLES, RUNNER_MULT, RUNNER_WICK_MAX)
 
 AUDIT_MAX_AGE_H = 72
 WIDTH_S = {"1m": 60, "5m": 300}
@@ -165,15 +165,28 @@ def traded(coin):
     return is_candidate(coin) or (coin.get("sol_amount") or 0) > 0
 
 
-def _fetch(store, http, coin, interval, cut_s=None):
+def passing(why):
+    """A failure that says nothing about the coin, only about the moment: pump.fun's 429s (after Http's tries), a
+    timeout or lost connection (Http's status 0), a 5xx. Anything else (an empty or odd answer, another 4xx) is not."""
+    st = why[5:] if isinstance(why, str) and why.startswith("http ") else ""
+    return st.isdigit() and (int(st) in (0, 429) or 500 <= int(st) <= 599)
+
+
+def _fetch(store, http, coin, interval, cut_s=None, why=None):
     """Candles [[ts_s, o, h, l, c], ...] from launch to the cut (default: where the old list ended), or None = retry
-    later. Never raises: a crashed job is a permanent "dropped", so an odd answer of any shape is just None."""
+    later. Never raises: a crashed job is a permanent "dropped", so an odd answer of any shape is just None.
+    why: a list to append the failure's reason to (fetch_bars' words, e.g. "http 429"); callers that don't care
+    (the alert grader) leave it out."""
     cut_s = coin["created"] + CUT_H[interval] * 3600 if cut_s is None else cut_s
     try:
-        bars, _why = fetch_bars(http, coin, interval, cut_s)
-    except Exception:  # noqa: BLE001
-        bars = None
-    if bars is None or (not bars and traded(coin)):    # never a "not alertable" label from an empty answer
+        bars, reason = fetch_bars(http, coin, interval, cut_s)
+    except Exception as e:  # noqa: BLE001
+        bars, reason = None, f"error {type(e).__name__}"
+    if bars is not None and not bars and traded(coin):  # never a "not alertable" label from an empty answer
+        bars, reason = None, "empty for a coin that traded"
+    if bars is None:
+        if why is not None:
+            why.append(reason)
         return None
     candles = [list(c) for c in bars]
     if store.disk_ok():                                # low disk: still grade, just don't keep the raw candles
@@ -279,19 +292,23 @@ def grade5m_job(store, http, mint):
         store.drop_candles1m(mint)
         return
     now = store.clock()
+    give_up, cap = c["created"] + GRADE_GIVE_UP_H * 3600, c["created"] + GRADE_RETRY_CAP_H * 3600
     c1m = store.get_candles1m(mint)
     if c1m is None:
         # the 15 h fetch failed or never ran (28-29 Oct outage: ~1,440 coins): the website API keeps days of 1-minute
         # bars, so get them now, cut at 15 h as always; on the last try the grade goes coarse (5-minute only), as before
-        c1m = _fetch(store, http, c, "1m")
+        # -- but a passing failure (429s, 5xx, timeout) is retried until GRADE_RETRY_CAP_H instead of going coarse
+        why = []
+        c1m = _fetch(store, http, c, "1m", why=why)
         if c1m is not None:
             store.put_candles1m(mint, c1m)
-        elif now + GRADE_RETRY_S < c["created"] + GRADE_GIVE_UP_H * 3600:
+        elif now + GRADE_RETRY_S < (cap if why and passing(why[-1]) else give_up):
             store.reschedule(mint, "grade5m", GRADE5M_AGE_H * 60, now + GRADE_RETRY_S)
             return
-    c5m = _fetch(store, http, c, "5m")
+    why = []
+    c5m = _fetch(store, http, c, "5m", why=why)
     if c5m is None:
-        if now < c["created"] + GRADE_GIVE_UP_H * 3600:
+        if now < (cap if why and passing(why[-1]) else give_up):
             store.reschedule(mint, "grade5m", GRADE5M_AGE_H * 60, now + GRADE_RETRY_S)
         else:
             _finish(store, mint, "grade5m", 4)

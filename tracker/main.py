@@ -15,8 +15,8 @@ from urllib.parse import urlsplit
 
 from tracker.api import ApiThread, RunningCache, dex_fetcher
 from tracker.config import (API_PORT, AUDIT_EVERY_DAYS, AUDIT_N, DATA_DIR, DEX_BURST, DEX_LIST_BURST, DEX_LIST_PER_MIN,
-                            DEX_PER_MIN, FLUSH_S, GRADE5M_AGE_H, GRADE_LATE_H, PRIO, PUMP_BURST, PUMP_CANDLES,
-                            PUMP_PER_MIN, PUMP_TRADES, PUMP_TRADES_BURST, PUMP_TRADES_PER_MIN, TRADE_AGES_MIN)
+                            DEX_PER_MIN, FLUSH_S, GRADE5M_AGE_H, GRADE_LATE_H, PRIO, PUMP_BURST, PUMP_CANDLE_PER_MIN,
+                            PUMP_CANDLES, PUMP_TRADES, PUMP_TRADES_BURST, PUMP_TRADES_PER_MIN, TRADE_AGES_MIN)
 from tracker.feed import Feed
 from tracker.grader import audit_job, audit_mints, grade1m_job, grade5m_job, is_candidate
 from tracker.http import Http
@@ -48,7 +48,7 @@ class Tracker:
         self.dir = Path(data_dir)
         self.clock = clock
         self.store = Store(self.dir, clock=clock, disk_free_gb=disk_free_gb)
-        self.buckets = {PUMP_HOST: TokenBucket(PUMP_PER_MIN, PUMP_BURST),
+        self.buckets = {PUMP_HOST: TokenBucket(PUMP_CANDLE_PER_MIN, PUMP_BURST),     # the candle lane (30 Oct)
                         PUMP_TRADES_LANE: TokenBucket(PUMP_TRADES_PER_MIN, PUMP_TRADES_BURST),
                         DEX_HOST: TokenBucket(DEX_PER_MIN, DEX_BURST, on_demand_per_min=DEX_LIST_PER_MIN,
                                               on_demand_burst=DEX_LIST_BURST)}
