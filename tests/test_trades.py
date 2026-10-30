@@ -4,8 +4,8 @@ import json
 import tempfile
 from tests._t import run
 from tracker.store import Store
-from tracker.trades import (fetch_new_trades, fetch_reason, gate, in_sample, parse_trade, program_code, save_trades,
-                            slot_key, trade_job, v3_slot_key)
+from tracker.trades import (fetch_new_trades, fetch_reason, gate, in_sample, launch_missing, parse_trade, program_code,
+                            save_trades, slot_key, trade_job, v3_slot_key)
 
 BLOCK0 = 462_000_000                       # a 29 Oct-like slot: tr(n) is in block BLOCK0 + n
 
@@ -449,6 +449,59 @@ def test_an_on_time_first_grab_fits_the_live_ten_minute_window():
     from tracker.config import PUMP_PER_MIN, TRADE_DELAY_S, TRADE_MAX_PAGES_FIRST
     from tracker.scanner import LIVE_MAX_LATE_S
     assert TRADE_DELAY_S + (TRADE_MAX_PAGES_FIRST - 1) * 60 / PUMP_PER_MIN + 20 <= LIVE_MAX_LATE_S[10]
+
+
+def test_pumpswap_trade_without_a_price_keeps_the_page():
+    """29 Oct review: some PumpSwap pools give priceQuote null on every trade (7 of 15 graduated coins). The fill price
+    stands in (counted per record), never a failed page that drops the whole grab."""
+    wsol = {"id": "So11111111111111111111111111111111111111112", "decimals": 9}
+    none = tr(5, venue="pump_amm", quote=wsol, priceQuote=None, priceUsd=None)
+    empty = tr(4, venue="pump_amm", quote=wsol, priceQuote="")
+    p = parse_trade(none, "m")
+    assert p.filled is True and p.row[4] == 0.5 / 1000.0 and parse_trade(tr(5), "m").filled is False
+    trades, complete, pages = fetch_new_trades(RawHttp([(200, body([none, empty, tr(3)]))]), "m", None)
+    assert complete is True and len(trades) == 3
+    d, s = mk()
+    save_trades(s, "m", 10, trades, True, 1, 1792030000.0)
+    s.flush()
+    row = json.loads(gzip.open(next((pathlib.Path(d.name) / "trades").glob("*.gz")), "rt").readline())
+    assert row["price_fill"] == 2 and "launch_missing" not in row
+    s.close()
+
+
+def test_launch_missing_finds_the_creators_launch_buy():
+    creator_buy = parse_trade({**tr(1), "baseAmount": {"raw": "35209187471000", "decimals": 6}}, "m")
+    others = [parse_trade(tr(i), "m") for i in (2, 3)]
+    assert launch_missing(others + [creator_buy], 35209187.471) is False
+    assert launch_missing(others, 35209187.471) is True                 # the creation block isn't in the list
+    sold = parse_trade({**tr(4, side="sell"), "baseAmount": {"raw": "35209187471000", "decimals": 6}}, "m")
+    assert launch_missing(others + [sold], 35209187.471) is True        # a sell of the same amount is no launch buy
+    assert launch_missing(others, None) is False and launch_missing(others, 0.0) is False   # no launch buy to find
+
+
+def test_first_grab_without_the_launch_block_is_not_complete():
+    """pump.fun's website list lacks some coins' creation block (6 of 40): such a first grab is saved, but NOT complete,
+    so the lab gives the coin no trade clues (dataset.coverage reads the first grab's flag). Later grabs aren't checked."""
+    buy = {"baseAmount": {"raw": "35209187471000", "decimals": 6}}
+    for with_buy, want in ((True, True), (False, False)):
+        d, s = mk(clock=lambda: 1792030000.0)
+        s.update_coin("m", last_m5=50, initial_buy=35209187.471)
+        s.schedule("m", "trades", 10, 1.0)
+        page_ = [tr(3), tr(2)] + ([{**tr(1), **buy}] if with_buy else [])
+        trade_job(s, PagedHttp([(page_, False)]), "m", 10)
+        s.flush()
+        row = json.loads(gzip.open(next((pathlib.Path(d.name) / "trades").glob("*.gz")), "rt").readline())
+        assert row["complete"] is want and row.get("launch_missing", False) is (not want)
+        assert s.coin("m")["trades_saved"] == len(page_)                  # the trades are kept either way
+        s.close()
+    d, s = mk(clock=lambda: 1792030000.0)                                 # a top-up: its start is the last saved trade
+    s.update_coin("m", last_m5=50, initial_buy=35209187.471, last_slot=key(1), trade_fetches=1)
+    s.schedule("m", "trades", 60, 1.0)
+    trade_job(s, PagedHttp([([tr(3), tr(2), tr(1)], False)]), "m", 60)
+    s.flush()
+    row = json.loads(gzip.open(next((pathlib.Path(d.name) / "trades").glob("*.gz")), "rt").readline())
+    assert row["complete"] is True and "launch_missing" not in row
+    s.close()
 
 
 if __name__ == "__main__": run(globals())

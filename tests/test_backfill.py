@@ -162,4 +162,22 @@ def test_rearm_hands_settled_candidates_back_to_the_24h_grading():
     s.close()
 
 
+def test_first_record_without_the_launch_block_is_not_complete():
+    d, s = mk()
+    s.add_coin({"mint": "m", "created": C})
+    s.update_coin("m", m5_at10=40, peak_at10=40, initial_buy=1000.0)       # the creator bought 1,000 tokens at launch
+    snapshot(d, "m", 60, 35)
+    trades = [tr(i, C + 5 + 10 * i) for i in range(400)]                  # 1,000 tokens each: the launch buy is there
+    B.run_trades(s, OldestFirst(trades), C - 60, C + 60, apply=True, say=lambda *a: None)
+    (_, a), (_, b) = records_of(d)
+    assert a["complete"] is True and b["complete"] is True and "launch_missing" not in a
+    d, s = mk()
+    s.add_coin({"mint": "m", "created": C})
+    s.update_coin("m", m5_at10=40, peak_at10=40, initial_buy=777.0)        # its launch buy isn't in the list
+    B.run_trades(s, OldestFirst(trades[:100]), C - 60, C + 60, apply=True, say=lambda *a: None)
+    (_, a), = records_of(d)
+    assert a["complete"] is False and a["launch_missing"] is True and len(a["new"]) == 64
+    s.close()
+
+
 if __name__ == "__main__": run(globals())

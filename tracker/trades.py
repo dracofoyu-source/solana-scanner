@@ -1,8 +1,16 @@
 """Incremental trade saver: newest-first pages from pump.fun, stopping at the last trade already saved.
 
 Since 29 Oct 2026 the pages come from pump.fun's website API (config.PUMP_TRADES); the old swap-api list answers 410.
-Each trade is turned into exactly the row the old list gave (checked on 27 Oct grabs: every field the same), so the
-lab, practice and live clues read the same data across the switch."""
+Each trade is turned into the row the old list gave. Checked on 40 coins' 26-27 Oct grabs (32,198 trades): time, side,
+SOL, tokens, program, order key and the lab's order equal; known differences, all from pump.fun's side:
+- price_sol: the spot price after the trade, rounded by pump.fun to ~11-12 significant digits (~1e-9 relative); some
+  PumpSwap pools give no price at all -- then the trade's fill price (SOL / tokens) stands in, counted per record
+  ("price_fill"); the old list had none of these.
+- wallet: the transaction's signer. Mostly the old wallet (99.65% with PUMP_PER_COIN_WALLETS), but a relayer that signs
+  for many users is one wallet here (seen once in 40 coins), and a few wallets come back renamed.
+- the coin's whole creation block, its creator's launch buy included, is missing for some coins (6 of 40): a first grab
+  without the creator's launch buy is saved as NOT complete ("launch_missing"), so the lab gives that coin no trade
+  clues rather than clues from a list without its start (dataset.coverage reads only the first grab's flag)."""
 import hashlib
 import time
 from collections import namedtuple
@@ -14,8 +22,9 @@ PROGRAM = {"pump": "c", "pump_amm": "a", "pump-amm": "a"}     # c = bonding curv
 PAGE = 100                                                     # trades a page (the API's maximum)
 SRC = "fe-v3"                                                  # saved with each grab: which pump.fun list it came from
 
-# one parsed trade: wallet address, the saved row without its wallet id, and its exact place on the tape
-Trade = namedtuple("Trade", "wallet row order")
+# one parsed trade: wallet address, the saved row without its wallet id, its exact place on the tape, and whether its
+# price is the fill price (pump.fun gave none)
+Trade = namedtuple("Trade", "wallet row order filled", defaults=(False,))
 
 
 def program_code(p):
@@ -60,15 +69,25 @@ def parse_trade(t, mint):
         raise ValueError("no time")
     tokens = _amount(t["baseAmount"])
     if (t.get("quote") or {}).get("id") in SOL_QUOTES:
-        sol, price = _amount(t["quoteAmount"], 9), float(t["priceQuote"])
+        sol, price = _amount(t["quoteAmount"], 9), t.get("priceQuote")
     else:                                         # a curve priced in USDC & co (a few %): its SOL value, priced per token
-        sol = float(t.get("valueNative") or 0)
-        price = sol / tokens if tokens > 0 else 0.0
+        sol, price = float(t.get("valueNative") or 0), None
+    filled = price is None or price == ""         # some PumpSwap pools come without a price (29 Oct: 7 of 15 graduated
+    price = (sol / tokens if tokens > 0 else 0.0) if filled else float(price)   # coins): the fill price stands in
     wallet = t["trader"]["address"]
     if wallet in PUMP_PER_COIN_WALLETS:
         wallet = f"{wallet}:{mint}"
     order = (int(t["blockId"]), int(t["txIndex"]), int(t["eventIndex"]), int(t.get("legIndex") or 0))
-    return Trade(wallet, [ts, side, sol, tokens, price, program_code(t.get("venue")), v3_slot_key(t)], order)
+    return Trade(wallet, [ts, side, sol, tokens, price, program_code(t.get("venue")), v3_slot_key(t)], order, filled)
+
+
+def launch_missing(trades, initial_buy):
+    """True when the coin's creator bought at launch (coins.initial_buy tokens, from the new-coin feed) but no buy of
+    exactly that many tokens is among these trades: pump.fun's website list lacks the coin's creation block (29 Oct:
+    6 of 40 coins). In the old list's complete first grabs that buy was there for 902 of 903 coins (26 Oct)."""
+    if not initial_buy or initial_buy <= 0:
+        return False
+    return not any(t.row[1] == "b" and abs(t.row[3] - initial_buy) <= 1e-6 * initial_buy for t in trades)
 
 
 def in_sample(mint):
@@ -173,11 +192,17 @@ def fetch_new_trades(http, mint, last_slot, max_pages=TRADE_MAX_PAGES):
     return done(False)
 
 
-def save_trades(store, mint, age_min, trades, complete, pages, now, why=None):
+def save_trades(store, mint, age_min, trades, complete, pages, now, why=None, launch_gone=False):
     ids = store.wallet_ids([t.wallet for t in trades])
     rows = [[t.row[0], wid, *t.row[1:]] for t, wid in zip(trades, ids)]
-    store.append("trades", {"mint": mint, "age": age_min, "fetched": now, "pages": pages, "complete": complete,
-                            "why": why, "new": rows, "src": SRC}, now)
+    rec = {"mint": mint, "age": age_min, "fetched": now, "pages": pages, "complete": complete, "why": why, "new": rows,
+           "src": SRC}
+    fill = sum(1 for t in trades if t.filled)
+    if fill:
+        rec["price_fill"] = fill
+    if launch_gone:
+        rec["launch_missing"] = True
+    store.append("trades", rec, now)
     c = store.coin(mint) or {}
     last = max([c.get("last_slot") or 0] + [r[7] for r in rows]) or None
     store.update_coin(mint, last_slot=last, trade_fetches=(c.get("trade_fetches") or 0) + 1,
@@ -200,5 +225,6 @@ def trade_job(store, http, mint, age_min):
         # a page failed: saving the newer part would move last_slot past trades we never got -> retry the whole grab
         store.reschedule(mint, "trades", age_min, store.clock() + TRADE_RETRY_S)
         return
-    save_trades(store, mint, age_min, trades, complete, pages, time.time(), why=why)
+    gone = c["last_slot"] is None and launch_missing(trades, c.get("initial_buy"))   # a first grab without its start
+    save_trades(store, mint, age_min, trades, complete and not gone, pages, time.time(), why=why, launch_gone=gone)
     store.finish(mint, "trades", age_min, 2)

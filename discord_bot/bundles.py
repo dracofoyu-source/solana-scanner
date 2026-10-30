@@ -146,7 +146,9 @@ class BundleClient:
             if launch is False:
                 return None, "unknown"
             _created, creator = launch
-            p = {"cursor": None, "trades": [], "pages": 0, "creator": creator, "started": now}
+            first_buy = getattr(self.trackerdb, "initial_buy", None)
+            p = {"cursor": None, "trades": [], "pages": 0, "creator": creator, "started": now,
+                 "initial_buy": first_buy(mint) if first_buy else None}
         if not self._may_call():
             return None, "busy"
         params = {"limit": 100, "after": FIRST} if p["cursor"] is None else {"limit": 100, "cursor": p["cursor"]}
@@ -180,6 +182,10 @@ class BundleClient:
         self.partial.pop(mint, None)
         if not p["trades"]:
             return None, "error"                        # no trade at all: an answer to distrust
+        ib = p.get("initial_buy")
+        if ib and ib > 0 and not any(t.get("side") == "buy" and abs(_tokens(t) - ib) <= 1e-6 * ib for t in p["trades"]):
+            return None, "error"                        # the list lacks the creation block (29 Oct: ~15% of coins):
+                                                        # no facts rather than a launch measured from the wrong block
         facts = compute(p["trades"], p["creator"])
         self.known[mint] = facts
         if self.state is not None:

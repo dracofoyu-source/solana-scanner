@@ -40,7 +40,7 @@ from tracker.grader import is_candidate  # noqa: E402
 from tracker.http import Http  # noqa: E402
 from tracker.limiter import TokenBucket  # noqa: E402
 from tracker.store import Store  # noqa: E402
-from tracker.trades import PAGE, SRC, _good_page, fetch_reason  # noqa: E402
+from tracker.trades import PAGE, SRC, _good_page, fetch_reason, launch_missing  # noqa: E402
 
 FROM_TS = datetime(2026, 10, 27, 0, 0, tzinfo=timezone.utc).timestamp()   # look no earlier than this launch time
 MAX_PAGES = 150                   # oldest-first pages per coin: past the 60-minute cut for all but the busiest coins
@@ -144,21 +144,25 @@ def records(coin, trades, complete, why10, why60, now):
     created = coin["created"]
     cut10, cut60 = created + 60 * AGE10 + TRADE_DELAY_S, created + 60 * AGE60 + TRADE_DELAY_S
     out, last = [], coin.get("last_slot") or 0
+    first = not last                                  # the coin's first grab: it must hold the creator's launch buy
+
+    def grab(age, why, rows, cap):
+        nonlocal first
+        ok = complete and len(rows) <= cap and (bool(rows) or not first)   # an empty first grab is cut short, as live
+        gone = first and launch_missing(trades, coin.get("initial_buy"))  # pump.fun's list lacks the creation block
+        first = False
+        rows = rows[-cap:]
+        return {"age": age, "pages": max(1, math.ceil(len(rows) / PAGE)), "complete": ok and not gone, "why": why,
+                "launch_missing": gone}, rows
+
     if why10 is not None:
-        a = [t for t in trades if t.row[0] <= cut10]
-        cap = TRADE_MAX_PAGES_FIRST * PAGE
-        a_complete = complete and len(a) <= cap and bool(a)   # an empty first grab is a cut-short one, as live
-        a = a[-cap:]
-        out.append((cut10, {"age": AGE10, "pages": max(1, math.ceil(len(a) / PAGE)), "complete": a_complete,
-                            "why": why10}, a))
+        meta, a = grab(AGE10, why10, [t for t in trades if t.row[0] <= cut10], TRADE_MAX_PAGES_FIRST * PAGE)
+        out.append((cut10, meta, a))
         last = max([last] + [t.row[6] for t in a])
     if why60 is not None:                             # the live top-up: everything newer than the last saved trade
-        b = [t for t in trades if t.row[0] <= cut60 and t.row[6] > last]
-        cap = TRADE_MAX_PAGES * PAGE
-        b_complete = complete and len(b) <= cap
-        b = b[-cap:]
-        out.append((cut60, {"age": AGE60, "pages": max(1, math.ceil(len(b) / PAGE)), "complete": b_complete,
-                            "why": why60}, b))
+        meta, b = grab(AGE60, why60, [t for t in trades if t.row[0] <= cut60 and t.row[6] > last],
+                       TRADE_MAX_PAGES * PAGE)
+        out.append((cut60, meta, b))
     return out
 
 
@@ -170,9 +174,14 @@ def save(store, coin, recs, now):
     for fetched, meta, trades in recs:
         ids = store.wallet_ids([t.wallet for t in trades])
         rows = [[t.row[0], wid, *t.row[1:]] for t, wid in zip(trades, ids)]
-        store.append("trades", {"mint": mint, "age": meta["age"], "fetched": fetched, "pages": meta["pages"],
-                                "complete": meta["complete"], "why": meta["why"], "new": rows, "src": SRC,
-                                "backfill": now}, fetched)
+        rec = {"mint": mint, "age": meta["age"], "fetched": fetched, "pages": meta["pages"],
+               "complete": meta["complete"], "why": meta["why"], "new": rows, "src": SRC, "backfill": now}
+        fill = sum(1 for t in trades if t.filled)
+        if fill:
+            rec["price_fill"] = fill
+        if meta["launch_missing"]:
+            rec["launch_missing"] = True
+        store.append("trades", rec, fetched)
         last = max([last] + [r[7] for r in rows])
         fetches += 1
         saved += len(rows)

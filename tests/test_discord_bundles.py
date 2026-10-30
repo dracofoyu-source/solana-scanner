@@ -565,4 +565,19 @@ def test_scan_flags_an_unbacked_price_and_caps_the_rating():
     assert "Price barely traded" not in (field(fine, "Risk flags") or "")
 
 
+def test_missing_launch_block_is_an_error_not_wrong_facts():
+    """pump.fun's website list lacks some coins' creation block: without the creator's launch buy (initial_buy tokens)
+    the first 3 blocks would be measured from the wrong block -- no facts instead."""
+    class WithBuy(TDB):
+        def __init__(self, ib): super().__init__(); self.ib = ib
+        def initial_buy(self, mint): return self.ib
+    trades = [tr(S0, user=DEV, tok=60_000_000), tr(S0, user="a", tok=140_000_000), tr(S0 + 3, user="b")]
+    ok = B.BundleClient(WithBuy(60_000_000.0), session=Session([page(trades)]), clock=Clock())
+    assert ok.lookup(MINT, T)[1] == "ok"
+    gone = B.BundleClient(WithBuy(55_555_555.0), session=Session([page(trades)]), clock=Clock())
+    assert gone.lookup(MINT, T) == (None, "error") and MINT not in gone.known
+    none = B.BundleClient(WithBuy(None), session=Session([page(trades)]), clock=Clock())
+    assert none.lookup(MINT, T)[1] == "ok"                                  # no launch buy known: nothing to check
+
+
 if __name__ == "__main__": run(globals())

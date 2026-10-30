@@ -530,4 +530,16 @@ def test_grade5m_last_try_goes_coarse_without_1m():
     s.close()
 
 
+def test_candle_record_says_where_its_list_ends():
+    """A late fetch stops at the cut (15 h / 25.5 h), not at its fetch time like the old list: the record says so, for
+    readers that take 'fetched' as 'known up to' (the Discord self-tuner)."""
+    d, s = mk_at(60 * 3600, trades_saved=1)
+    s.put_candles1m("m", flat(range(0, 3601, 60)))
+    grade5m_job(s, CandleHttp(range(0, 50 * 3600, 300)), "m")
+    s.flush()
+    rec = json.loads(next(gzip.open(next((pathlib.Path(d.name) / "candles").glob("*.gz")), "rt")))
+    assert rec["until"] == 25.5 * 3600 and rec["candles"][-1][0] == 91800
+    s.close()
+
+
 if __name__ == "__main__": run(globals())

@@ -177,8 +177,9 @@ def _fetch(store, http, coin, interval, cut_s=None):
         return None
     candles = [list(c) for c in bars]
     if store.disk_ok():                                # low disk: still grade, just don't keep the raw candles
+        # "until": where the list ends (the old list reached its fetch time; a late fetch here stops at the cut)
         store.append("candles", {"mint": coin["mint"], "interval": interval, "fetched": time.time(),
-                                 "candles": candles, "src": SRC})
+                                 "candles": candles, "src": SRC, "until": cut_s})
     return candles
 
 
