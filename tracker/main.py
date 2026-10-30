@@ -261,17 +261,19 @@ class Tracker:
                 log(f"thread {name} had stopped -- restarted ({self.revived[name]} so far)")
 
     def status_line(self):
+        def added(*counts):
+            # the workers add keys to these while we read: dict() copies each in one step first (a Python loop over
+            # the live dict could raise "dictionary changed size during iteration")
+            out = {}
+            for c in [dict(c) for c in counts]:
+                for k, v in c.items():
+                    out[k] = out.get(k, 0) + v
+            return out
         lanes = {}                                          # both workers' calls, per lane (candles = the host's budget)
         if isinstance(self.http, Http):
             for name, key in (("candles", PUMP_HOST), ("trades", PUMP_TRADES_LANE)):
-                lanes[name] = {}
-                for h in (self.http, self.trade_http):
-                    for k, v in h.stats.get(key, {}).items():
-                        lanes[name][k] = lanes[name].get(k, 0) + v
-        pump = {}                                           # the two lanes added up, as the line always showed
-        for lane in lanes.values():
-            for k, v in lane.items():
-                pump[k] = pump.get(k, 0) + v
+                lanes[name] = added(*(h.stats.get(key, {}) for h in (self.http, self.trade_http)))
+        pump = added(*lanes.values())                       # the two lanes added up, as the line always showed
         free = self.store.disk_free_gb()
         n, oldest = self.store.backlog(("grade1m", "grade5m"), self.clock())
         grades = f"grade_backlog={n}" + (f" (oldest {(self.clock() - oldest) / 60:.0f} min)" if n else "")
@@ -281,8 +283,8 @@ class Tracker:
             (f" live=off: {self.live_off}" if self.live_off else "")
         line = (f"status feed={self.feed.stats} snaps={self.snapshotter.stats} x={self.xfeed.stats} "
                 f"smart={self.smartfeed.stats} tg={self.tgfeed.stats} pump={dict(pump)} pump_lanes={lanes}{revived} "
-                f"done={dict(self.worker.done + self.trade_worker.done)} "
-                f"dropped={dict(self.queue.dropped + self.trade_queue.dropped)} "
+                f"done={added(self.worker.done, self.trade_worker.done)} "
+                f"dropped={added(self.queue.dropped, self.trade_queue.dropped)} "
                 f"queue={self.queue.qsize()} trade_queue={self.trade_queue.qsize()} "
                 f"{grades} free_gb={free:.1f}{live}")
         return line + ("" if self.store.disk_ok() else " LOW DISK -- trades/candles paused")
