@@ -41,7 +41,7 @@ PUMPFUN_URL = ("https://frontend-api-v3.pump.fun/coins?offset={offset}&limit=50&
                "&includeNsfw=true")
 JUPITER_URL = "https://lite-api.jup.ag/tokens/v2/recent"
 LAUNCHLAB_URL = "https://launch-mint-v1.raydium.io/get/list?sort=new&size=100"
-EVERY = {"pumpfun": 60, "jupiter": 60, "launchlab": 900}
+EVERY = {"pumpfun": 60, "jupiter": 30, "launchlab": 900}
 SOURCES = ("pumpdev", "pumpfun", "jupiter", "launchlab")
 PUMPFUN_PAGE_GAP_S = 5            # pump.fun: at most one call per 5 s
 KEEP_DAYS = 3                     # dedupe memory: today and the 2 days before
