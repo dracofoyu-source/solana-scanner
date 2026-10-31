@@ -1,6 +1,7 @@
 """Result tracking and /stats (discord_bot/tracking.py, state.py's tracked table, sources.PriceClient, Runner.track):
 milestones once each, the -50% drop, the 24 h result, honest stats over every post."""
 import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import pathlib
 import tempfile
 from tests._t import run
 from discord_bot import texts, tracking
@@ -190,8 +191,8 @@ def test_tracking_keeps_pace_with_400_posts():
     clock = Clock()
     s = State(pathlib.Path(tempfile.mkdtemp()) / "state.db")
     r = Runner(conf, s, None, None, prices=PriceClient(session=Batch(), clock=clock))
-    for i in range(400):
-        s.add_tracked(f"m{i}", f"MINT{i}", "b", T, 1.0, 1e4, 60, "MIXED")
+    for i in range(400):                                                      # posted an hour ago: 5-minute checks
+        s.add_tracked(f"m{i}", f"MINT{i}", "b", T - 3600, 1.0, 1e4, 60, "MIXED")
     for minute in range(5):                                                   # one bot round a minute
         clock.t = minute * 60.0
         edits = r.track(T + minute * 60)
@@ -239,6 +240,130 @@ def test_price_client_batches():
         raise AssertionError("more than 30")
     except ValueError:
         pass
+
+
+class Routes:
+    """DexScreener stand-in: answers by URL kind, and counts the calls."""
+    def __init__(self, batch, token_pairs=None, pools=None):
+        self.batch, self.token_pairs, self.pools, self.urls = batch, token_pairs or {}, pools or {}, []
+
+    def get(self, url, timeout=None):
+        self.urls.append(url)
+        if "/token-pairs/" in url:
+            return Resp(200, self.token_pairs.get(url.rsplit("/", 1)[1], []))
+        if "/latest/dex/pairs/" in url:
+            return Resp(200, {"pairs": [self.pools[a] for a in url.rsplit("/", 1)[1].split(",") if a in self.pools]})
+        return Resp(200, self.batch)
+
+
+def dpair(mint, px, vol, dex, addr, liq=1000):
+    return {"baseToken": {"address": mint}, "priceUsd": str(px), "volume": {"h1": vol}, "dexId": dex,
+            "pairAddress": addr, "liquidity": {"usd": liq}}
+
+
+def test_graduated_coin_on_a_frozen_curve_pair_is_priced_from_its_pool():
+    # 29 Oct, live: the batch answer gave the dead curve pair at the graduation price (4.12e-5); the coin's own pairs
+    # list has the live pumpswap pool at 2.0e-6, plus stray pools: an empty meteora one and a thin one
+    curve = dpair("G", 4.12e-5, 950.0, "pumpfun", "CURVE")         # minutes after graduation: last hour's volume still
+    pool = dpair("G", 2.0e-6, 310.5, "pumpswap", "POOL")
+    stray = dpair("G", 5.2e-5, 0, "meteora", "STRAY", liq=12)
+    thin = dpair("G", 9e-6, 4000, "raydium", "THIN", liq=200)
+    s = Routes([curve, pair("A", 1.0)], token_pairs={"G": [stray, thin, pool, curve]},
+               pools={"POOL": dict(pool, priceUsd="1.5e-6")})
+    clock = Clock()
+    pc = PriceClient(session=s, clock=clock)
+    assert pc.prices(["G", "A"]) == {"G": 4.12e-5, "A": 1.0}             # not known to have graduated: as before
+    assert pc.prices(["G", "A"], graduated={"G"}) == {"G": 2.0e-6, "A": 1.0}
+    assert pc.pools["G"][0] == "POOL" and sum("/token-pairs/" in u for u in s.urls) == 1
+    clock.t += 300
+    assert pc.prices(["G", "A"], graduated={"G"}) == {"G": 1.5e-6, "A": 1.0}   # next round: its pool, one batched call
+    assert sum("/token-pairs/" in u for u in s.urls) == 1 and s.urls[-1].endswith("/POOL")
+    clock.t += 1800
+    pc.prices(["G"], graduated={"G"})
+    assert sum("/token-pairs/" in u for u in s.urls) == 2                       # the pool is looked up again in 30 min
+
+
+def test_a_graduated_coin_is_left_out_rather_than_given_the_frozen_price():
+    curve = dpair("G", 4.12e-5, 0, "pumpfun", "CURVE")
+    pc = PriceClient(per_min=1, burst=1, session=Routes([curve], token_pairs={"G": []}), clock=Clock())
+    assert pc.prices(["G"], graduated={"G"}) == {}                              # no budget for the lookup: next round
+    pc = PriceClient(session=Routes([curve], token_pairs={"G": [curve]}), clock=Clock())
+    assert pc.prices(["G"], graduated={"G"}) == {}                              # no real pool found: next round
+
+
+def test_a_quiet_coin_still_on_its_curve_is_looked_up_rarely_and_keeps_its_price():
+    curve = dpair("Q", 3e-6, 0, "pumpfun", "CURVE")                    # no volume for an hour, not graduated
+    s = Routes([curve], token_pairs={"Q": [curve]})
+    clock = Clock()
+    pc = PriceClient(session=s, clock=clock)
+    assert pc.prices(["Q"]) == {"Q": 3e-6}                                     # no pool: the curve price, as before
+    clock.t += 300
+    assert pc.prices(["Q"]) == {"Q": 3e-6} and sum("/token-pairs/" in u for u in s.urls) == 1
+    clock.t += 1800
+    pc.prices(["Q"])
+    assert sum("/token-pairs/" in u for u in s.urls) == 2                       # looked at again after 30 minutes
+    clock.t += 1800 + 86400
+    pc.prices(["A"])                                                          # nothing suspect: no lookups
+    assert pc.pools["Q"] and len(pc.pools) == 1
+    pc.prices(["Q"])
+    assert len(pc.pools) == 1                                                 # old entries are dropped as it goes
+
+
+def test_frozen_lookups_are_capped_and_never_cost_the_price_round():
+    mints = [f"F{i}" for i in range(6)]
+    s = Routes([dpair(m, 4e-5, 0, "pumpfun", "C" + m) for m in mints],
+               token_pairs={m: [dpair(m, 2e-6, 5, "pumpswap", "P" + m)] for m in mints})
+    pc = PriceClient(session=s, clock=Clock())
+    got = pc.prices(mints, graduated=set(mints))
+    assert sum("/token-pairs/" in u for u in s.urls) == 3                       # STUCK_LOOKUPS a round
+    assert got == {m: 2e-6 for m in mints[:3]}                                  # the other 3 wait for the next round
+
+
+def test_tracker_db_knows_which_coins_graduated():
+    import sqlite3
+    from discord_bot.trackerdb import TrackerDB
+    d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    path = pathlib.Path(d.name) / "tracker.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE coins(mint TEXT PRIMARY KEY, created REAL, creator TEXT, name TEXT, symbol TEXT, migrated REAL)")
+    db.executemany("INSERT INTO coins VALUES(?,?,?,?,?,?)", [("A", 1, "c", "a", "a", 5.0), ("B", 1, "c", "b", "b", None)])
+    db.commit(); db.close()
+    assert TrackerDB(path).graduated(["A", "B", "C"]) == {"A"}
+    assert TrackerDB(pathlib.Path(d.name) / "missing.db").graduated(["A"]) == set() and TrackerDB(path).graduated([]) == set()
+def test_a_new_post_is_checked_every_minute_for_30_minutes_and_edited_only_for_milestones():
+    assert tracking.due(row(checked=T + 60), T + 120) and not tracking.due(row(checked=T + 60), T + 100)
+    assert not tracking.due(row(checked=T + 1800), T + 1860)                  # after 30 min: every 5 min again
+    assert tracking.due(row(checked=T + 1800), T + 2100)
+    r = row()
+    assert apply(r, 1.0, T + 60) is not None                                  # first check: the line goes out
+    for k, px in ((2, 1.3), (3, 1.2)):                                       # same 5-min slot: MC moves aren't edited
+        updates, line = tracking.check(r, px, T + 60 * k, quick=tracking.quick(r, T + 60 * k))
+        assert line is None and updates["last"] == px
+        r.update(updates)
+    updates, line = tracking.check(r, 2.1, T + 240, quick=tracking.quick(r, T + 240))
+    assert line is not None and "2" in updates["hit"].split(",")             # a new milestone is edited at once
+    r.update(updates)
+    updates, line = tracking.check(r, 1.0, T + 300, quick=tracking.quick(r, T + 300))
+    assert not tracking.quick(r, T + 300) and line is not None              # next slot: the ordinary 10% move edit
+
+
+def test_early_checks_cost_one_batched_call_a_minute():
+    from discord_bot.core import Runner
+    from discord_bot.config import Config
+    conf = Config(channels={"basic": "b", "premium": "p", "coin_scan": "s"}, premium_role="P")
+    clock = Clock()
+    s = State(pathlib.Path(tempfile.mkdtemp()) / "state.db")
+    r = Runner(conf, s, None, None, prices=PriceClient(session=Batch(), clock=clock))
+    for i in range(13):                                                       # the most new posts seen at once
+        s.add_tracked(f"m{i}", f"MINT{i}", "b", T, 1.0, 1e4, 60, "MIXED")
+    for i in range(150):
+        s.add_tracked(f"o{i}", f"OLD{i}", "b", T - 7200, 1.0, 1e4, 60, "MIXED")
+    for minute in range(1, 11):
+        clock.t = minute * 60.0
+        r.track(T + minute * 60)
+    young = [x for x in s.active_tracked() if x["message_id"].startswith("m")]
+    assert all(x["checked"] == T + 600 for x in young)                        # checked in every round
+    assert r.prices.session.calls <= 10 + 12                                  # ~1 call a round + the old posts' share
 
 
 if __name__ == "__main__": run(globals())
