@@ -190,8 +190,8 @@ def test_tracking_keeps_pace_with_400_posts():
     clock = Clock()
     s = State(pathlib.Path(tempfile.mkdtemp()) / "state.db")
     r = Runner(conf, s, None, None, prices=PriceClient(session=Batch(), clock=clock))
-    for i in range(400):
-        s.add_tracked(f"m{i}", f"MINT{i}", "b", T, 1.0, 1e4, 60, "MIXED")
+    for i in range(400):                                                      # posted an hour ago: 5-minute checks
+        s.add_tracked(f"m{i}", f"MINT{i}", "b", T - 3600, 1.0, 1e4, 60, "MIXED")
     for minute in range(5):                                                   # one bot round a minute
         clock.t = minute * 60.0
         edits = r.track(T + minute * 60)
@@ -239,6 +239,42 @@ def test_price_client_batches():
         raise AssertionError("more than 30")
     except ValueError:
         pass
+
+
+def test_a_new_post_is_checked_every_minute_for_30_minutes_and_edited_only_for_milestones():
+    assert tracking.due(row(checked=T + 60), T + 120) and not tracking.due(row(checked=T + 60), T + 100)
+    assert not tracking.due(row(checked=T + 1800), T + 1860)                  # after 30 min: every 5 min again
+    assert tracking.due(row(checked=T + 1800), T + 2100)
+    r = row()
+    assert apply(r, 1.0, T + 60) is not None                                  # first check: the line goes out
+    for k, px in ((2, 1.3), (3, 1.2)):                                       # same 5-min slot: MC moves aren't edited
+        updates, line = tracking.check(r, px, T + 60 * k, quick=tracking.quick(r, T + 60 * k))
+        assert line is None and updates["last"] == px
+        r.update(updates)
+    updates, line = tracking.check(r, 2.1, T + 240, quick=tracking.quick(r, T + 240))
+    assert line is not None and "2" in updates["hit"].split(",")             # a new milestone is edited at once
+    r.update(updates)
+    updates, line = tracking.check(r, 1.0, T + 300, quick=tracking.quick(r, T + 300))
+    assert not tracking.quick(r, T + 300) and line is not None              # next slot: the ordinary 10% move edit
+
+
+def test_early_checks_cost_one_batched_call_a_minute():
+    from discord_bot.core import Runner
+    from discord_bot.config import Config
+    conf = Config(channels={"basic": "b", "premium": "p", "coin_scan": "s"}, premium_role="P")
+    clock = Clock()
+    s = State(pathlib.Path(tempfile.mkdtemp()) / "state.db")
+    r = Runner(conf, s, None, None, prices=PriceClient(session=Batch(), clock=clock))
+    for i in range(13):                                                       # the most new posts seen at once
+        s.add_tracked(f"m{i}", f"MINT{i}", "b", T, 1.0, 1e4, 60, "MIXED")
+    for i in range(150):
+        s.add_tracked(f"o{i}", f"OLD{i}", "b", T - 7200, 1.0, 1e4, 60, "MIXED")
+    for minute in range(1, 11):
+        clock.t = minute * 60.0
+        r.track(T + minute * 60)
+    young = [x for x in s.active_tracked() if x["message_id"].startswith("m")]
+    assert all(x["checked"] == T + 600 for x in young)                        # checked in every round
+    assert r.prices.session.calls <= 10 + 12                                  # ~1 call a round + the old posts' share
 
 
 if __name__ == "__main__": run(globals())

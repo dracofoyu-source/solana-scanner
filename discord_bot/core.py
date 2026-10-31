@@ -203,13 +203,13 @@ class Runner:
         return [r for r in self.state.all_tracked() if r["channel"] == str(self.post_channel)]
 
     def track(self, now):
-        """Each round (every minute): price-check the posts not checked for 5 minutes, least recently checked first,
-        as far as the budget goes (6 batched calls a minute = 180 coins) -> [(channel, message_id, MC line)] edits of
-        the posts. At most EDITS_PER_ROUND: a post past it isn't marked shown, so its line goes out at its next check
-        (the 24 h result always goes out: it is the last one)."""
+        """Each round (every minute): price-check the posts not checked for 5 minutes (1 minute in a post's first 30,
+        tracking.due), least recently checked first, as far as the budget goes (6 batched calls a minute = 180 coins)
+        -> [(channel, message_id, MC line)] edits of the posts. At most EDITS_PER_ROUND: a post past it isn't marked
+        shown, so its line goes out at its next check (the 24 h result always goes out: it is the last one)."""
         if self.prices is None:
             return []
-        rows = [r for r in self.state.active_tracked() if now - (r["checked"] or 0) >= tracking.TRACK_S]
+        rows = [r for r in self.state.active_tracked() if tracking.due(r, now)]
         out = []
         for i in range(0, len(rows), 30):
             chunk = rows[i:i + 30]
@@ -217,7 +217,7 @@ class Runner:
             if px is None:
                 break
             for r in chunk:
-                updates, line = tracking.check(r, px.get(r["mint"]), now)
+                updates, line = tracking.check(r, px.get(r["mint"]), now, quick=tracking.quick(r, now))
                 if line and len(out) >= EDITS_PER_ROUND and not updates.get("done"):
                     updates.pop("shown", None)
                     line = None
