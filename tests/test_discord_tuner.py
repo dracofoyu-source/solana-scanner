@@ -209,6 +209,48 @@ def test_pump_trouble_from_the_tracker_log():
     assert tuner.pump_trouble(other, NOW, epoch) is None
 
 
+def status_log(steps, odd_lines=True, lanes=True, restart_at=None):
+    """A tracker.out over the last 24 h: one status line an hour with cumulative counters (+ the odd-answer lines the
+    tracker logs at most every 10 min). steps: per hour, (calls, {code: failures}). restart_at: the hour the tracker
+    restarted (its counters start again from zero)."""
+    clock = {f"2026-10-24 {h:02d}:00:00": NOW - (24 - h) * 3600 + 60 for h in range(24)}
+    lines, calls, fails = [], 0, {}
+    for h, (n, f) in enumerate(steps):
+        if h == restart_at:
+            calls, fails = 0, {}
+        calls += n
+        for k, v in f.items():
+            fails[k] = fails.get(k, 0) + v
+        c = {"calls": calls, "s429": 3 * h, "errors": 0, "bad_json": 0, **{f"s{k}": v for k, v in fails.items()}}
+        counts = f"pump_lanes={{'candles': {c}, 'trades': {{'calls': 9}}}}" if lanes else f"pump={c}"
+        ts = f"2026-10-24 {h:02d}:00:00"
+        lines.append(f"{ts} status feed={{'created': 1}} {counts} done={{}}")
+        if odd_lines and f:
+            lines.append(f"{ts} http {sorted(f)[0]} frontend-api-v3.pump.fun (counted; logged at most every 10 min)")
+    return "\n".join(lines) + "\n", lambda s: clock[s]
+
+
+def test_pump_trouble_counts_the_share_of_failed_candle_calls():
+    log, ep = status_log([(500, {"410": 500})] * 24, lanes=False)            # 28 Oct: every call 410
+    assert "410" in tuner.pump_trouble(log, NOW, ep)
+    log, ep = status_log([(100, {"404": 5, "503": 3})] * 24)                  # the usual ~8% 404 / 503: runs
+    assert tuner.pump_trouble(log, NOW, ep) is None
+    log, ep = status_log([(100, {"400": 30, "404": 5})] * 24)                 # 1 Nov: ~30% 400s: idles
+    assert "candle calls failed" in tuner.pump_trouble(log, NOW, ep) and "400" in tuner.pump_trouble(log, NOW, ep)
+    log, ep = status_log([(100, {})] * 24)                                    # no failures: runs
+    assert tuner.pump_trouble(log, NOW, ep) is None
+
+
+def test_pump_trouble_survives_a_tracker_restart_and_falls_back_with_few_calls():
+    steps = [(100, {"404": 2})] * 12 + [(100, {"410": 90})] * 12
+    log, ep = status_log(steps, restart_at=12)          # counters start over at hour 12; hour 0 is the baseline
+    assert "1102 of 2300 candle calls failed (http 404, 410)" == tuner.pump_trouble(log, NOW, ep)
+    log, ep = status_log([(100, {"404": 5})] * 12 + [(100, {"404": 5})] * 12, restart_at=12)
+    assert tuner.pump_trouble(log, NOW, ep) is None                           # a restart alone isn't trouble
+    log, ep = status_log([(1, {"404": 1})] * 24)                              # 24 calls: too few to count -> as before
+    assert "404" in tuner.pump_trouble(log, NOW, ep)
+
+
 def test_outcome():
     t = 1000.0
     c5 = (t + 26 * 3600, [(t - 300, 1, 1, 1, 1.0)] + [(t + i * 300, 1, 1.1, 0.9, 1.0) for i in range(300)])
