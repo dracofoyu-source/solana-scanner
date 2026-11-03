@@ -26,11 +26,12 @@ def test_odds_round_down():
 
 def test_lines():
     hint, plain = guess.for_post(60_000, 900, 0.00006), guess.for_post(30_000, 900, 0.00003)
-    assert hint["line"] == "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x" and hint["group"] == "hint"
-    assert plain["line"] == "Guess: peaks ~1.1x · 1 in 6 posts like this reached 2x" and plain["group"] == "plain"
+    # since 2 Nov one line for every post; the group is still worked out and logged (kv guess:<message_id>)
+    assert hint["line"] == "Guess: peaks ~1.2x · 1 in 5 posts like this reached 2x" and hint["group"] == "hint"
+    assert plain["line"] == "Guess: peaks ~1.2x · 1 in 5 posts like this reached 2x" and plain["group"] == "plain"
     for mc, px in ((0, 0.001), (-5, 0.001), (50000, 0), (50000, -1), (float("nan"), 0.001)):
         assert guess.for_post(mc, 100, px) is None, (mc, px)                # no positive MC and price: no line
-    assert hint["v"] == guess.VERSION and (hint["peak"], hint["one_in"]) == (1.3, 4)
+    assert hint["v"] == guess.VERSION and (hint["peak"], hint["one_in"]) == (1.2, 5)
     assert guess.for_post(None, 100, 0.1) is None and guess.for_post("bad", 100, 0.1) is None   # no MC: no guess
     assert guess.for_post(60_000, 100, None) is None and guess.for_post(60_000, 100, 0) is None  # no price: untracked
     rare = guess.for_post(30_000, 900, 0.00003,
@@ -45,9 +46,10 @@ def test_lines():
 
 
 def test_table_matches_the_research():
-    """The shipped numbers (fit on 1,217 matured posts 17-25 Oct, bot-tracked best, 100 pseudo-posts)."""
-    assert guess.TABLE == {"hint": {"peak": 1.3, "p2": 0.289}, "plain": {"peak": 1.1, "p2": 0.17}}   # review 26 Oct:
-    # plain shows its held-out share (17.0-17.4%), not the full-sample 21.7% that read as 1 in 5
+    """The shipped numbers (2 Nov: one row for both groups -- the bot-tracked best on 1,786 study-population posts
+    17-31 Oct, median 1.19x, 23.3% reached 2x, which rounds DOWN to 1 in 5)."""
+    assert guess.TABLE == {"hint": {"peak": 1.2, "p2": 0.233}, "plain": {"peak": 1.2, "p2": 0.233}}
+    assert guess.one_in(0.233) == 5 and guess.VERSION == "2026-11-02"
     assert (guess.HINT_MC, guess.HINT_H1) == (50_000, 250.0)
     assert "not a promise" in texts.LABEL_POST and texts.LABEL_POST.endswith("Not financial advice.")
 

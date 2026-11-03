@@ -214,7 +214,7 @@ class FakePrices:
     def __init__(self, factor):
         self.factor = factor
 
-    def prices(self, mints):
+    def prices(self, mints, graduated=()):
         return {m: 0.001 * self.factor for m in mints}
 
 

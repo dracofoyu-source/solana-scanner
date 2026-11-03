@@ -12,6 +12,11 @@ from tracker.snapshots import compact_pair
 
 TRACKER = "http://127.0.0.1:8790"
 DEX_TOKEN = "https://api.dexscreener.com/tokens/v1/solana/{mint}"
+DEX_TOKEN_PAIRS = "https://api.dexscreener.com/token-pairs/v1/solana/{mint}"   # every pair of one coin
+DEX_PAIRS = "https://api.dexscreener.com/latest/dex/pairs/solana/{pairs}"      # up to 30 pairs by address
+STUCK_LOOKUPS = 3                 # frozen-curve coins looked up one by one per prices() call
+POOL_TTL_S = 1800                 # a coin's pool (or "none yet") is looked up again after this long
+POOL_MIN_LIQ = 500                # dollars: thinner pools quote junk prices
 OLD_PAIR_S = 3600
 
 
@@ -71,42 +76,103 @@ class DexClient:
         return self.lookup(mint)[0]
 
 
+def _pair_px(p):
+    """(mint, price $, 1 h volume, liquidity $, dex, pair address) of one DexScreener pair, or None if it's odd."""
+    if not isinstance(p, dict) or not isinstance(p.get("baseToken"), dict):
+        return None
+    try:
+        px = float(p.get("priceUsd"))
+        vol = float((p.get("volume") or {}).get("h1") or 0) if isinstance(p.get("volume"), dict) else 0.0
+        liq = float((p.get("liquidity") or {}).get("usd") or 0) if isinstance(p.get("liquidity"), dict) else 0.0
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(px) and px > 0 and math.isfinite(vol) and math.isfinite(liq)):
+        return None
+    return p["baseToken"].get("address"), px, vol, liq, p.get("dexId"), p.get("pairAddress")
+
+
 class PriceClient:
-    """Batched prices for result tracking: up to 30 coins per DexScreener call, on its own small budget."""
+    """Batched prices for result tracking: up to 30 coins per DexScreener call, on its own small budget.
+
+    Graduated coins (29 Oct, research/callouts/frozen_pair/REPORT.md): DexScreener's batch answer has one pair per coin,
+    and for some graduated coins that is the dead launch-curve pair, frozen at the graduation price (~$42K MC), while
+    the live pumpswap pool trades far lower. A curve pair is suspect when the tracker saw the coin graduate (at once:
+    the dead pair keeps its last hour's volume for ~90 min) or when it has had no volume for an hour. A suspect coin's
+    pool is looked up (token-pairs, a few coins a round, again every 30 min) and priced from it, all pools in one call.
+    A graduated coin whose pool can't be priced this round is left out (it waits for the next round), never given the
+    frozen price."""
     def __init__(self, per_min=6, burst=6, session=None, clock=time.monotonic):
         self.bucket = TokenBucket(per_min, burst, clock=clock)     # a full minute's calls in one round
         self.session = session or requests.Session()
+        self.clock = clock
+        self.pools = {}                                   # mint -> (live pool address or None, look again after)
 
-    def prices(self, mints):
-        """{mint: price in $} (coins without a price left out), or None when there's no budget or the call failed --
-        then the round stops and those coins wait for the next one. Never waits."""
-        if len(mints) > 30:
-            raise ValueError("at most 30 coins per call")
-        if not mints or not self.bucket.try_take():
-            return None if mints else {}
+    def _get(self, url):
+        """Parsed JSON, or None (no budget, call failed, 429). Never waits."""
+        if not self.bucket.try_take():
+            return None
         try:
-            r = self.session.get(DEX_TOKEN.format(mint=",".join(mints)), timeout=10)
-            pairs = r.json() if r.status_code == 200 else None
+            r = self.session.get(url, timeout=10)
+            data = r.json() if r.status_code == 200 else None
         except (requests.RequestException, ValueError):
             return None
         if r.status_code == 429:
             self.bucket.block_for(60)
             return None
+        return data
+
+    def prices(self, mints, graduated=()):
+        """{mint: price in $} (coins without a price left out), or None when there's no budget or the call failed --
+        then the round stops and those coins wait for the next one. Never waits. `graduated`: the mints the tracker saw
+        graduate (see the class note)."""
+        if len(mints) > 30:
+            raise ValueError("at most 30 coins per call")
+        if not mints:
+            return {}
+        pairs = self._get(DEX_TOKEN.format(mint=",".join(mints)))
         if not isinstance(pairs, list):
             return None
         best = {}
         for p in pairs:
-            if not isinstance(p, dict) or not isinstance(p.get("baseToken"), dict):
-                continue                                  # odd answers are skipped, never crash the round
-            mint = p["baseToken"].get("address")
-            try:
-                px = float(p.get("priceUsd"))
-                vol = float((p.get("volume") or {}).get("h1") or 0) if isinstance(p.get("volume"), dict) else 0.0
-            except (TypeError, ValueError):
-                continue
-            if mint in mints and math.isfinite(px) and px > 0 and (mint not in best or vol > best[mint][1]):
-                best[mint] = (px, vol)
-        return {m: v[0] for m, v in best.items()}
+            x = _pair_px(p)                               # odd answers are skipped, never crash the round
+            if x and x[0] in mints and (x[0] not in best or x[2] > best[x[0]][2]):
+                best[x[0]] = x
+        out = {m: x[1] for m, x in best.items()}
+        stuck = [m for m, x in best.items() if x[4] == "pumpfun" and (m in graduated or x[2] == 0)]
+        if stuck:
+            live = self._unstick(stuck)
+            for m in stuck:
+                if m in live:
+                    out[m] = live[m]
+                elif m in graduated:
+                    out.pop(m)                            # never the frozen price: next round
+        return out
+
+    def _unstick(self, stuck):
+        """{mint: live pool price} for suspect coins whose pool could be priced now."""
+        now, out = self.clock(), {}
+        for m in [m for m, (_, until) in self.pools.items() if now >= until + 86400]:
+            del self.pools[m]                             # long gone from tracking
+        due = [m for m in stuck if m not in self.pools or now >= self.pools[m][1]]
+        for m in due[:STUCK_LOOKUPS]:
+            got = self._get(DEX_TOKEN_PAIRS.format(mint=m))
+            if not isinstance(got, list):
+                break                                     # no budget / failed: try again next round
+            live = [x for x in map(_pair_px, got)
+                    if x and x[0] == m and x[4] != "pumpfun" and x[5] and x[3] >= POOL_MIN_LIQ]
+            if live:                                      # pump.fun's own pool first, then the busiest, then the deepest
+                x = max(live, key=lambda x: (x[4] == "pumpswap", x[2], x[3]))
+                self.pools[m], out[m] = (x[5], now + POOL_TTL_S), x[1]
+            else:
+                self.pools[m] = (None, now + POOL_TTL_S)   # still on the curve (or no real pool yet)
+        known = {self.pools[m][0]: m for m in stuck if m in self.pools and self.pools[m][0] and m not in out}
+        if known:
+            got = self._get(DEX_PAIRS.format(pairs=",".join(list(known)[:30])))
+            pairs = got.get("pairs") if isinstance(got, dict) else None
+            for x in map(_pair_px, pairs if isinstance(pairs, list) else []):
+                if x and known.get(x[5]) == x[0]:
+                    out[x[0]] = x[1]
+        return out
 
 
 def is_known_coin(addr, tracker):
