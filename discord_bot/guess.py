@@ -11,18 +11,23 @@ grouped by an estimate of the live 1 h change this code uses they'd have said 1 
 kv guess:<message_id> logs.
 Review 26 Oct (before shipping): plain posts reached 2x 17.0-17.4% in the held-out window, so "1 in 5" (20%) overstated
 them; plain now shows the held-out share, 1 in 6. Hint keeps 1 in 4 (held out 27.7-30.9%).
+2 Nov (research/callouts/guess_one_line; the "Predict how far callouts run" forward check): by candle highs the two
+groups reach 2x equally often -- the split came from the bot's own tracking (frozen curve prices hide curve coins'
+runs), and the frozen-pair fix doesn't close it. So every post shows one line: the bot's tracked best on 1,786
+study-population posts 17-31 Oct, median 1.19x, 23.3% reached 2x -> "peaks ~1.2x · 1 in 5". The group is still
+worked out and logged with the line (kv guess:<message_id>) so the split can be re-tested.
 """
 from discord_bot.score import _f
 
-VERSION = "2026-10-26b"                  # logged with every post (kv guess:<message_id>) so the line shown can be scored
+VERSION = "2026-11-02"                   # logged with every post (kv guess:<message_id>) so the line shown can be scored
 HINT_MC = 50_000                        # call MC at or above this: the "hint" group
 HINT_H1 = 250.0                         # or a 1 h rise under this %: the "hint" group
 FRACTIONS = (3, 4, 5, 6, 8, 10, 12, 15, 20, 30)
-# Fitted on 1,217 matured posts 17-25 Oct ($25K+, not unbacked, with candle data): the bot-tracked peak's median and
-# 2x share per group, each group pulled toward all posts by 100 pseudo-posts. Grouped by the tracker snapshot's 1 h
-# change: hint 452 posts, 2x 28.9%; plain 765, 21.7%. By the estimated live 1 h change the bot uses: hint 366 / 29.3%,
-# plain 851 / 22.1% -- the same two lines.
-TABLE = {"hint": {"peak": 1.3, "p2": 0.289}, "plain": {"peak": 1.1, "p2": 0.17}}   # plain: the held-out 17%
+# Until 2 Nov the groups had their own rows (hint 1.3x / 28.9%, plain 1.1x / 17%; fitted on 1,217 matured posts 17-25
+# Oct). Since 2 Nov both show the same row: the bot's tracked best on 1,786 study-population posts 17-31 Oct, median
+# 1.19x, 23.3% reached 2x (rounded down: 1 in 5).
+ONE_ROW = {"peak": 1.2, "p2": 0.233}
+TABLE = {"hint": ONE_ROW, "plain": ONE_ROW}
 
 
 def group(mc, h1):
