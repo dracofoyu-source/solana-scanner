@@ -1,6 +1,15 @@
 # Solana runner scanner — progress (resume from here)
 
-## >>> RESUME HERE <<<  (updated 30 Oct 2026 08:25 EDT: website API live, fill-in running; earlier notes below)
+## >>> RESUME HERE <<<  (updated 3 Nov 2026 10:40 EST: pump.fun blocks the server; back-off live; earlier notes below)
+**3 Nov 2026: pump.fun's Cloudflare challenges the SERVER's IP since 2 Nov 15:55 UTC** (403 `cf-mitigated: challenge` on
+candles + trades; the same request from a home IP gets 200). Details: `../research/tracker-403-2026-11-02.md`. Owner (question
+box): "Back off + check another source" -> **7abb537 LIVE 3 Nov 10:26 EST** (tracker + Discord restarted): a challenge counts
+as a passing failure (status 0), so grades keep their 168 h retry; after 5 challenges in a row a lane pauses, 1 test call an
+hour, auto-resume on a real answer; Discord bundles answer "unavailable" -> post at once with "couldn't check". Both lanes
+paused 10:27. GeckoTerminal checked (works, ~200k calls/month); owner: no paid source for now. **7 Nov: check whether
+pump.fun answers again; if not, ask the owner before 8 Nov 14:00 UTC** (the first blocked coins hit 168 h). No routing
+around the block (other IPs / home / challenge-solvers).
+
 **30 Oct 08:25 EDT: SWITCHED TO pump.fun's WEBSITE API -- LIVE (master 2f1c187), trade downloads + practice picks back; fill-in RUNNING** (owner OK'd both restarts via AskUserQuestion: "Restart now (Recommended)" for tracker + Discord at 07:28, "Restart tracker now (Recommended)" at 08:04).
 - Live re-grade check (246 coins launched 20-26 Oct, old saved grades vs the new candles, branch code): 1,358/1,386 moments same label. Of the 28 differences 26 are RULE TIMING, not data: 18 coins graded 20-21 Oct, before the odd-curve rule (3da0803, 22 Oct 22:09), now come out graded=3 (old candles give the same odd=True), and 15 old graded=2 now complete+odd (=3); 2 dust coins (<0.01x launch) have different peaks but are odd either way. Normal coins (184, graded 1 both): 2/1,104 moments flip, both at the 10x line (9.89->10.04, 10.09->9.96). Entry within 1%: 85%, within 5%: 97%, symmetric (median 1.0). Results: scratchpad regrade_result.json (session 853d40d1).
 - 07:28 deploy 06de202 (tracker + Discord). Found: trades starved (1 trade job done in 10 min). Measured: pump.fun's CANDLES share a small per-IP budget (7 fast calls -> 429 retry-after 4 while x-ratelimit-remaining said 599; sustained ~6-15 OK/min, varies with their load) but the TRADE LIST does not (30 back-to-back calls, all 200; 0 429s since). One bucket + one worker let ~1,900 outage grades (5-8 candle calls each) block the live trade downloads.
