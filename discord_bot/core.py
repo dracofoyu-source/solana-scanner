@@ -213,7 +213,9 @@ class Runner:
         out = []
         for i in range(0, len(rows), 30):
             chunk = rows[i:i + 30]
-            px = self.prices.prices([r["mint"] for r in chunk])
+            mints = [r["mint"] for r in chunk]
+            # graduated coins: never priced from DexScreener's frozen launch-curve pair (sources.PriceClient)
+            px = self.prices.prices(mints, graduated=self.trackerdb.graduated(mints) if self.trackerdb else set())
             if px is None:
                 break
             for r in chunk:

@@ -54,6 +54,20 @@ class TrackerDB:
         except (TypeError, ValueError):
             return None
 
+    def graduated(self, mints):
+        """The coins of `mints` the tracker saw graduate (a set; empty when the database can't be read)."""
+        if not mints or not self.path.exists():
+            return set()
+        try:
+            db = self._ro()
+            try:
+                return {m for (m,) in db.execute("SELECT mint FROM coins WHERE migrated IS NOT NULL AND mint IN "
+                                                 f"({','.join('?' * len(mints))})", list(mints))}
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return set()
+
     def facts(self, mint, now):
         """{"seen": False} for a coin the tracker never saw; None when the database can't be read."""
         if not self.path.exists():

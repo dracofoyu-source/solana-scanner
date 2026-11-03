@@ -20,6 +20,7 @@ The bot reads data/discord/tuned.json each round through load(); anything missin
 to the defaults (clamped). Every decision goes to tuned_history.jsonl; a one-line note goes to the owner's private
 channel through the server health check's own sender (this module never reads the webhook). Read-only on the tracker's
 and the bot's data (sqlite mode=ro, day files); writes only tuned.json, tuned_history.jsonl and its note file."""
+import ast
 import gzip
 import json
 import math
@@ -56,6 +57,11 @@ BAND_MIN_WIDEN = 0.03          # the Weak - Good gap must widen by 3 points on B
                                # 1-point widening -- noise -- would have moved Weak 1.60 -> 1.80)
 UNDO_DAYS, HOLD_DAYS = 2, 7
 PUMP_NET_ERRORS = 10                       # network errors to pump.fun in 24 h that count as trouble (a few are normal)
+# 1 Nov (research/callouts/tuner_idle): the tracker always gets some 404 / 503 answers (~8% of candle calls), so "any
+# odd answer" kept the tuner idle for good. From the tracker's own status counters: trouble when more than this share of
+# its pump.fun candle calls in the last 24 h failed with an answer other than 200 / 429.
+PUMP_FAIL_SHARE = 0.10
+PUMP_MIN_CALLS = 50                        # fewer counted calls than this: fall back to "any odd answer" (as before)
 POST_SNAP_S = 3 * 3600                     # a post's vol/MC: the tracker snapshot at most 3 h before it
 # the bot's Running-now filters, for the shadow calls (tracker.api RUN_MIN_*, core.CALL_MIN_CHG_M5, score.UNBACKED_VOL_MC)
 RUN_MIN_RISE_PCT, RUN_MIN_VOL_H1, CALL_MIN_CHG_M5, UNBACKED_VOL_MC = 20, 2_000, -10, 0.20
@@ -534,10 +540,33 @@ def instant_mints(tracker_db, lo):
 LOG_TIME = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (.*)$")
 
 
+STATUS_LANE = re.compile(r"'candles': (\{[^{}]*\})")          # the tracker's candle lane (since 30 Oct)
+STATUS_PUMP = re.compile(r" pump=(\{[^{}]*\})")                # all pump.fun calls (before the lanes)
+
+
+def _candle_counts(line):
+    m = STATUS_LANE.search(line) or STATUS_PUMP.search(line)
+    if not m:
+        return None
+    try:
+        c = ast.literal_eval(m.group(1))
+    except (ValueError, SyntaxError):
+        return None
+    return c if isinstance(c, dict) and isinstance(c.get("calls"), int) else None
+
+
+def _failed(c):
+    """{code: count} of the answers other than 200 / 429 (keys like 's404')."""
+    return {k[1:]: v for k, v in c.items() if re.fullmatch(r"s\d{3}", k) and k != "s429" and isinstance(v, int)}
+
+
 def pump_trouble(log_text, now, to_epoch=lambda s: time.mktime(time.strptime(s, "%Y-%m-%d %H:%M:%S"))):
-    """None, or why the tracker's pump.fun data of the last 24 h is suspect: any answer other than 200 / 429 from a
-    pump.fun host, or >= PUMP_NET_ERRORS network errors. The tracker logs in the server's local time (to_epoch)."""
+    """None, or why the tracker's pump.fun data of the last 24 h is suspect: more than PUMP_FAIL_SHARE of its candle
+    calls failed (other than 429), from the status lines' counters (cumulative per run; a drop = a restart); with too
+    few counted calls, any answer other than 200 / 429 from a pump.fun host, as before; or >= PUMP_NET_ERRORS network
+    errors. The tracker logs in the server's local time (to_epoch)."""
     bad, net = [], 0
+    calls, fails, prev = 0, {}, None
     for line in log_text.splitlines():
         m = LOG_TIME.match(line)
         if not m:
@@ -548,12 +577,26 @@ def pump_trouble(log_text, now, to_epoch=lambda s: time.mktime(time.strptime(s, 
             continue
         if not (now - DAY <= t <= now):
             continue
+        if m.group(2).startswith("status "):
+            c = _candle_counts(m.group(2))
+            if c is not None:
+                if prev is not None:                  # the first status line in the window is the baseline
+                    restart = c["calls"] < prev["calls"]
+                    calls += c["calls"] - (0 if restart else prev["calls"])
+                    for k, v in _failed(c).items():
+                        fails[k] = fails.get(k, 0) + v - (0 if restart else _failed(prev).get(k, 0))
+                prev = c
+            continue
         s = re.match(r"http (\d{3}) (\S*pump\.fun)", m.group(2))
         if s and s.group(1) != "429":
             bad.append(s.group(1))
         elif re.match(r"http error \S*pump\.fun", m.group(2)):
             net += 1
-    if bad:
+    if calls >= PUMP_MIN_CALLS:
+        n = sum(fails.values())
+        if n > PUMP_FAIL_SHARE * calls:
+            return f"{n} of {calls} candle calls failed (http {', '.join(sorted(k for k, v in fails.items() if v))})"
+    elif bad:
         return f"http {', '.join(sorted(set(bad)))} answers"
     if net >= PUMP_NET_ERRORS:
         return f"{net} network errors"
