@@ -164,4 +164,57 @@ def test_last_answer_headers_are_kept_lower_case():
     assert h.get_json("https://x.test/a") == (0, None) and h.last_headers == {}   # no answer: no stale headers
 
 
+CH = {"cf-mitigated": "challenge", "Server": "cloudflare"}
+
+
+def challenged_http(script, t):
+    logs = []
+    s = FakeSession(script)
+    return Http({"x.test": FakeBucket()}, session=s, log=logs.append, clock=lambda: t[0]), s, logs
+
+
+def test_cloudflare_challenge_is_a_passing_failure_and_pauses_the_lane():
+    """2 Nov 2026: pump.fun's edge challenges the server's IP. Status 0 (like a network error, so the grader keeps
+    retrying), and after 5 in a row no request at all until the hourly test call."""
+    from tracker import http as hmod
+    t = [1000.0]
+    h, s, logs = challenged_http([Resp(403, "Just a moment...", CH)] * 7, t)
+    for _ in range(hmod.CHALLENGE_TRIP):
+        assert h.get_json("https://x.test/p") == (0, None)
+    assert s.calls == 5 and h.paused("x.test") and any("Cloudflare challenge 5 times" in m for m in logs)
+    assert h.get_json("https://x.test/p") == (0, None) and s.calls == 5          # paused: nothing sent
+    assert h.stats["x.test"]["paused"] == 1 and h.stats["x.test"]["challenge"] == 5
+    t[0] += hmod.CHALLENGE_PAUSE_S
+    assert h.get_json("https://x.test/p") == (0, None) and s.calls == 6          # the hourly test call, challenged
+    assert h.get_json("https://x.test/p") == (0, None) and s.calls == 6          # paused again at once
+
+
+def test_first_real_answer_resumes_the_lane():
+    from tracker import http as hmod
+    t = [1000.0]
+    h, s, logs = challenged_http([Resp(403, "x", CH)] * 5 + [Resp(404, "no such coin"), Resp(200, "[]", data=[])], t)
+    for _ in range(5):
+        h.get_json("https://x.test/p")
+    t[0] += hmod.CHALLENGE_PAUSE_S
+    assert h.get_json("https://x.test/p") == (404, None)                         # pump.fun itself answered
+    assert not h.paused("x.test") and any("answers again" in m for m in logs)
+    assert h.get_json("https://x.test/p") == (200, []) and s.calls == 7
+
+
+def test_plain_403_is_not_a_challenge_and_never_pauses():
+    t = [1000.0]
+    h, s, logs = challenged_http([Resp(403, "forbidden")] * 7, t)
+    for _ in range(7):
+        assert h.get_json("https://x.test/p") == (403, None)
+    assert s.calls == 7 and not h.paused("x.test")
+
+
+def test_challenges_must_be_in_a_row():
+    t = [1000.0]
+    h, s, logs = challenged_http([Resp(403, "x", CH)] * 4 + [Resp(200, "[]", data=[])] + [Resp(403, "x", CH)] * 4, t)
+    for _ in range(9):
+        h.get_json("https://x.test/p")
+    assert s.calls == 9 and not h.paused("x.test")
+
+
 if __name__ == "__main__": run(globals())

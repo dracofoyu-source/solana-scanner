@@ -9,7 +9,12 @@ slot - s0 <= 2, supply 1,000,000,000.
 
 Its own budget (2 calls a minute, 3 s apart), separate from the tracker's. One call per lookup: a launch spread over
 several pages is continued at the next lookup (status "busy" until then), so a lookup never waits. Launch bundles never
-change, so a measured coin is remembered for good (memory + state.db)."""
+change, so a measured coin is remembered for good (memory + state.db).
+
+Since 2 Nov 2026 15:55 UTC pump.fun's edge shows the server a Cloudflare challenge (research/tracker-403-2026-11-02.md).
+After CHALLENGE_TRIP challenges in a row the client makes no calls and answers "unavailable" (the post round then posts
+at once with "couldn't check" instead of waiting 3 rounds); one test call every CHALLENGE_PAUSE_S, and the first real
+answer resumes it (owner 3 Nov: "Back off + check another source"). Nothing here tries to get past the challenge."""
 import time
 
 import requests
@@ -93,6 +98,15 @@ def _page(status, d):
     return swaps, nxt
 
 
+CHALLENGE_TRIP = 5                # Cloudflare challenges in a row before the client pauses
+CHALLENGE_PAUSE_S = 3600          # then one test call an hour
+
+
+def is_challenge(r):
+    headers = {str(k).lower(): v for k, v in (getattr(r, "headers", None) or {}).items()}
+    return r.status_code == 403 and str(headers.get("cf-mitigated", "")).strip().lower() == "challenge"
+
+
 class BundleClient:
     def __init__(self, trackerdb, state=None, per_min=2, burst=2, min_gap_s=3, session=None, clock=time.monotonic):
         self.trackerdb, self.state = trackerdb, state
@@ -102,6 +116,7 @@ class BundleClient:
         self.last_call = None
         self.known = {}                                 # mint -> facts (ok results, for good)
         self.partial = {}                               # mint -> unfinished multi-page measurement
+        self.challenges, self.paused_until = 0, 0.0     # Cloudflare challenges in a row; no calls until then
 
     def _may_call(self):
         now = self.clock()
@@ -125,7 +140,7 @@ class BundleClient:
 
     def lookup(self, mint, now):
         """(facts, status): ok / busy (no budget, or a multi-page launch still being read) / error / unknown (the
-        tracker never saw this coin launch). Never waits, never raises: an odd answer anywhere is "error", so a
+        tracker never saw this coin launch) / unavailable (paused after Cloudflare challenges: don't wait for it). Never waits, never raises: an odd answer anywhere is "error", so a
         post round or a scan can't be broken by it."""
         try:
             return self._lookup(mint, now)
@@ -149,6 +164,10 @@ class BundleClient:
             first_buy = getattr(self.trackerdb, "initial_buy", None)
             p = {"cursor": None, "trades": [], "pages": 0, "creator": creator, "started": now,
                  "initial_buy": first_buy(mint) if first_buy else None}
+        if self.paused_until:
+            if self.clock() < self.paused_until:
+                return None, "unavailable"             # paused after Cloudflare challenges: no call
+            self.paused_until = self.clock() + CHALLENGE_PAUSE_S   # this lookup is the hourly test call
         if not self._may_call():
             return None, "busy"
         params = {"limit": 100, "after": FIRST} if p["cursor"] is None else {"limit": 100, "cursor": p["cursor"]}
@@ -157,6 +176,13 @@ class BundleClient:
                                  headers={"User-Agent": UA, "Accept": "application/json"})
         except (requests.RequestException, OSError):
             return None, "error"
+        if is_challenge(r):
+            self.challenges += 1
+            if self.challenges >= CHALLENGE_TRIP and not self.paused_until:
+                self.paused_until = self.clock() + CHALLENGE_PAUSE_S
+            self.partial.pop(mint, None)
+            return None, ("unavailable" if self.paused_until else "error")
+        self.challenges, self.paused_until = 0, 0.0     # a real answer from past the edge: resume
         if r.status_code == 429:
             self.bucket.block_for(60)
             return None, "busy"

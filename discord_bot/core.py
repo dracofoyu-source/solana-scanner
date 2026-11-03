@@ -145,8 +145,9 @@ class Runner:
                 busy, err = self.bundle_tries.get(c["mint"], (0, 0))
                 busy, err = (busy + 1, err) if b_status == "busy" else (busy, err + 1)
                 self.bundle_tries[c["mint"]] = (busy, err)
-                if busy < BUNDLE_BUSY_ROUNDS and err < BUNDLE_TRIES:
+                if busy < BUNDLE_BUSY_ROUNDS and err < BUNDLE_TRIES and b_status != "unavailable":
                     return []                           # no budget / a long launch still being read / an error: retry
+                # "unavailable" (pump.fun paused after Cloudflare challenges, 2 Nov): post now with "couldn't check"
                 # still unmeasurable after 3 rounds: post with "couldn't check" -- a broken source never stops the calls
             elif BUNDLE_SKIP and (_f(bundle.get("supply_pct")) or 0) >= BUNDLE_SKIP_PCT:
                 self.queue.drop(c["mint"])

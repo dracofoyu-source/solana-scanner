@@ -310,6 +310,45 @@ def test_tick_error_three_rounds_then_posts_with_couldnt_check():
     assert out[0][0] == "post" and card_line(out[0][2], "Bundles:") == "Bundles: couldn't check"
 
 
+def test_unavailable_posts_at_once_with_couldnt_check():
+    """2 Nov 2026: pump.fun paused after Cloudflare challenges -- no 3-round wait for a source known to be down."""
+    b = FakeBundles((None, "unavailable"))
+    d, r = runner(b)
+    out = r.tick(T)
+    assert out[0][0] == "post" and card_line(out[0][2], "Bundles:") == "Bundles: couldn't check" and b.calls == 1
+
+
+class ChResp(Resp):
+    def __init__(self, status, body, headers=None):
+        super().__init__(status, body)
+        self.headers = headers or {}
+
+
+class ChSession(Session):
+    def get(self, url, params=None, **kw):
+        self.calls.append((url, dict(params or {})))
+        a = self.answers.pop(0)
+        return a if isinstance(a, ChResp) else Resp(*a)
+
+
+def test_cloudflare_challenges_pause_the_client_then_hourly_test_call():
+    ch = ChResp(403, ValueError("html"), {"Cf-Mitigated": "challenge", "Server": "cloudflare"})
+    ok = page([tr(S0, user="a")])
+    clock = Clock()
+    c = B.BundleClient(TDB(), None, session=ChSession([ch] * 6 + [ok]), clock=clock)
+    got = []
+    for i in range(B.CHALLENGE_TRIP):
+        got.append(c.lookup(f"M{i}", T)[1])
+        clock.t += 31
+    assert got == ["error"] * 4 + ["unavailable"] and len(c.session.calls) == 5
+    assert c.lookup("M9", T) == (None, "unavailable") and len(c.session.calls) == 5      # paused: no call
+    clock.t += B.CHALLENGE_PAUSE_S
+    assert c.lookup("M9", T) == (None, "unavailable") and len(c.session.calls) == 6      # hourly test, challenged
+    clock.t += B.CHALLENGE_PAUSE_S
+    assert c.lookup("M9", T)[1] == "ok" and len(c.session.calls) == 7                     # answers again: resumed
+    assert c.paused_until == 0.0 and c.challenges == 0
+
+
 def test_warn_only_mode_posts_with_a_red_flag():
     old = core.BUNDLE_SKIP
     core.BUNDLE_SKIP = False
