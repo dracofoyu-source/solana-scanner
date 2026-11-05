@@ -10,12 +10,20 @@ data/discord/:
   older_shadow_prices.jsonl  the price of every open pick every 15 minutes for 72 h (DexScreener, 30 coins a call)
   older_shadow_skips.jsonl   coins in the size band that a filter left out, with the reason (once per coin and reason
                              a day)
+Part 2 (RULES section 11, research/callouts/older_guard/RULES.md): per pick, up to 2 coins from the same list and cycle
+that passed every check except the call rule (rise / volume / falling) are drawn as controls (seed: the cycle time;
+each coin once ever) and priced for 72 h exactly like picks; still nothing posts:
+  older_shadow_controls.jsonl         one line per control (pair = Jupiter's first pool, the checks failed, the pick)
+  older_shadow_controls_prices.jsonl  the controls' 15-minute prices (same fields as older_shadow_prices.jsonl)
+  older_shadow_census.jsonl           one line per poll: each listed coin, a bit per failed check (balance only)
+Both price logs carry priceNative (pxn), 1 h volume, 1 h buys / sells, liquidity and the pair address.
 It runs in its own daemon thread with its own HTTP session and read-only database connections, so a slow or failing
 list can't delay or stop the callouts; every error is caught and logged. Off: data/discord/OLDER_OFF (checked every
 cycle) or OLDER_ENABLED = False. Scored by research/callouts/older_coins/score_shadow.py."""
 import atexit
 import json
 import math
+import random
 import re
 import sqlite3
 import threading
@@ -131,26 +139,50 @@ def as_pair(v):
             "liq": v["liq"], "chg": {"h1": v["ch1"]}}
 
 
-def check(v, now, known, instant):
-    """None when the coin is a would-be call, else why not. Coins outside the age / size band return "band" (not logged)."""
+CHECKS = ("band", "liquidity", "rise", "volume", "falling", "instant", "unbacked", "posted")   # census bit i = CHECKS[i]
+CALL_RULE = frozenset(("rise", "volume", "falling"))   # a control failed only these (RULES section 11)
+CTRL_PER_PICK = 2
+
+
+def fails(v, now, known, instant):
+    """Every check the coin fails, in check order; none is skipped (the census and the controls need them all)."""
+    out = []
     if not v["mint"] or v["age_s"] is None or v["age_s"] < MIN_AGE_S or v["mc"] is None or \
             not (MC_LO <= v["mc"] < MC_HI):
-        return "band"
+        out.append("band")
     if v["liq"] is None or v["liq"] < MIN_LIQ:
-        return "liquidity"
+        out.append("liquidity")
     if v["ch1"] is None or v["ch1"] < RUN_MIN_RISE_PCT:
-        return "rise"
+        out.append("rise")
     if v["vol1h"] < RUN_MIN_VOL_H1:
-        return "volume"
+        out.append("volume")
     if v["ch5m"] is not None and v["ch5m"] <= CALL_MIN_CHG_M5:
-        return "falling"
+        out.append("falling")
     if v["mint"] in instant:
-        return "instant"
+        out.append("instant")
     if unbacked(as_pair(v)):
-        return "unbacked"
+        out.append("unbacked")
     if v["mint"] in known:
-        return "posted"
-    return None
+        out.append("posted")
+    return out
+
+
+def check(v, now, known, instant):
+    """None when the coin is a would-be call, else why not. Coins outside the age / size band return "band" (not logged)."""
+    f = fails(v, now, known, instant)
+    return f[0] if f else None
+
+
+def draw_controls(picks, cands, now):
+    """picks: [(mint, list)]; cands: {mint: list}. -> [(control, pick)]: per pick (by mint), up to 2 coins of its own
+    list, each used once, drawn with random.Random(the cycle time) so the same cycle always gives the same draw."""
+    rng, used, out = random.Random(int(now)), set(), []
+    for pick, name in sorted(picks):
+        pool = sorted(m for m, n in cands.items() if n == name and m not in used)
+        for m in rng.sample(pool, min(CTRL_PER_PICK, len(pool))):
+            used.add(m)
+            out.append((m, pick))
+    return out
 
 
 class Shadow:
@@ -160,6 +192,9 @@ class Shadow:
         self.signals_f = self.data / "older_shadow.jsonl"
         self.prices_f = self.data / "older_shadow_prices.jsonl"
         self.skips_f = self.data / "older_shadow_skips.jsonl"
+        self.ctrl_f = self.data / "older_shadow_controls.jsonl"
+        self.ctrl_prices_f = self.data / "older_shadow_controls_prices.jsonl"
+        self.census_f = self.data / "older_shadow_census.jsonl"
         self.off_f = self.data / "OLDER_OFF"
         if get is None:
             sess = requests.Session()
@@ -167,6 +202,7 @@ class Shadow:
             get = lambda url: _capped_get(sess, url)              # noqa: E731
         self.get, self.sleep, self.log, self.clock = get, sleep, log, clock
         self.open, self.skip_seen, self.backoff, self.fails = {}, {}, {}, {}
+        self.ctrl_open, self.ctrl_seen = {}, set()             # controls priced now / ever logged
         self.next_poll = self.next_price = 0.0
         self.price_round = 0
         self.counts = {"polls": 0, "signals": 0, "skips": 0, "prices": 0, "errors": 0}
@@ -175,6 +211,20 @@ class Shadow:
     # ---- state from our own file (a restart keeps pricing the open picks and doesn't call them twice)
     def _reload(self):
         now = self.clock()
+        try:                                                    # controls: the whole file (each coin once ever)
+            with open(self.ctrl_f, "rb") as f:
+                for line in f.read().decode("utf-8", errors="replace").splitlines():
+                    try:
+                        r = json.loads(line)
+                        m, t = r.get("mint"), r.get("t")
+                        if isinstance(m, str) and MINT_RE.match(m):
+                            self.ctrl_seen.add(m)
+                            if isinstance(t, (int, float)) and math.isfinite(t) and now - PRICE_FOR_S <= t <= now + 60:
+                                self.ctrl_open[m] = max(self.ctrl_open.get(m, 0), t)
+                    except Exception:                           # noqa: BLE001 -- a bad line never stops the start
+                        continue
+        except OSError:
+            pass
         try:
             with open(self.signals_f, "rb") as f:               # only the tail: the last 4 days fit easily
                 f.seek(0, 2)
@@ -295,14 +345,19 @@ class Shadow:
         self.skip_seen = {k: t for k, t in self.skip_seen.items() if now - t < DEDUPE_S}   # review: bounded
         instant = self._instant(set(seen))
         cuts = tuner.load(self.data / "tuned.json")
-        new, ageless = [], 0
+        new, ageless, views, census, cands = [], 0, {}, {}, {}
         for mint, (name, rank, x) in seen.items():
             try:
                 v = coin_view(x, now)
                 ageless += v["age_s"] is None
-                why = check(v, now, known, instant)
+                f = fails(v, now, known, instant)
+                why = f[0] if f else None
             except Exception:                                   # noqa: BLE001 -- one odd item, not the poll
                 continue
+            views[mint] = v
+            census[mint] = [mint, [n for n, _ in LISTS].index(name), rank, sum(1 << CHECKS.index(c) for c in f), ""]
+            if f and set(f) <= CALL_RULE and mint not in self.ctrl_seen and mint not in self.open:
+                cands[mint] = name
             if why is None and (len(new) >= NEW_PER_POLL or len(self.open) >= OPEN_MAX):
                 why = "cap"
             if why is None and now - self.open.get(mint, 0) < DEDUPE_S:
@@ -310,6 +365,7 @@ class Shadow:
             if why == "band":
                 continue
             if why:
+                census[mint][4] = why if why in ("cap", "repeat") else ""
                 key = (mint, why)
                 if now - self.skip_seen.get(key, 0) >= DEDUPE_S:
                     self.skip_seen[key] = now
@@ -323,22 +379,39 @@ class Shadow:
             if not self._append(self.signals_f, rec):
                 continue
             self.open[mint] = now
+            census[mint][4] = "pick"
             new.append(mint)
             self.counts["signals"] += 1
             self._say(f"older shadow (not posted): {mint} {v['symbol']} MC ${v['mc'] / 1e3:.0f}K "
                       f"age {v['age_h']:.0f} h 1h {v['ch1']:+.0f}% {rt['word']}")
         if seen and ageless > len(seen) / 2:                    # a changed Jupiter format would stop recording
             self._say(f"older shadow: {ageless} of {len(seen)} list coins have no readable age -- check the format")
-        if new and not self.off():                              # the first DexScreener price, right at the call
-            self._price(sorted(new), now)
+        ctrls = []
+        for m, pick in draw_controls([(p, seen[p][0]) for p in new], cands, now):
+            v = views[m]
+            pool = _dict(seen[m][2].get("firstPool")).get("id")
+            rec = {"t": round(now), "mint": m, "list": seen[m][0], "rank": seen[m][1], "mc": v["mc"], "liq": v["liq"],
+                   "age_h": v["age_h"], "price": v["price"], "ch1": v["ch1"], "vol1h": v["vol1h"], "ch5m": v["ch5m"],
+                   "pair": pool if isinstance(pool, str) and MINT_RE.match(pool) else None,
+                   "failed": [c for c in CHECKS if census[m][3] >> CHECKS.index(c) & 1], "pick": pick}
+            self.ctrl_seen.add(m)                               # once ever, even if the line can't be written
+            if self._append(self.ctrl_f, rec):
+                self.ctrl_open[m] = now
+                census[m][4] = "control"
+                ctrls.append(m)
+        if census:
+            self._append(self.census_f, {"t": round(now), "checks": CHECKS, "c": list(census.values())})
+        if (new or ctrls) and not self.off():                   # the first DexScreener price, right at the call
+            self._price(sorted(new + ctrls), now)
 
     def price(self, now):
-        mints = sorted(m for m, t in self.open.items() if now - t <= PRICE_FOR_S)
+        mints = sorted({m for d in (self.open, self.ctrl_open) for m, t in d.items() if now - t <= PRICE_FOR_S})
         self.price_round += 1                                   # review: start at another batch each time, so a
         k = self.price_round % (len(mints) // BATCH + 1)        # repeating 429 can't starve the same coins
         mints = mints[k * BATCH:] + mints[:k * BATCH]
-        for m in [m for m, t in self.open.items() if now - t > PRICE_FOR_S]:
-            del self.open[m]                                    # its 72 h are over (the record stays in the file)
+        for d in (self.open, self.ctrl_open):
+            for m in [m for m, t in d.items() if now - t > PRICE_FOR_S]:
+                del d[m]                                        # its 72 h are over (the record stays in the file)
         self._price(mints, now)
 
     def _price(self, mints, now):
@@ -358,12 +431,17 @@ class Shadow:
             for m in chunk:
                 if m in best:
                     liq, p = best[m]
+                    tx, pair = _dict(_dict(p.get("txns")).get("h1")), p.get("pairAddress")
                     rec = {"t": round(now), "mint": m, "px": _num(p.get("priceUsd")), "mc": _num(p.get("marketCap")),
-                           "liq": liq, "vol1h": _num(_dict(p.get("volume")).get("h1")), "dex": _text(p.get("dexId"), 24)}
+                           "liq": liq, "vol1h": _num(_dict(p.get("volume")).get("h1")), "dex": _text(p.get("dexId"), 24),
+                           "pxn": _num(p.get("priceNative")), "buys1h": _num(tx.get("buys")),
+                           "sells1h": _num(tx.get("sells")),
+                           "pair": pair if isinstance(pair, str) and MINT_RE.match(pair) else None}
                 else:
                     rec = {"t": round(now), "mint": m, "px": None, "why": "no pair"}
-                if self._append(self.prices_f, rec):
-                    self.counts["prices"] += 1
+                for path, held in ((self.prices_f, self.open), (self.ctrl_prices_f, self.ctrl_open)):
+                    if m in held and self._append(path, rec):
+                        self.counts["prices"] += 1
             if i + BATCH < len(mints):
                 self.sleep(1.0)
 

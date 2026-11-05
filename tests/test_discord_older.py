@@ -341,4 +341,131 @@ def test_start_waits_and_never_raises():
         older.Shadow = old
 
 
+# ---- Part 2 (RULES section 11): live controls, census, richer price rows
+def pairs_for(tags):
+    return lambda: Resp(200, [{"baseToken": {"address": A(t)}, "priceUsd": "0.001", "priceNative": "0.0000062",
+                               "marketCap": 1e6, "liquidity": {"usd": 9e4}, "volume": {"h1": 5e3},
+                               "txns": {"h1": {"buys": 40, "sells": 31}}, "pairAddress": A("P" + t), "dexId": "pumpswap"}
+                              for t in tags])
+
+
+CTRL_TAGS = ["GOOD", "R1", "R2", "R3", "R4", "R5", "THINR", "INSTR", "POSTR", "ORG", "V1", "V2"]
+
+
+def ctrl_env():
+    d = env(posted=[A("POSTR")], instant=[A("INSTR")])
+    trend = [tok("GOOD")] + [tok(f"R{i}", ch1=5) for i in range(1, 6)] + \
+            [tok("THINR", ch1=5, liq=10e3), tok("INSTR", ch1=5), tok("POSTR", ch1=5), tok("YNG", ch1=5, age_h=5)]
+    org = [tok("ORG", mc=2e6, vol=1e6), tok("V1", vol=1000), tok("V2", stats5m={"priceChange": -30})]
+    return d, Net(jup={"toptrending": trend, "toporganicscore": org}, dex=pairs_for(CTRL_TAGS))
+
+
+def test_controls_same_list_same_cycle_at_most_two_and_priced():
+    d, net = ctrl_env()
+    s = shadow(d, net)
+    s.step(NOW)
+    sig = [r["mint"] for r in lines(d / "older_shadow.jsonl")]
+    assert sorted(sig) == sorted([A("GOOD"), A("ORG")])
+    c = lines(d / "older_shadow_controls.jsonl")
+    by = {}
+    for r in c:
+        by.setdefault(r["pick"], []).append(r)
+    assert len(by[A("GOOD")]) == 2 and len(by[A("ORG")]) == 2                    # at most 2 a pick
+    assert {r["mint"] for r in by[A("GOOD")]} <= {A(f"R{i}") for i in range(1, 6)}   # same list (toptrending)
+    assert {r["mint"] for r in by[A("ORG")]} == {A("V1"), A("V2")}              # same list (organic)
+    assert all(r["t"] == round(NOW) and r["failed"] and set(r["failed"]) <= older.CALL_RULE for r in c)
+    assert {r["failed"][0] for r in by[A("ORG")]} == {"volume", "falling"}
+    assert not {A("THINR"), A("INSTR"), A("POSTR"), A("YNG")} & {r["mint"] for r in c}   # failed another check
+    assert {"mc", "liq", "age_h", "price", "pair", "list", "rank"} <= set(c[0])
+    assert not {r["mint"] for r in c} & set(s.open)                             # controls are never picks
+    cp = {r["mint"]: r for r in lines(d / "older_shadow_controls_prices.jsonl")}
+    pp = {r["mint"]: r for r in lines(d / "older_shadow_prices.jsonl")}
+    assert set(cp) == {r["mint"] for r in c} and set(pp) == set(sig)            # priced at once, each in its own log
+    for r in list(cp.values()) + list(pp.values()):                              # the new price-log fields
+        assert r["pxn"] == 6.2e-06 and r["buys1h"] == 40 and r["sells1h"] == 31 and r["liq"] == 9e4
+        assert r["vol1h"] == 5e3 and r["pair"] == A("P" + next(t for t in CTRL_TAGS if A(t) == r["mint"]))
+    cen = lines(d / "older_shadow_census.jsonl")
+    assert len(cen) == 1 and cen[0]["checks"] == list(older.CHECKS)
+    row = {x[0]: x for x in cen[0]["c"]}
+    bit = lambda *names: sum(1 << older.CHECKS.index(n) for n in names)
+    assert row[A("GOOD")][1:] == [0, 0, 0, "pick"] and row[A("ORG")][1:] == [1, 0, 0, "pick"]
+    assert row[A("THINR")][3] == bit("liquidity", "rise") and row[A("INSTR")][3] == bit("rise", "instant")
+    assert row[A("YNG")][3] == bit("band", "rise") and row[A("V1")][3] == bit("volume")
+    assert sum(x[4] == "control" for x in cen[0]["c"]) == 4
+    # 10 minutes later: no new pick -> no new control; then 15-minute pricing covers picks and controls
+    s.step(NOW + older.POLL_S)
+    assert len(lines(d / "older_shadow_controls.jsonl")) == 4
+    net.urls.clear()
+    s.next_poll = NOW + 10 ** 6
+    s.next_price = 0
+    s.step(NOW + older.PRICE_S + older.POLL_S)
+    dex = [u for u in net.urls if u.startswith(older.DEX)]
+    assert len(dex) == 1 and set(dex[0][len(older.DEX):].split(",")) == set(sig) | set(cp)   # one batched call
+    # a day later the picks are called again: controls are new coins only (each coin once ever)
+    s.next_poll = 0
+    s.step(NOW + older.DEDUPE_S + older.POLL_S)
+    c2 = lines(d / "older_shadow_controls.jsonl")[4:]
+    assert len(c2) == 2 and all(r["pick"] == A("GOOD") for r in c2)            # organic has none left
+    assert not {r["mint"] for r in c2} & set(cp)
+    # 72 h after: the first controls stop being priced
+    s.next_poll = NOW + 10 ** 7
+    s.next_price = 0
+    s.step(NOW + older.PRICE_FOR_S + 1)
+    assert not set(cp) & set(s.ctrl_open)
+
+
+def test_control_draw_is_seeded_and_repeatable():
+    picks = [(A("P1"), "toptrending_1h"), (A("P2"), "toptrending_1h"), (A("P3"), "toporganicscore_1h")]
+    cands = {A(f"K{i}"): "toptrending_1h" for i in range(1, 4)}
+    cands[A("Z1")] = "toporganicscore_1h"
+    a = older.draw_controls(picks, cands, NOW)
+    assert a == older.draw_controls(list(reversed(picks)), dict(reversed(list(cands.items()))), NOW + 0.4)   # same cycle
+    per = {}
+    for m, p in a:
+        per.setdefault(p, []).append(m)
+    assert len(per[A("P1")]) == 2 and len(per[A("P2")]) == 1 and per[A("P3")] == [A("Z1")]   # each coin once
+    assert len({m for m, _ in a}) == len(a)
+    assert all(cands[m] == dict(picks)[p] for m, p in a)                        # same list only
+    draws = {tuple(older.draw_controls(picks, cands, NOW + k * 600)) for k in range(20)}
+    assert len(draws) > 1                                                       # the seed is the cycle time
+    assert older.draw_controls([], cands, NOW) == [] and older.draw_controls(picks, {}, NOW) == []
+
+
+def test_kill_switch_stops_controls_and_restart_keeps_them():
+    d, net = ctrl_env()
+    (d / "OLDER_OFF").write_text("")
+    s = shadow(d, net)
+    assert s.step(NOW) == "off" and net.urls == []
+    assert not (d / "older_shadow_controls.jsonl").exists() and not (d / "older_shadow_census.jsonl").exists()
+    (d / "OLDER_OFF").unlink()
+    s.step(NOW + 1)
+    first = {r["mint"] for r in lines(d / "older_shadow_controls.jsonl")}
+    assert len(first) == 4
+    s2 = shadow(d, net)                                                         # a restart
+    assert set(s2.ctrl_open) == first and s2.ctrl_seen == first
+    s2.step(NOW + older.DEDUPE_S + older.POLL_S)
+    again = [r["mint"] for r in lines(d / "older_shadow_controls.jsonl")][4:]
+    assert again and not set(again) & first                                     # never drawn twice
+    with open(d / "older_shadow_controls.jsonl", "ab") as f:
+        f.write(b"junk\n\xff\n" + json.dumps({"t": 1e400, "mint": A("BAD")}).encode() + b"\n")
+    s3 = shadow(d, net)
+    assert A("BAD") not in s3.ctrl_open and first <= s3.ctrl_seen               # a bad line never stops the start
+
+
+def test_controls_never_reach_posting():
+    """Controls go only to their own files: never the picks file, the bot's state.db, or any post."""
+    d, net = ctrl_env()
+    before = (d / "state.db").read_bytes()
+    s = shadow(d, net)
+    s.step(NOW)
+    ctrl = {r["mint"] for r in lines(d / "older_shadow_controls.jsonl")}
+    assert ctrl and not ctrl & {r["mint"] for r in lines(d / "older_shadow.jsonl")}
+    assert not ctrl & {r["mint"] for r in lines(d / "older_shadow_prices.jsonl")}
+    assert (d / "state.db").read_bytes() == before                              # nothing written for the bot
+    assert all(u.split("/")[2] in older.ALLOWED_HOSTS for u in net.urls)
+    src = pathlib.Path(older.__file__).read_text(encoding="utf-8").split('"""', 2)[2].lower()
+    for word in ("webhook", ".send(", "channel", "post_message"):
+        assert word not in src, word
+
+
 if __name__ == "__main__": run(globals())
