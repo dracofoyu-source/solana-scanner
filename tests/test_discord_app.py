@@ -116,11 +116,11 @@ def test_accepted_logs_the_guess():
     d, r = runner([coin(1)])
     r.dex = PxDex()
     post = [o for o in r.tick(T) if o[0] == "post"][0]
-    assert "**Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x**" in post[2]["description"]   # hint, bold
+    assert "**Guess: peaks ~1.2x · 1 in 5 posts like this reached 2x**" in post[2]["description"]   # hint, bold
     r.accepted(post[3], T, channel="basic", message_id="m1", meta=post[4])
-    assert json.loads(r.state.get("guess:m1")) == {"group": "hint", "peak": 1.3, "one_in": 4, "h1": 160.0,
+    assert json.loads(r.state.get("guess:m1")) == {"group": "hint", "peak": 1.2, "one_in": 5, "h1": 160.0,
                                                    "v": guess.VERSION,
-                                                   "line": "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x"}
+                                                   "line": "Guess: peaks ~1.2x · 1 in 5 posts like this reached 2x"}
     assert r.state.get("volmc:m1") is not None                                   # the tuner's record is still kept
     r.accepted(post[3], T, channel="basic", message_id="m2", meta=dict(post[4], guess=None))
     assert r.state.get("guess:m2") is None                                       # no guess (e.g. no MC): nothing logged

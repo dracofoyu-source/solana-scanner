@@ -39,7 +39,7 @@ def test_post_card_is_short():
                          "Bundles: 23% of supply in launch blocks (11 wallets)",
                          "Holders 1,030 · Top 10 hold 21% · Dev holds 0%",
                          "1h +1% · 1h vol $106.2K",
-                         "**Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x**",   # 1 h +1%: hint (26 Oct), bold
+                         "**Guess: peaks ~1.2x · 1 in 5 posts like this reached 2x**",   # 1 h +1%: hint (26 Oct), bold
                          "Safety: ✅ mint off · freeze off · LP burned"]
     assert lines[6:] == ["⚠️ Creator launched 9 coins in 24 h",
                          "⚠️ 3 other coins used this name or ticker in the last hour (copycats)"]
@@ -52,17 +52,17 @@ def test_post_card_is_short():
         assert "price" not in txt.lower() and "$0.0000" not in txt, txt
     assert meta == {"ref_px": 0.00004724, "ref_mc": 47200.0, "score": None, "band": "weak",
                     "vol_mc": 106200 / 47200,                                   # what the self-tuner judges on
-                    "guess": {"group": "hint", "peak": 1.3, "one_in": 4, "h1": 1.0, "v": guess.VERSION,
-                              "line": "Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x"}}   # logged to score it
+                    "guess": {"group": "hint", "peak": 1.2, "one_in": 5, "h1": 1.0, "v": guess.VERSION,
+                              "line": "Guess: peaks ~1.2x · 1 in 5 posts like this reached 2x"}}   # logged to score it
 
 
 def test_short_card_missing_parts_and_warnings():
     e, meta = build("post", PUMP, D, None, "busy", None, T)
     assert e["description"].split("\n") == ["**MC $47.2K** · Liq $17.8K · Age 15 min", "1h +1% · 1h vol $106.2K",
-                                             "**Guess: peaks ~1.3x · 1 in 4 posts like this reached 2x**",
+                                             "**Guess: peaks ~1.2x · 1 in 5 posts like this reached 2x**",
                                              "Safety: couldn't check"]
     hot, hm = build("post", PUMP, dict(D, chg={"m5": 5, "h1": 400}), None, "busy", None, T)   # under $50K, +400% in 1 h
-    assert "**Guess: peaks ~1.1x · 1 in 6 posts like this reached 2x**" in hot["description"].split("\n")
+    assert "**Guess: peaks ~1.2x · 1 in 5 posts like this reached 2x**" in hot["description"].split("\n")
     from discord_bot import cards as _cards                                  # a failing guess never stops the card
     old = _cards.guess.for_post
     _cards.guess.for_post = lambda *a: 1 / 0
