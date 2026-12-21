@@ -1,0 +1,7 @@
+Restore point 23 Oct 2026, before "show the MC change on the original post instead of reply messages" and
+"Contract address box back in the post card (PC click/select), bare address above it kept (phones)".
+Taken at git commit 3da0803 (master). The change lives on branch discord-mc-edit.
+
+To undo on the laptop: copy discord_bot\*.py, discord_bot\README.md and tests\*.py from this folder back into
+solana-scanner\ (or git revert the change commit), commit, then ship the same files to the server and restart only
+the Discord bot (with the owner's OK).

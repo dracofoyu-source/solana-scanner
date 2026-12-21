@@ -1,0 +1,7 @@
+Restore point 23 Oct 2026, before the empty-coin (non-standard curve) grader fix.
+Taken at git commit 59d2daf (the fix is the next commit).
+
+To undo on the laptop: copy tracker\*.py and tests\*.py from this folder back into solana-scanner\, commit,
+or simply: git revert <the fix commit>.
+Then ship to the server: bash deploy_code.sh solana-scanner candle-tracker  (from candle-server).
+Stored grades written while the fix ran keep graded=3 (runner 0); they can be found with: SELECT * FROM coins WHERE graded=3

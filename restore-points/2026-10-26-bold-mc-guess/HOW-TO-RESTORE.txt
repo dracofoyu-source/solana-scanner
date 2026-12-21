@@ -1,0 +1,3 @@
+Restore point before bolding MC and Guess (26 Oct 2026). HEAD then: d3ace65.
+Undo: git revert <bold commit>, deploy_code.sh solana-scanner candle-discord; or copy these files back.
+(discord_bot/secrets was not copied.)

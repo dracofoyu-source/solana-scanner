@@ -1,0 +1,7 @@
+Restore point made 2026-10-21 before: skip pump.fun curve coins whose 1 h volume is under 20% of MC ("price not backed
+by trading"), and log the safety report holder count on every post.
+
+It holds every discord_bot file and every tests	est_discord_*.py + tests\_t.py as at commit e420efb (live since
+20 Oct 21:08 EDT). To undo: copy discord_bot\* and tests\* back over solana-scanner, commit, then on the laptop
+run: bash ..\candle-server\deploy_code.sh solana-scanner candle-discord (ask the owner first). No files are added by
+this change.

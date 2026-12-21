@@ -1,0 +1,15 @@
+Restore point made 2026-10-20 before the "short card + honest 1-10 rating + crowding watch + bundle warn-only" change.
+
+It holds a copy of EVERY file in discord_bot\ (all .py + README.md) and every tests\test_discord_*.py + tests\_t.py as
+they were before the change (= the launch-bundle version running on the server since 19 Oct 20:13 EDT).
+
+To undo on this PC:
+ 1. Copy everything back (from C:\Users\sai\Claude Workspace\solana-scanner):
+      discord_bot\*   -> C:\Users\sai\Claude Workspace\solana-scanner\discord_bot\
+      tests\*         -> C:\Users\sai\Claude Workspace\solana-scanner\tests\
+ 2. No files were added by this change, so nothing needs deleting.
+ 3. The bot runs on the SERVER (see Claude Workspace\candle-server\README.md): a restored version only takes effect
+    there after it is committed and shipped with deploy_code.sh solana-scanner candle-discord -- ask first.
+
+Posts made by the new version store a 1-10 rating and a word (Strong/Good/OK/Weak) in state.db's "tracked" table
+(score/band columns). The old version's /stats ignores those bands; nothing breaks.

@@ -1,0 +1,19 @@
+Restore point made 2026-10-19 before the "launch bundles" change (skip callouts whose first 3 blocks bought >= 50% of
+supply, plus a Launch bundles line on every card and scan).
+
+It holds a copy of EVERY file in discord_bot\ (all .py files and README.md) and every tests\test_discord_*.py file
+plus tests\_t.py, as they were before the change. Only some of them were edited; copying them all back is safe.
+
+To undo:
+ 1. Stop the bot:   powershell -ExecutionPolicy Bypass -File stop_discord.ps1
+ 2. Copy everything back (from C:\Users\sai\Claude Workspace\solana-scanner):
+      discord_bot\*        -> C:\Users\sai\Claude Workspace\solana-scanner\discord_bot\
+      tests\*              -> C:\Users\sai\Claude Workspace\solana-scanner\tests\
+ 3. Delete the files the change ADDED (they don't exist in this copy):
+      C:\Users\sai\Claude Workspace\solana-scanner\discord_bot\bundles.py
+      C:\Users\sai\Claude Workspace\solana-scanner\tests\test_discord_bundles.py
+ 4. Start the bot again the way it ran before (live: start_discord.ps1; test channel: start_discord.ps1 -TestChannel).
+
+Once the new code runs, it adds rows to the existing "kv" table of data\discord\state.db: keys "bundle:<mint>"
+(measured launch bundles) and "bundle_skip:<mint>" (coins skipped for heavy bundles). No new tables. The old code
+never reads those keys, so they can stay.

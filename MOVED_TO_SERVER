@@ -1,0 +1,2 @@
+Candle runs on the server since 19 Oct 2026 (ubuntu@15.235.19.72, see Claude Workspace\candle-server\README.md).
+While this file is here, this folder's start script refuses to start a second copy. Delete it only to move Candle back.

@@ -1,0 +1,20 @@
+{
+  "guild": "",
+  "channels": {
+    "basic": "🗣️callouts",
+    "premium": "👑premium-callouts",
+    "coin_scan": "coin-scan"
+  },
+  "premium_role": "Premium Access",
+  "exempt_roles": [
+    "OWNER",
+    "MODERATOR"
+  ],
+  "test_channel": "bot-test",
+  "test_guard_channel": "bot-test-gaur",
+  "verify": {
+    "channel": "verify",
+    "role": "member"
+  },
+  "honeypot": "mr-beast"
+}

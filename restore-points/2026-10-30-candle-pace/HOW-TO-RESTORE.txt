@@ -1,0 +1,10 @@
+Restore point made 2026-10-30 (~14:05 UTC) before the candle pace fix: the pump.fun candle lane gets its own slower
+budget (PUMP_CANDLE_PER_MIN), a 429 no longer empties the bucket (the retry goes exactly at Retry-After + 2 s), and a
+24 h grade whose candle fetch failed only for a temporary reason (429 / timeout / connection / 5xx) is retried until
+GRADE_RETRY_CAP_H instead of giving up at GRADE_GIVE_UP_H.
+
+It holds tracker\, tools\ and tests\ exactly as at commit 2f1c187 (live on the server since 30 Oct 08:04 EDT; local git
+tag pre-candle-pace-2026-10-30). The server also has ~/candle/backups/tracker-before-candle-pace-20261030 (cp -a).
+To undo: on the laptop, check out 2f1c187's tracker/tools/tests (or copy these folders back over solana-scanner),
+commit, then run: bash ..\candle-server\deploy_code.sh solana-scanner candle-tracker candle-discord (ask the owner
+first). The change adds no files except tests.

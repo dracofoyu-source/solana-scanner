@@ -1,0 +1,6 @@
+Restore point before the self-tuner (24 Oct 2026). Live code then: commit 704a968 (Good/OK/Weak rating).
+To go back:
+  git checkout 704a968 -- discord_bot tests
+  move discord_bot\tuner.py and tests\test_discord_tuner.py out of the repo (keep them -- owner: don't delete crucial files)
+  bash ../candle-server/deploy_code.sh solana-scanner candle-discord
+This folder holds copies of discord_bot\*.py (no secrets) and tests\test_discord_*.py as they were.

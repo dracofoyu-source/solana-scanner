@@ -1,0 +1,9 @@
+Restore point made 18 Oct 2026, before the Discord callout filter change (callouts only from $25K market cap,
+and not while the price is falling hard in the last 5 minutes).
+
+To go back to exactly how it was: copy the three files in this folder back over the originals
+  restore-points\2026-10-18-discord-callouts\discord_bot\core.py        -> discord_bot\core.py
+  restore-points\2026-10-18-discord-callouts\tests\test_discord_app.py  -> tests\test_discord_app.py
+  restore-points\2026-10-18-discord-callouts\tests\test_discord_events.py -> tests\test_discord_events.py
+then restart the Discord bot (stop_discord.ps1, then start_discord.ps1 with or without -TestChannel).
+Or just ask Claude to restore it.

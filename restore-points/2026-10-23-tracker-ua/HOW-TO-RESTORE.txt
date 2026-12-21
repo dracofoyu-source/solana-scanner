@@ -1,0 +1,3 @@
+Restore point 2026-10-23 before the pump.fun User-Agent fix (tracker/http.py + tests/test_http.py as at 68ec913).
+Undo: copy tracker\http.py and tests	est_http.py back, commit, then deploy_code.sh solana-scanner candle-tracker.
+On the server the same http.py can be put back directly (cp) followed by sudo systemctl restart candle-tracker.

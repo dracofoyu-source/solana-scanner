@@ -1,0 +1,9 @@
+{
+  "guild": "",
+  "channels": {"basic": "basic", "premium": "premium", "coin_scan": "coin-scan"},
+  "premium_role": "Premium",
+  "exempt_roles": ["Admin", "Mod"],
+  "test_channel": "bot-test",
+  "test_guard_channel": "bot-test-guard",
+  "verify": {"channel": "rules", "role": "member"}
+}

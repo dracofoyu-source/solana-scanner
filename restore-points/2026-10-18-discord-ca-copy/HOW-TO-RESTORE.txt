@@ -1,0 +1,10 @@
+Restore point made 2026-10-18 before the "bare contract address as message content" change (Discord mobile copy).
+To undo, stop the bot, copy each file back over the live one, then start it again:
+
+  discord_bot\app.py                 -> C:\Users\sai\Claude Workspace\solana-scanner\discord_bot\app.py
+  discord_bot\handlers.py            -> C:\Users\sai\Claude Workspace\solana-scanner\discord_bot\handlers.py
+  discord_bot\README.md              -> C:\Users\sai\Claude Workspace\solana-scanner\discord_bot\README.md
+  tests\test_discord_handlers.py     -> C:\Users\sai\Claude Workspace\solana-scanner\tests\test_discord_handlers.py
+  tests\test_discord_events.py       -> C:\Users\sai\Claude Workspace\solana-scanner\tests\test_discord_events.py
+
+Then: powershell -ExecutionPolicy Bypass -File stop_discord.ps1 ; powershell -ExecutionPolicy Bypass -File start_discord.ps1 -TestChannel

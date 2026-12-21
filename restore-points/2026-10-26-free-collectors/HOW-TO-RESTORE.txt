@@ -1,0 +1,3 @@
+Restore point before candle-collect (26 Oct 2026). Repo HEAD then: 275caef (also what the server ran).
+The change only ADDS files (collector/, tests/test_collector.py, tests/fixtures/collector_samples.json); no existing file is modified.
+Undo: on the server `sudo systemctl disable --now candle-collect` (data/collect/ stays), `git revert <collector commit>`, deploy_code.sh solana-scanner (no unit), and the unit file /etc/systemd/system/candle-collect.service can be left disabled.

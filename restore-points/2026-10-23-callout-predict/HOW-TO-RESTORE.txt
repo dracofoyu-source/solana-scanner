@@ -1,0 +1,10 @@
+Restore point 23 Oct 2026, before the callout-prediction work (Part 1 of the owner's 22 Oct plan,
+docs/superpowers/plans/2026-10-22-callout-predict-and-buy-PLAN.md).
+Taken at git commit 3da0803 (tag restore/before-callout-predict-20261023). The work lives on branch
+callout-predict (worktree .worktrees/callout-predict) and only ADDS new files; nothing existing changes in step 1.
+
+To undo: don't merge the branch (or: git worktree remove .worktrees/callout-predict; git branch -D callout-predict).
+Nothing on the server, in the Discord bot or in what customers see was changed by step 1.
+
+research-callouts-as-of-23oct.tar.gz = a copy of the (untracked) research/callouts folder made by another chat,
+without its _data/, daily/ and verify/ sub-folders, in case it is needed later.

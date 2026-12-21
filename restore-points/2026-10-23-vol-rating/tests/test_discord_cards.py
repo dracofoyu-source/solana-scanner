@@ -1,0 +1,118 @@
+"""The richer coin card (discord_bot/cards.py + texts.coin_card): labels, honesty lines, no brands or links, Discord's
+size limits, partial scores, posts vs scans."""
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from tests._t import run
+from discord_bot import texts
+from discord_bot.cards import build
+
+PUMP = "599h3tRUnep6PeQcEaUadosDyZk3uzs173f6h8NTpump"
+T = 1_800_000_000.0
+D = {"name": "Playground", "symbol": "PLAY", "px": "0.00004724", "mc": 47200, "fdv": 47200, "liq": 17800,
+     "dex": "pumpswap", "pc": (T - 900) * 1000,
+     "tx": {"m5": {"buys": 282, "sells": 189}, "h1": {"buys": 1263, "sells": 894}},
+     "vol": {"m5": 19700, "h1": 106200, "h24": 106200}, "chg": {"m5": -24, "h1": 1, "h24": 1}, "web": 1,
+     "soc": ["twitter"]}
+SAFE = {"mint_off": True, "freeze_off": True, "lp_locked_pct": 100, "on_curve": False, "top1": 3.2, "top10": 21.0,
+        "holders": 1030, "linked": 0, "creator_pct": 0.0, "dangers": []}
+FACTS = {"seen": True, "created": T - 900, "graduated_at": T - 300, "creator_launches_24h": 9, "same_name_1h": 3}
+
+
+def text_of(e):
+    return " ".join([e["title"], e.get("description", ""), e["footer"]] + [f"{n} {v}" for n, v in e["fields"]])
+
+
+def size(e):
+    return len(e["title"]) + len(e.get("description", "")) + len(e["footer"]) + sum(len(n) + len(v) for n, v in e["fields"])
+
+
+def test_post_card_is_short():
+    """Owner, 20 Oct: "most people dont read it. keep only necessary info": rating in the title, 4-6 short lines."""
+    e, meta = build("post", PUMP, D, SAFE, "ok", FACTS, T, bundle={"wallets": 11, "supply_pct": 23.4, "sol": 8.0,
+                                                                  "sol_noncreator": 7.0}, bundle_status="ok")
+    assert e["title"] == "Playground ($PLAY) · 🔴 3/10 Weak"
+    # owner, 23 Oct: "add the old click to copy CA for pc users" (the box), the bare address above stays for phones
+    assert e["fields"] == [("Contract address", f"```\n{PUMP}\n```")]
+    assert e["footer"] == texts.LABEL_POST == "Not financial advice." and e["color"] == 0xE74C3C
+    lines = e["description"].split("\n")
+    assert lines[:5] == ["MC $47.2K · Liq $17.8K · Age 15 min",
+                         "Bundles: 23% of supply in launch blocks (11 wallets)",
+                         "Holders 1,030 · Top 10 hold 21% · Dev holds 0%",
+                         "1h +1% · 1h vol $106.2K",
+                         "Safety: ✅ mint off · freeze off · LP burned"]
+    assert lines[5:] == ["⚠️ Creator launched 9 coins in 24 h",
+                         "⚠️ 3 other coins used this name or ticker in the last hour (copycats)"]
+    body = text_of(e)
+    assert PUMP not in e["description"] and PUMP not in e["title"]          # only in its own box
+    for gone in ("Why it's here", "buys /", "not proof", "Score breakdown", "Result tracking", "No auto-trading"):
+        assert gone not in body, gone
+    for kind in ("post", "scan"):                                              # owner: no prices anywhere, MC only
+        txt = text_of(build(kind, PUMP, D, SAFE, "ok", FACTS, T)[0])
+        assert "price" not in txt.lower() and "$0.0000" not in txt, txt
+    assert meta == {"ref_px": 0.00004724, "ref_mc": 47200.0, "score": 3, "band": "Weak"}
+
+
+def test_short_card_missing_parts_and_warnings():
+    e, meta = build("post", PUMP, D, None, "busy", None, T)
+    assert e["description"].split("\n") == ["MC $47.2K · Liq $17.8K · Age 15 min", "1h +1% · 1h vol $106.2K",
+                                             "Safety: couldn't check"]
+    assert meta["band"] == "OK" and e["title"].endswith("5/10 OK")       # holders unknown: the typical value
+    bad, _ = build("post", PUMP, D, dict(SAFE, mint_off=False, lp_locked_pct=10, on_curve=False), "ok", FACTS, T,
+                   bundle=None, bundle_status="busy")
+    lines = bad["description"].split("\n")
+    assert "Bundles: couldn't check" in lines and "Safety: ⚠ mint ON · freeze off · ⚠ LP 10% locked" in lines
+    assert not any("Mint authority is ON" in x for x in lines)           # already on the Safety line
+    curve, _ = build("post", PUMP, D, dict(SAFE, lp_locked_pct=None, on_curve=True, freeze_off=None), "ok", FACTS, T)
+    assert "Safety: mint off · ⚠ freeze n/a · launch curve" in curve["description"]
+    many = dict(SAFE, top10=60, top1=30, creator_pct=20, linked=4, dangers=["a", "b", "c"])
+    m, _ = build("post", PUMP, D, many, "ok", FACTS, T)
+    assert sum(1 for x in m["description"].split("\n") if x.startswith("⚠️")) == texts.MAX_CARD_FLAGS
+    no_liq = dict(D, liq=None)                                                # DexScreener often has no liquidity here
+    gap, _ = build("post", PUMP, no_liq, dict(SAFE, liq_usd=17800), "ok", FACTS, T)
+    assert gap["description"].startswith("MC $47.2K · Liq $17.8K")             # from the safety report
+
+
+def test_rating_bands():
+    from discord_bot.score import RATING_CUTS, rating, rating_word
+    assert [rating_word(r) for r in range(1, 11)] == ["Weak"] * 3 + ["OK"] * 4 + ["Good"] * 2 + ["Strong"]
+    assert list(RATING_CUTS) == sorted(RATING_CUTS) and len(RATING_CUTS) == 9
+    big = dict(D, mc=400000, fdv=400000, vol={"h1": 80000})
+    small = dict(D, mc=26000, fdv=26000, vol={"h1": 200000})
+    hi, lo = rating(big, dict(SAFE, holders=60), 4), rating(small, dict(SAFE, holders=2000), 90)
+    assert hi["rating"] > lo["rating"] and hi["word"] in ("Good", "Strong") and lo["word"] == "Weak"
+    assert rating(dict(D, mc=None, fdv=None), SAFE, 5) is None
+    for mc in (5000, 25000, 60000, 2e6, 9e9):                          # every input in range gives 1..10
+        r = rating(dict(D, mc=mc, fdv=mc), SAFE, 3)["rating"]
+        assert 1 <= r <= 10
+    older = [rating(D, SAFE, a)["p"] for a in (2, 10, 60, 600)]
+    assert older == sorted(older, reverse=True)                       # older at the call -> lower
+
+
+def test_scan_card():
+    e, meta = build("scan", PUMP, D, SAFE, "ok", {"seen": False}, T, notes=["graduated"],
+                    tracker={"known": True, "peak_m5": 120, "last_h1": 300})
+    f = dict(e["fields"])
+    assert e["title"] == "Playground ($PLAY) · 🔴 3/10 Weak" and e["footer"] == texts.LABEL_SCAN
+    assert e["description"] == texts.DESC_RATING and "not a forecast" in e["description"]
+    assert "Result tracking" not in f and f["Notes"] == "graduated" and "What stands out" not in f
+    assert "Score breakdown" not in f and f["Contract address"] == f"```\n{PUMP}\n```"
+    assert "Holders: 1,030" in f["Safety check"] and "3.2% / 21.0%" in f["Safety check"]
+    assert "not seen" in f["Candle tracker"].lower() and "links not shown" in f["Socials"]
+    bare, _ = build("scan", PUMP, D, None, "error", None, T, tracker={"known": True, "mint": PUMP})   # no launch time
+    assert dict(bare["fields"])["Candle tracker"].startswith("Saw it launch")
+    nothing, _ = build("scan", PUMP, None, None, "missing", None, T, notes=[texts.NOT_FOUND])
+    assert dict(nothing["fields"]).get("Notes") == texts.NOT_FOUND and "Market" not in dict(nothing["fields"])
+    assert nothing["title"] == "Unknown coin"
+
+
+def test_honest_and_clean():
+    for e, _ in (build("post", PUMP, D, SAFE, "ok", FACTS, T), build("scan", PUMP, D, None, "error", None, T)):
+        low = text_of(e).lower()
+        assert not [w for w in texts.BANNED_WORDS if w in low], low
+        assert size(e) <= 6000 and all(len(v) <= 1024 and len(n) <= 256 for n, v in e["fields"])
+        assert len(e["fields"]) <= 25 and len(e["title"]) <= 256
+    evil = dict(D, name="GMGN claim http://free-sol.xyz now!!\n@everyone", symbol="[x](http://a.b)")
+    title = build("post", PUMP, evil, SAFE, "ok", FACTS, T)[0]["title"].lower()
+    assert "http" not in title and "gmgn" not in title and "@" not in title
+
+
+if __name__ == "__main__": run(globals())

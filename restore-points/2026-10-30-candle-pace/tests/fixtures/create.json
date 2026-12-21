@@ -1,0 +1,17 @@
+{
+ "mint": "6dw3fdbjnfxGRF6GEVXhPjXEhF4DnKbmr5rnGXnTpump",
+ "signature": "YMKtLyqHMfV4smuzs32N562fR7gbbN54B9uPVKRMpWNi3yrnRG5rvDAAoZNYRMa5d27TCGeTzXUPRwSWtCdtoUa",
+ "traderPublicKey": "3yfVkCvR1x6CPudWWMrhVdMyrnCrjsaDv7chrdcn5G6q",
+ "initialBuy": 34199203.154141,
+ "solAmount": 0.98765432,
+ "marketCapSol": 29.830218088096093,
+ "vSolInBondingCurve": 30.987654319999976,
+ "vTokensInBondingCurve": 1038800796.845859,
+ "bondingCurveKey": "J5b3SH29V6qgfhUAaxdZoUKt4LKWXSkcYPnNeAGPxwfn",
+ "name": "PLEOVISION",
+ "symbol": "PLEOVISION",
+ "uri": "https://ipfs.io/ipfs/bafkreiemi52ac5tah7bdxeau2y7h5wblaaab2pgrinxprx4rnps65lyo7e",
+ "pool": "pump",
+ "is_mayhem_mode": false,
+ "txType": "create"
+}
